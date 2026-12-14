@@ -1,0 +1,1018 @@
+#!/usr/bin/env node
+// crew —— 协调会话在 tmux 窗口里启动 Claude / Codex / agy 子会话，派任务、传消息、收交付。
+// 设计见 ../DESIGN.md。
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import {
+  stripAnsi, inputText, hasDialog, dialogClosableByEsc, isBusy, pickOption,
+  sections, findSection, firstLine,
+} from '../lib/text.mjs';
+import { listSkills } from '../lib/skills.mjs';
+
+const BIN = fileURLToPath(import.meta.url);
+const PKG = path.resolve(path.dirname(BIN), '..');
+const AGENTS = ['claude', 'codex', 'agy'];
+const ID_RE = /^[A-Za-z][A-Za-z0-9_-]{0,31}$/;
+const CARD_REQUIRED = ['目标', '主线对应', '只做', '不做', '完成标准', '停下来问'];
+const REPORT_REQUIRED = ['结论', '覆盖与未覆盖', '改动位置', '证据', '决定归属', '自查'];
+const DISCUSS_REQUIRED = ['议题', '主线对应', '要产出'];
+const SUMMARY_REQUIRED = ['结论', '共识', '立场变化审计', '分歧', '提出的方法', '需要用户决定'];
+const LETTERS = 'ABCDEF';
+const STARTUP_ANSWERS = [/Yes, I trust/i, /Trust and continue/i, /Yes, I accept/i, /\bSkip\b(?! until)/i];
+const UNSET_ENV = ['CLAUDE_CODE_SESSION_ID', 'CLAUDE_PID', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT',
+  'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'CODEX_THREAD_ID', 'CREW_TASK'];
+const INLINE_LIMIT = 500;
+
+const USAGE = `用法: crew <命令>
+
+协调会话：
+  init <协作目录> [--repo 代码仓库] [--base 分支] [--name 项目名] [--agent claude|codex|agy]
+                                  在当前 tmux 窗口登记为协调会话（重复运行 = 更新协调窗口）
+  new <ID> <标题> [--discuss]     按模板新建任务卡 tasks/<ID>.md（--discuss：讨论组的议题卡）
+  spawn <ID> <claude|codex|agy> [--readonly | --dir 目录] [--gpu 0,1] [--allow 说明]
+        [--model 模型] [--effort 级别]
+                                  检查任务卡 → 准备 worktree → 新 tmux 窗口启动子会话
+  reopen <ID> <原因>              打回：把原因发回原窗口，状态改回 running
+  close <ID> [--keep-window]      收尾：关窗口，记下恢复命令（ID 是讨论组时关闭全部成员）
+  discuss <ID> --members 平台[:模型[/effort]],… [--rounds 2] [--summary 字母]
+                                  讨论组：每个成员一个只读窗口，按轮次讨论议题卡，最后由一个成员写总结
+
+执行会话：
+  ask <问题>                      向协调会话提问（讨论组成员：问发起讨论的会话）
+  done                            检查交付报告和提交，通知协调会话
+  new <ID>-D<n> <标题> --discuss / discuss <ID>-D<n> --members …
+                                  自己发起讨论组（≤3 成员、≤2 轮、同时只能一个），由自己写总结
+  done <ID>-D<n>                  交讨论总结；close <ID>-D<n> 关闭自己发起的讨论
+
+双方：
+  send <coord|ID> <消息>          往对方窗口输入一行（对方忙或在打字时排队重试；ID 是讨论组时发给全体成员）
+  status                          任务、窗口、积压消息一览
+  skills [claude|codex|agy] [--grep 关键词]
+                                  各平台已安装的技能；派任务前用它选平台、写任务卡的“技能”节`;
+
+// ---------- 小工具 ----------
+
+function die(msg) { console.error(`crew: ${msg}`); process.exit(2); }
+function sleep(ms) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); }
+const nowIso = () => new Date().toISOString();
+const q = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
+const read = (f) => fs.readFileSync(f, 'utf8');
+const fingerprint = (f) => (fs.existsSync(f) ? createHash('sha256').update(fs.readFileSync(f)).digest('hex').slice(0, 16) : null);
+const tpl = (name, vars) => read(path.join(PKG, 'templates', name))
+  .replace(/\{\{(\w+)\}\}/g, (m, k) => (k in vars ? vars[k] : m));
+
+function tmux(...args) {
+  const r = spawnSync('tmux', args, { encoding: 'utf8' });
+  if (r.status !== 0) throw new Error(`tmux ${args[0]} 失败: ${(r.stderr || '').trim()}`);
+  return r.stdout.replace(/\n$/, '');
+}
+function git(cwd, ...args) {
+  const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8' });
+  if (r.status !== 0) throw new Error(`git ${args.join(' ')} 失败: ${(r.stderr || '').trim()}`);
+  return r.stdout.trim();
+}
+
+function parse(argv, bools = []) {
+  const pos = []; const opt = {};
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a.startsWith('--') && a.length > 2) {
+      const k = a.slice(2);
+      if (bools.includes(k)) opt[k] = true;
+      else { if (i + 1 >= argv.length) die(`${a} 缺少值`); opt[k] = argv[++i]; }
+    } else pos.push(a);
+  }
+  return { pos, opt };
+}
+
+function checkId(id) {
+  if (!id || !ID_RE.test(id) || id === 'coord') die(`任务 ID 不合法: ${id ?? '(空)'}`);
+  return id;
+}
+
+// ---------- 协作目录与状态 ----------
+
+// 协作目录只从两处取：CREW_DIR，或“当前窗格”所在 tmux 会话里登记的 CREW_DIR。
+// 不用 tmux 的“当前会话”猜测：Codex 的命令由共享后台进程执行，继承的是那个进程启动时的
+// TMUX/TMUX_PANE（可能是早已关闭的窗格），tmux 会退回到最近用过的会话，把消息送进别的项目。
+function crewDir() {
+  let d = process.env.CREW_DIR;
+  const pane = process.env.TMUX_PANE;
+  if (!d && pane && paneAlive(pane)) {
+    const session = tmux('display', '-p', '-t', pane, '#{session_name}');
+    const r = spawnSync('tmux', ['show-environment', '-t', session, 'CREW_DIR'], { encoding: 'utf8' });
+    const m = r.status === 0 && r.stdout.trim().match(/^CREW_DIR=(.+)$/);
+    if (m) d = m[1];
+  }
+  if (!d) die('找不到协作目录：在命令前加 CREW_DIR=<协作目录>（子会话按开工包里的写法，还要加 CREW_TASK=<任务号>）。'
+    + '\nCodex 等平台执行命令时可能不继承本窗口的环境变量，所以不要依赖自动识别。');
+  if (!fs.existsSync(path.join(d, 'crew.json'))) die(`${d} 不是 crew 协作目录（缺 crew.json）`);
+  return d;
+}
+
+const statePath = (dir) => path.join(dir, 'crew.json');
+const readState = (dir) => JSON.parse(read(statePath(dir)));
+
+function withLock(lock, fn) {
+  for (let tries = 0; ; tries++) {
+    try { fs.mkdirSync(lock); break; } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      try { if (Date.now() - fs.statSync(lock).mtimeMs > 60000) { fs.rmdirSync(lock); continue; } } catch {}
+      if (tries > 400) die(`锁等待超时: ${lock}`);
+      sleep(50);
+    }
+  }
+  try { return fn(); } finally { try { fs.rmdirSync(lock); } catch {} }
+}
+
+function updateState(dir, fn) {
+  return withLock(path.join(dir, '.state.lock'), () => {
+    const s = readState(dir);
+    const r = fn(s);
+    const tmp = `${statePath(dir)}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(s, null, 2) + '\n');
+    fs.renameSync(tmp, statePath(dir));
+    return r;
+  });
+}
+
+function log(dir, entry) {
+  fs.appendFileSync(path.join(dir, 'log.jsonl'), JSON.stringify({ ts: nowIso(), ...entry }) + '\n');
+}
+
+function task(st, id) {
+  const t = st.tasks[id];
+  if (!t) die(`没有任务 ${id}（先 crew spawn）`);
+  return t;
+}
+
+// 开工时的依据（项目页、任务卡）指纹；返回开工后改过的文件名
+function basisOf(dir, cardPath) {
+  return { project: fingerprint(path.join(dir, 'PROJECT.md')), card: fingerprint(cardPath) };
+}
+function basisChanged(dir, t) {
+  if (!t.basis) return [];
+  const now = basisOf(dir, t.card);
+  return [now.project !== t.basis.project && 'PROJECT.md', now.card !== t.basis.card && '任务卡'].filter(Boolean);
+}
+
+// ---------- tmux 窗口 ----------
+
+function paneAlive(pane) {
+  const r = spawnSync('tmux', ['display', '-p', '-t', pane, '#{pane_dead}'], { encoding: 'utf8' });
+  return r.status === 0 && r.stdout.trim() === '0';
+}
+const capture = (pane, esc = false) => tmux('capture-pane', '-p', ...(esc ? ['-e'] : []), '-t', pane);
+
+function guessAgent(cmd) {
+  if (/claude/i.test(cmd)) return 'claude';
+  if (/codex/i.test(cmd)) return 'codex';
+  if (/agy|antigravity/i.test(cmd)) return 'agy';
+  return 'other';
+}
+
+// 窗格里只有 shell 在跑（没有 agent，也没有别的程序）：此时打字会被当成命令执行
+const SHELL_RE = /^-?(bash|zsh|sh|dash|fish|ksh|tcsh)$/;
+function paneProcs(pane) {
+  const root = Number(tmux('display', '-p', '-t', pane, '#{pane_pid}'));
+  const rows = execFileSync('ps', ['-A', '-o', 'pid=,ppid=,comm='], { encoding: 'utf8' }).split('\n').map((l) => l.trim().split(/\s+/)).filter((r) => r.length >= 3);
+  const kids = new Map();
+  for (const [pid, ppid, comm] of rows) { if (!kids.has(+ppid)) kids.set(+ppid, []); kids.get(+ppid).push([+pid, comm]); }
+  const out = [[root, (rows.find((r) => +r[0] === root) || [])[2] || '']];
+  for (let i = 0; i < out.length; i++) out.push(...(kids.get(out[i][0]) || []));
+  return out.map(([, c]) => c);
+}
+function shellOnly(pane) {
+  try { return paneProcs(pane).every((c) => SHELL_RE.test(c)); } catch { return false; }
+}
+// 协调窗口 init 时可能还没启动 agent（记成 other），投递时按实际进程判断
+function liveAgent(pane, agent) {
+  if (agent !== 'other') return agent;
+  try { for (const c of paneProcs(pane)) { const g = guessAgent(c); if (g !== 'other') return g; } } catch {}
+  return 'other';
+}
+
+// 返回不能投递的原因；null 表示可以投递
+function blocked(pane, agent) {
+  if (!paneAlive(pane)) return 'dead';
+  if (shellOnly(pane)) return 'shell';
+  if (agent === 'other') return null;
+  const esc = capture(pane, true);
+  if (hasDialog(stripAnsi(esc))) return 'dialog';
+  if (inputText(esc)) return 'typing';
+  return null;
+}
+
+function typeLine(pane, agent, text) {
+  tmux('send-keys', '-t', pane, '-l', text);
+  sleep(1000); // Codex 把紧跟在文字后的回车当作粘贴里的换行
+  // 忙时也按回车：Codex 会插入当前这一轮（Tab 则要等整轮结束）；Claude 会排队
+  tmux('send-keys', '-t', pane, 'Enter');
+  if (agent === 'agy') {
+    // agy 忙时回车只是排队到整轮结束；alt+m 让它在当前工具调用结束后就处理
+    sleep(800);
+    if (/alt\+m to send immediately/.test(stripAnsi(capture(pane)))) tmux('send-keys', '-t', pane, 'M-m');
+  }
+}
+
+// ---------- 消息 ----------
+
+function target(st, to) {
+  if (to === 'coord') return { pane: st.coord.pane, agent: st.coord.agent };
+  const t = task(st, to);
+  return { pane: t.pane, agent: t.agent };
+}
+
+const outbox = (dir, to) => path.join(dir, 'outbox', to);
+
+function flush(dir, to) {
+  return withLock(`${outbox(dir, to)}.lock`, () => {
+    const { pane, agent: recorded } = target(readState(dir), to);
+    const agent = liveAgent(pane, recorded);
+    const box = outbox(dir, to);
+    const files = fs.existsSync(box) ? fs.readdirSync(box).filter((f) => f.endsWith('.txt')).sort() : [];
+    let sent = 0;
+    for (const f of files) {
+      const why = blocked(pane, agent);
+      if (why) {
+        fs.writeFileSync(`${box}.status`, `${why} ${nowIso()}\n`);
+        return { sent, left: files.length - sent, why };
+      }
+      const text = read(path.join(box, f));
+      typeLine(pane, agent, text);
+      fs.unlinkSync(path.join(box, f));
+      log(dir, { type: 'delivered', to, text });
+      sent++;
+      if (sent < files.length) sleep(1500);
+    }
+    try { fs.unlinkSync(`${box}.status`); } catch {}
+    return { sent, left: 0, why: null };
+  });
+}
+
+function startFlusher(dir, to) {
+  const pidFile = `${outbox(dir, to)}.flusher`;
+  try {
+    const pid = Number(read(pidFile));
+    if (pid) { process.kill(pid, 0); return; }
+  } catch {}
+  const child = spawn(process.execPath, [BIN, '_flush', to], {
+    detached: true, stdio: 'ignore', env: { ...process.env, CREW_DIR: dir },
+  });
+  fs.writeFileSync(pidFile, String(child.pid));
+  child.unref();
+}
+
+const WHY = {
+  dead: '目标窗口已不存在，消息留在 outbox 里（crew status 可见）',
+  dialog: '对方窗口正显示对话框，已排队，后台每几秒重试',
+  typing: '对方输入框里有没发出的文字（可能是用户在打字），已排队，后台每几秒重试',
+  shell: '对方窗口里只有 shell、没有在跑 agent（打进去会被当成命令执行），已排队；在那个窗口启动 claude/codex/agy 后自动送达',
+};
+
+function post(dir, to, header, body) {
+  body = String(body).trim();
+  if (!body) die('消息为空');
+  let text;
+  const oneLine = body.replace(/\s*\n\s*/g, ' / ');
+  if (oneLine.length > INLINE_LIMIT) {
+    const mdir = path.join(dir, 'messages');
+    fs.mkdirSync(mdir, { recursive: true });
+    const f = path.join(mdir, `${Date.now()}-${header.replace(/[^A-Za-z0-9_-]+/g, '_')}.md`);
+    fs.writeFileSync(f, body + '\n');
+    text = `${header} 消息较长，全文见 ${f} 。开头：${oneLine.slice(0, 120)}…`;
+  } else text = `${header} ${oneLine}`;
+  const box = outbox(dir, to);
+  fs.mkdirSync(box, { recursive: true });
+  const f = path.join(box, `${Date.now()}-${randomBytes(3).toString('hex')}.txt`);
+  fs.writeFileSync(`${f}.tmp`, text);
+  fs.renameSync(`${f}.tmp`, f);
+  log(dir, { type: 'queued', to, text });
+  const r = flush(dir, to);
+  if (r.left === 0) { console.log(`已送达 ${to}`); return; }
+  if (r.why !== 'dead') startFlusher(dir, to);
+  console.log(`${to}：${WHY[r.why]}`);
+}
+
+function me() {
+  if (process.env.CREW_TASK) return process.env.CREW_TASK;
+  // 没带 CREW_TASK 时，若当前窗格就是某个任务的窗口，按那个任务算，避免子会话冒充协调会话
+  const pane = process.env.TMUX_PANE;
+  if (pane) {
+    try {
+      const st = readState(crewDir());
+      const hit = Object.entries(st.tasks).find(([, t]) => t.pane === pane && t.state !== 'closed');
+      if (hit) return hit[0];
+    } catch {}
+  }
+  return 'coord';
+}
+
+// ---------- 命令：协调会话 ----------
+
+function cmdInit(argv) {
+  const { pos, opt } = parse(argv);
+  if (!pos[0]) die('用法: crew init <协作目录> [--repo 代码仓库] [--base 分支] [--name 项目名]');
+  const dir = path.resolve(pos[0]);
+  const pane = opt.pane || process.env.TMUX_PANE;
+  if (!pane) die('请在 tmux 窗口里运行（或用 --pane %编号 指定协调窗口）：协调会话必须在 tmux 里，才收得到子会话的通知');
+  if (!paneAlive(pane)) die(`窗格 ${pane} 不存在。Codex 执行命令时继承的窗格号可能是过期的：在协调窗口里运行 tmux display -p '#{pane_id}' 查到编号，再用 --pane 指定`);
+  const session = tmux('display', '-p', '-t', pane, '#{session_name}');
+  const agent = opt.agent || liveAgent(pane, 'other');
+  const repo = opt.repo ? path.resolve(opt.repo) : null;
+  if (repo) git(repo, 'rev-parse', '--git-dir');
+  for (const d of ['tasks', 'results', 'outbox', 'worktrees']) fs.mkdirSync(path.join(dir, d), { recursive: true });
+
+  if (fs.existsSync(statePath(dir))) {
+    updateState(dir, (s) => {
+      s.session = session; s.coord = { pane, agent };
+      if (repo) s.repo = repo;
+      if (opt.base) s.base = opt.base;
+    });
+    console.log(`已更新协调窗口：${session} ${pane}（${agent}）`);
+  } else {
+    if (repo && !opt.base && spawnSync('git', ['-C', repo, 'rev-parse', '--verify', '--quiet', 'HEAD']).status !== 0)
+      die(`${repo} 还没有任何提交，没法从它建 worktree。先提交一次再 init；或者用 --base <分支> 指定基线`);
+    const base = opt.base || (repo ? git(repo, 'rev-parse', '--abbrev-ref', 'HEAD') : null);
+    const st = { version: 1, created: nowIso(), session, coord: { pane, agent }, repo, base, tasks: {} };
+    fs.writeFileSync(statePath(dir), JSON.stringify(st, null, 2) + '\n');
+    console.log(`已建立协作目录 ${dir}\ntmux 会话 ${session}，协调窗口 ${pane}（${agent}）${repo ? `\n代码仓库 ${repo}，worktree 基线 ${base}` : ''}`);
+  }
+  const proj = path.join(dir, 'PROJECT.md');
+  if (!fs.existsSync(proj)) {
+    fs.writeFileSync(proj, tpl('PROJECT.md', { NAME: opt.name || path.basename(repo || dir) }));
+    console.log(`已按模板建立 ${proj}，先填写再派任务`);
+  }
+  tmux('set-environment', '-t', session, 'CREW_DIR', dir);
+  log(dir, { type: 'init', session, pane, agent });
+  if (shellOnly(pane)) console.log(`注意：协调窗口 ${pane} 里现在只有 shell，没有 agent。子会话的消息会先排队，等你在这个窗口启动 claude/codex 后自动送达（不会被当成命令执行）。`);
+  console.log(`协调会话里的 crew 命令建议都加前缀 CREW_DIR=${q(dir)}（Codex 执行命令时不一定继承本窗口的环境变量）`);
+}
+
+function cmdNew(argv) {
+  const { pos, opt } = parse(argv, ['discuss']);
+  const id = checkId(pos[0]);
+  const title = pos.slice(1).join(' ').trim();
+  if (!title) die('用法: crew new <ID> <标题> [--discuss]');
+  const dir = crewDir();
+  if (initiatorOf(dir, id) !== 'coord' && !opt.discuss) die('执行会话只能用 crew new 建讨论议题卡（加 --discuss）');
+  const card = path.join(dir, 'tasks', `${id}.md`);
+  if (fs.existsSync(card)) die(`任务卡已存在: ${card}`);
+  fs.writeFileSync(card, tpl(opt.discuss ? 'discuss.md' : 'task.md', { ID: id, TITLE: title }));
+  console.log(`已建立 ${card}\n填写后运行: ${opt.discuss
+    ? `crew discuss ${id} --members 平台[:模型[/effort]],…（见 references/models.md）`
+    : `crew spawn ${id} <claude|codex|agy>`}`);
+}
+
+function defaultForbid({ id, mode, workdir, dir, gpu }) {
+  const own = `${path.join(dir, 'results', `${id}.md`)} 和 ${path.join(dir, 'results', `${id}.progress.md`)}`;
+  return [
+    '不 push，不改远端仓库，不发布任何东西',
+    '不下载数据集、模型或权重，不安装软件包，不修改运行环境',
+    `不训练模型，不启动长时间或大量占用资源的任务${gpu ? '' : '，不使用 GPU'}`,
+    mode === 'readonly'
+      ? `不修改代码仓库 ${workdir} 里的任何文件；只写 ${own}`
+      : `只修改工作目录 ${workdir} 里的文件，以及 ${own}`,
+    '不修改 PROJECT.md、任务卡和其他任务的文件',
+    '不运行 crew spawn / reopen，也不用别的方式启动 agent 会话；crew discuss / close 只按开工包第 6 节用于你自己发起的讨论',
+    '不修改全局配置（~/.claude、~/.codex、~/.gemini、~/.agents、shell 配置等）',
+  ];
+}
+
+// agy 的档位写在模型名后缀里（如 gemini-4-neon-high），再传 --effort 会冲突
+function checkModel(agent, model, effort) {
+  if (agent === 'agy' && model && effort && /-(low|medium|high|xhigh|max)$/.test(model)) die(`agy 的模型名 ${model} 已带档位后缀，去掉 --effort（档位改模型名后缀）`);
+}
+
+// 项目页：硬约束、已作废两节必须填写
+function projectBasics(dir) {
+  const projPath = path.join(dir, 'PROJECT.md');
+  const proj = fs.existsSync(projPath) ? sections(read(projPath)) : {};
+  const hard = findSection(proj, '用户硬约束');
+  const obsolete = findSection(proj, '已作废');
+  if (!hard || !obsolete) die(`${projPath} 的“用户硬约束与已否定方案”和“已作废”两节必须填写（没有就写“无”）`);
+  return { projPath, hard };
+}
+
+// 在新 tmux 窗口里启动子会话（不等它启动完成）
+function launch(st, { dir, id, agent, model, effort, workdir, first, gpu }) {
+  const sid = agent === 'claude' ? randomUUID() : null;
+  // CREW_TEST_CLI=1：用 cat 代替真实 agent（收到的消息只回显、不执行），只供 crew 自测
+  const cli = process.env.CREW_TEST_CLI ? ['cat'] : buildCli(agent, { first, sid, model, effort, dir, workdir, id });
+  const env = ['env', ...UNSET_ENV.flatMap((v) => ['-u', v]),
+    `CREW_DIR=${dir}`, `CREW_TASK=${id}`, `CUDA_VISIBLE_DEVICES=${gpu || ''}`];
+  const shell = `PATH=${q(path.join(PKG, 'bin'))}:"$PATH" ${env.map(q).join(' ')} ${cli.map(q).join(' ')}; rc=$?; `
+    + `echo; echo "[crew] ${id} 会话已退出（退出码 $rc）。窗口保留，crew status 可见。"; exec bash`;
+  const winName = `${id}-${agent}`;
+  const [pane, window] = tmux('new-window', '-d', '-t', `${st.session}:`, '-n', winName, '-c', workdir,
+    '-P', '-F', '#{pane_id} #{window_id}', shell).split(' ');
+  return { pane, window, sid, winName };
+}
+const startupNote = (pane) => (process.env.CREW_TEST_CLI ? '已启动（测试模式）' : handleStartup(pane));
+
+function buildCli(agent, { first, sid, model, effort, dir, workdir, id }) {
+  if (agent === 'claude') {
+    return ['claude', first, '--dangerously-skip-permissions', '--session-id', sid, '-n', `crew-${id}`,
+      ...(model ? ['--model', model] : []), ...(effort ? ['--effort', effort] : []), '--add-dir', dir];
+  }
+  if (agent === 'codex') {
+    return ['codex', '--dangerously-bypass-approvals-and-sandbox', '-C', workdir,
+      ...(model ? ['-m', model] : []), ...(effort ? ['-c', `model_reasoning_effort="${effort}"`] : []), first];
+  }
+  return ['agy', '--dangerously-skip-permissions', '--add-dir', dir,
+    ...(model ? ['--model', model] : []), ...(effort ? ['--effort', effort] : []), '-i', first];
+}
+
+function handleStartup(pane) {
+  const deadline = Date.now() + 60000;
+  let answered = 0; let calm = 0;
+  while (Date.now() < deadline) {
+    sleep(1500);
+    if (!paneAlive(pane)) return '子会话启动后立即退出了，请到窗口里查看原因';
+    const esc = capture(pane, true);
+    const plain = stripAnsi(esc);
+    if (hasDialog(plain)) {
+      calm = 0;
+      const mv = pickOption(plain, STARTUP_ANSWERS);
+      if (mv === null || answered >= 4) return '出现无法自动处理的启动对话框，请到窗口里手动处理';
+      for (let i = 0; i < Math.abs(mv); i++) tmux('send-keys', '-t', pane, mv > 0 ? 'Down' : 'Up');
+      sleep(200);
+      tmux('send-keys', '-t', pane, 'Enter');
+      answered++;
+      continue;
+    }
+    if (isBusy(plain) || inputText(esc) !== null) {
+      if (++calm >= 2) return answered ? `已启动（自动确认了 ${answered} 个启动对话框）` : '已启动';
+    }
+  }
+  return '60 秒内没确认启动完成，请到窗口里看一下';
+}
+
+function cmdSpawn(argv) {
+  const { pos, opt } = parse(argv, ['readonly']);
+  const id = checkId(pos[0]);
+  const agent = pos[1];
+  if (!AGENTS.includes(agent)) die(`用法: crew spawn <ID> <${AGENTS.join('|')}>`);
+  checkModel(agent, opt.model, opt.effort);
+  const dir = crewDir();
+  const st = readState(dir);
+  if (st.discussions?.[id]) die(`${id} 是讨论组的编号，换一个任务号`);
+  const prev = st.tasks[id];
+  if (prev && prev.state !== 'closed') die(`${id} 正在进行（状态 ${prev.state}）。要重来，先 crew close ${id}`);
+
+  // 1. 前置检查
+  const cardPath = path.join(dir, 'tasks', `${id}.md`);
+  if (!fs.existsSync(cardPath)) die(`没有任务卡 ${cardPath}，先 crew new ${id} <标题>`);
+  const card = sections(read(cardPath));
+  const missing = CARD_REQUIRED.filter((h) => !card[h]);
+  if (missing.length) die(`任务卡还没写：${missing.join('、')}（${cardPath}）`);
+  const { projPath, hard } = projectBasics(dir);
+
+  // 2. 工作目录
+  let workdir; let branch = null; let mode;
+  if (opt.dir) { workdir = path.resolve(opt.dir); mode = 'dir'; if (!fs.existsSync(workdir)) die(`目录不存在: ${workdir}`); }
+  else if (!st.repo) die('crew init 时没给 --repo，请用 --dir 指定工作目录');
+  else if (opt.readonly) { workdir = st.repo; mode = 'readonly'; }
+  else {
+    workdir = path.join(dir, 'worktrees', id);
+    branch = `crew/${id}`;
+    mode = 'worktree';
+    const branchExists = spawnSync('git', ['-C', st.repo, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]).status === 0;
+    if (fs.existsSync(workdir)) {
+      if (!prev) die(`worktree 目录已存在，但不是本协作目录登记的任务: ${workdir}`);
+    } else {
+      // 接续时沿用原分支；第一次启动从基线新建
+      try { git(st.repo, 'worktree', 'add', ...(branchExists ? [workdir, branch] : ['-b', branch, workdir, st.base])); } catch (e) { die(e.message); }
+    }
+  }
+  const starts = (prev?.starts || 1) + (prev ? 1 : 0);
+
+  // 资源提醒：GPU 与其他未关闭任务重叠
+  const gpuClash = [];
+  if (opt.gpu) {
+    const mine = opt.gpu.split(',').map((g) => g.trim());
+    for (const [oid, t] of Object.entries(st.tasks)) {
+      if (oid !== id && t.state !== 'closed' && t.gpu && t.gpu.split(',').some((g) => mine.includes(g.trim()))) gpuClash.push(`${oid}（GPU ${t.gpu}）`);
+    }
+  }
+
+  // 技能：任务卡点名的技能必须在目标平台上存在
+  const wanted = (findSection(card, '技能') || '').split('\n').map((l) => l.replace(/^[-*\s]+/, '').trim()).filter(Boolean)
+    .map((l) => { const m = l.match(/^([^\s：:（(]+)\s*[：:（(]?\s*(.*?)[)）]?$/); return { name: m[1], use: m[2] }; });
+  const available = listSkills(agent, workdir);
+  const lacking = wanted.filter((w) => !available.has(w.name));
+  if (lacking.length) {
+    if (mode === 'worktree' && !prev) { try { git(st.repo, 'worktree', 'remove', '--force', workdir); git(st.repo, 'branch', '-D', branch); } catch {} }
+    die(lacking.map((w) => {
+      const others = AGENTS.filter((a) => a !== agent && listSkills(a, workdir).has(w.name));
+      return `${agent} 上没有技能 ${w.name}${others.length ? `；有它的平台：${others.join('、')}` : '；三个平台都没有'}`;
+    }).join('\n') + '\n换平台，或改任务卡的“技能”节（crew skills 查看各平台技能）');
+  }
+  const skillsText = wanted.length
+    ? wanted.map((w) => `- **${w.name}**${w.use ? `（${w.use}）` : ''}：开工前完整读取 ${available.get(w.name).path} ，按其中的流程执行${agent === 'claude' ? `（也可以直接用 Skill 工具加载 ${w.name}）` : ''}。`).join('\n')
+      + '\n\n在理解回执里写明你打算在哪一步怎样用这些技能。技能流程与本开工包冲突时，以本开工包（尤其是禁止事项和任务卡范围）为准。'
+    : '任务卡没有指定技能。如果你所在平台上有明显适用的已安装技能，可以使用，并在理解回执里写明用了哪个。';
+
+  // 3. 开工包
+  const report = path.join(dir, 'results', `${id}.md`);
+  const progress = path.join(dir, 'results', `${id}.progress.md`);
+  const brief = path.join(dir, 'tasks', `${id}.brief.md`);
+  if (!fs.existsSync(report)) fs.writeFileSync(report, tpl('report.md', { ID: id }));
+  const extra = (findSection(card, '必读') || '').split('\n').map((l) => l.replace(/^[-*\d.\s]+/, '').trim()).filter(Boolean).slice(0, 3);
+  const forbid = defaultForbid({ id, mode, workdir, dir, gpu: opt.gpu });
+  const cardForbid = (findSection(card, '禁止') || '').split('\n').map((l) => l.replace(/^[-*\s]+/, '').trim()).filter(Boolean);
+  const forbidText = [...forbid, ...cardForbid].map((l) => `- ${l}`).join('\n')
+    + (opt.allow ? `\n\n本任务特许（协调会话已获用户同意，优先于上面的默认禁止）：${opt.allow}` : '');
+  fs.writeFileSync(brief, tpl('brief.md', {
+    ID: id, AGENT: agent, WORKDIR: workdir, CREW_DIR: dir, CREW: `CREW_DIR=${q(dir)} CREW_TASK=${id} crew`,
+    WORKDIR_NOTE: { worktree: prev ? `独立 git worktree，沿用分支 ${branch}` : `独立 git worktree，分支 ${branch}，从 ${st.base} 新建`, readonly: '项目主仓库，只读', dir: '协调会话指定的目录' }[mode],
+    GPU_NOTE: opt.gpu ? `允许使用 GPU ${opt.gpu}（已设置 CUDA_VISIBLE_DEVICES=${opt.gpu}）` : '未分配（CUDA_VISIBLE_DEVICES 已设为空）',
+    PROJECT: projPath, CARD: cardPath, MODELS: path.join(PKG, 'references', 'models.md'),
+    EXTRA_READS: extra.map((f, i) => `${i + 3}. ${f}`).join('\n') + (extra.length ? '\n' : ''),
+    CONSTRAINTS: hard, FORBID: forbidText, SKILLS: skillsText, REPORT: report, PROGRESS: progress,
+    COMMIT_NOTE: mode === 'worktree'
+      ? `在工作目录里把改动提交到分支 ${branch}（git add、git commit），不要 push；`
+      : '本任务不应修改代码；如果改了，在报告“改动位置”里逐个列出；',
+    DONE_CHECK_NOTE: mode === 'worktree' ? '报告是否填完整、工作目录是否还有未提交的改动' : '报告是否填完整',
+    RESUME_NOTE: prev
+      ? `\n**接续：这是 ${id} 的第 ${starts} 次启动，之前的会话已结束。** 读完第 1 节后，再读进度快照 ${progress}（如有）和已有报告 ${report}，从断点接着做，不要重做已完成的部分${mode === 'worktree' ? `；工作目录里已有之前的提交（git log ${st.base}..HEAD 查看）` : ''}。\n`
+      : '',
+  }));
+
+  // 4. 启动
+  const first = `你是 crew 任务 ${id} 的执行会话。先完整读取 ${brief} ，然后严格按其中的步骤执行。`;
+  const { pane, window, sid, winName } = launch(st, { dir, id, agent, model: opt.model, effort: opt.effort, workdir, first, gpu: opt.gpu });
+  updateState(dir, (s) => {
+    const history = prev ? [...(prev.history || []), {
+      agent: prev.agent, spawnedAt: prev.spawnedAt, closedAt: prev.closedAt, resume: prev.resume,
+    }] : [];
+    s.tasks[id] = {
+      agent, state: 'running', pane, window, mode, workdir, branch, base: st.base,
+      gpu: opt.gpu || null, model: opt.model || null, effort: opt.effort || null, sessionId: sid,
+      card: cardPath, brief, report, progress, spawnedAt: nowIso(),
+      rounds: prev?.rounds || 0, starts, basis: basisOf(dir, cardPath), history,
+    };
+  });
+  log(dir, { type: 'spawn', id, agent, pane, workdir, branch });
+  const note = startupNote(pane);
+  console.log(`${id}：${note}${prev ? `（第 ${starts} 次启动，接续原${branch ? `分支 ${branch}` : '任务'}）` : ''}${gpuClash.length ? `
+  提醒：GPU 与未关闭的任务重叠：${gpuClash.join('、')}` : ''}
+  窗口  ${st.session}:${winName}（看它：Ctrl-b w 选择，或 tmux select-window -t ${q(`${st.session}:${winName}`)}）
+  目录  ${workdir}${branch ? `（分支 ${branch}）` : ''}
+  开工包 ${brief}
+  子会话读完文件后会发理解回执到本窗口；交付时会收到 “[crew ${id} 交付] …”。`);
+}
+
+function cmdReopen(argv) {
+  const { pos } = parse(argv);
+  const id = checkId(pos[0]);
+  const reason = pos.slice(1).join(' ');
+  if (!reason) die('用法: crew reopen <ID> <原因>');
+  const dir = crewDir();
+  const t = task(readState(dir), id);
+  if (t.group) die(`${id} 是讨论组 ${t.group} 的成员，不用 reopen；有意见用 crew send ${id} "…" 或 crew send ${t.group} "…"`);
+  if (t.state === 'closed') die(`${id} 已关闭；要继续请重新 spawn`);
+  let kept = '';
+  if (t.rounds > 0 && fs.existsSync(t.report)) {
+    kept = path.join(path.dirname(t.report), `${id}.r${t.rounds}.md`);
+    fs.copyFileSync(t.report, kept);
+  }
+  const changed = basisChanged(dir, t);
+  updateState(dir, (s) => { s.tasks[id].state = 'running'; s.tasks[id].basis = basisOf(dir, t.card); });
+  log(dir, { type: 'reopen', id, reason, kept, changed });
+  post(dir, id, '[crew 打回]', `${reason}。`
+    + (changed.length ? `另外，开工后 ${changed.join('、')} 改过，先重读再改。` : '')
+    + `改完后更新交付报告 ${t.report}${kept ? `（上一轮已另存为 ${kept}）` : ''}，再运行 crew done。`);
+}
+
+function resumeCmd(t) {
+  const cd = `cd ${q(t.workdir)} && `;
+  if (t.agent === 'claude') return `${cd}claude -r ${t.sessionId}`;
+  if (t.agent === 'codex') {
+    const id = findCodexSession(t.workdir, Date.parse(t.spawnedAt));
+    return id ? `${cd}codex resume ${id}` : `${cd}codex resume   # 未找到会话 ID，从列表里选`;
+  }
+  return `${cd}agy -c   # 继续最近一次对话；未核实是否按目录区分`;
+}
+
+function findCodexSession(workdir, since) {
+  const root = path.join(os.homedir(), '.codex', 'sessions');
+  let best = null;
+  for (let d = 0; d < 3; d++) {
+    const day = new Date(since + d * 86400000);
+    const sub = path.join(root, String(day.getFullYear()), String(day.getMonth() + 1).padStart(2, '0'), String(day.getDate()).padStart(2, '0'));
+    if (!fs.existsSync(sub)) continue;
+    for (const f of fs.readdirSync(sub)) {
+      const full = path.join(sub, f);
+      try {
+        if (fs.statSync(full).mtimeMs < since) continue;
+        const fd = fs.openSync(full, 'r'); const buf = Buffer.alloc(1 << 20);
+        const n = fs.readSync(fd, buf, 0, buf.length, 0); fs.closeSync(fd);
+        const meta = JSON.parse(buf.subarray(0, n).toString('utf8').split('\n')[0]).payload;
+        const ts = Date.parse(meta.timestamp);
+        if (meta.cwd === workdir && ts >= since - 5000 && (!best || ts < best.ts)) best = { id: meta.id, ts };
+      } catch {}
+    }
+  }
+  return best && best.id;
+}
+
+function closeTask(dir, id, keep) {
+  const t = task(readState(dir), id);
+  const resume = resumeCmd(t);
+  updateState(dir, (s) => { Object.assign(s.tasks[id], { state: 'closed', closedAt: nowIso(), resume }); });
+  if (!keep && paneAlive(t.pane)) tmux('kill-window', '-t', t.window);
+  log(dir, { type: 'close', id, resume });
+  return { t, resume };
+}
+
+function cmdClose(argv) {
+  const { pos, opt } = parse(argv, ['keep-window']);
+  const id = checkId(pos[0]);
+  const dir = crewDir();
+  const st = readState(dir);
+  const d = st.discussions?.[id];
+  const who = me();
+  if (who !== 'coord' && d?.initiator !== who) die('执行会话只能关闭自己发起的讨论');
+  if (d) { console.log(closeDiscussion(dir, id, opt['keep-window'])); return; }
+  const own = Object.entries(st.discussions || {}).filter(([, x]) => x.initiator === id && x.phase !== 'closed').map(([g]) => g);
+  const { t, resume } = closeTask(dir, id, opt['keep-window']);
+  if (t.group) advance(dir, t.group);
+  for (const g of own) console.log(closeDiscussion(dir, g, opt['keep-window']));
+  console.log(`${id} 已关闭。
+  恢复对话：${resume}${t.branch ? `
+  代码：${t.workdir}（分支 ${t.branch}）；合并后可运行 git -C ${q(readState(dir).repo)} worktree remove ${q(t.workdir)}` : ''}`);
+}
+
+// ---------- 讨论组 ----------
+// 成员是只读的子会话（tasks 里带 group/letter）。第 1 轮各自独立写；全员交齐后 crew 自动开下一轮，
+// 把其他成员上一轮的文件发给每个人；最后一轮交齐后由一名成员写总结，交给协调会话。
+
+function closeDiscussion(dir, g, keep) {
+  const d = readState(dir).discussions[g];
+  const lines = d.members.filter((m) => readState(dir).tasks[m].state !== 'closed')
+    .map((m) => `  ${m}：${closeTask(dir, m, keep).resume}`);
+  updateState(dir, (s) => { s.discussions[g].phase = 'closed'; s.discussions[g].closedAt = nowIso(); });
+  log(dir, { type: 'discuss-close', id: g });
+  const sum = path.join(d.ddir, 'summary.md');
+  return `讨论 ${g} 已关闭。记录在 ${d.ddir}${fs.existsSync(sum) ? `（总结 ${sum}）` : ''}${lines.length ? `\n恢复各成员对话：\n${lines.join('\n')}` : ''}`;
+}
+
+// 谁在发起讨论：协调会话，或一个在运行的普通任务。任务只能用 <任务号>-D<n> 编号；讨论组成员不能再开讨论
+function initiatorOf(dir, g) {
+  const who = me();
+  if (who === 'coord') return 'coord';
+  const t = readState(dir).tasks[who];
+  if (!t || t.state === 'closed') die(`${who} 不是在运行的任务`);
+  if (t.group) die('讨论组成员不能再开讨论');
+  if (!(g.startsWith(`${who}-D`) && /^\d+$/.test(g.slice(who.length + 2)))) die(`你发起的讨论编号要写成 ${who}-D1、${who}-D2…`);
+  return who;
+}
+
+function parseMember(spec) {
+  const m = spec.trim().match(/^([a-z]+)(?::([^/]+))?(?:\/(\w+))?$/);
+  if (!m || !AGENTS.includes(m[1])) die(`成员写法不对: ${spec}（平台[:模型[/effort]]，平台是 ${AGENTS.join('|')}）`);
+  checkModel(m[1], m[2], m[3]);
+  return { agent: m[1], model: m[2] || null, effort: m[3] || null };
+}
+const describe = (x) => `${x.agent}${x.model ? ` ${x.model}` : ''}${x.effort ? `/${x.effort}` : ''}`;
+const liveMembers = (s, d) => d.members.filter((m) => s.tasks[m].state !== 'closed');
+
+function cmdDiscuss(argv) {
+  const { pos, opt } = parse(argv);
+  const g = checkId(pos[0]);
+  if (!opt.members) die('用法: crew discuss <ID> --members 平台[:模型[/effort]],… [--rounds 2] [--summary 字母]');
+  const specs = opt.members.split(',').filter((x) => x.trim()).map(parseMember);
+  if (specs.length < 2 || specs.length > LETTERS.length) die(`成员要 2–${LETTERS.length} 个`);
+  const rounds = Number(opt.rounds || 2);
+  if (!Number.isInteger(rounds) || rounds < 1 || rounds > 5) die('--rounds 取 1–5');
+  const dir = crewDir();
+  const st = readState(dir);
+  const init = initiatorOf(dir, g);
+  if (init !== 'coord') {
+    if (specs.length > 3 || rounds > 2) die('自己发起的讨论最多 3 个成员、2 轮；要更大规模先 crew ask 协调会话');
+    if (opt.summary) die('自己发起的讨论由你写总结，不用 --summary');
+    const open = Object.entries(st.discussions || {}).find(([, x]) => x.initiator === init && x.phase !== 'closed');
+    if (open) die(`你发起的讨论 ${open[0]} 还没关闭，先 crew close ${open[0]}`);
+  }
+  if (st.discussions?.[g]) die(`讨论 ${g} 已存在（${st.discussions[g].phase}），换一个编号`);
+  if (st.tasks[g]) die(`${g} 已是任务号，换一个编号`);
+  const cardPath = path.join(dir, 'tasks', `${g}.md`);
+  if (!fs.existsSync(cardPath)) die(`没有议题卡 ${cardPath}，先 crew new ${g} <标题> --discuss`);
+  const card = sections(read(cardPath));
+  const missing = DISCUSS_REQUIRED.filter((h) => !findSection(card, h));
+  if (missing.length) die(`议题卡还没写：${missing.join('、')}（${cardPath}）`);
+  const { projPath, hard } = projectBasics(dir);
+
+  const letters = specs.map((_, i) => LETTERS[i]);
+  const ids = letters.map((l) => `${g}-${l}`);
+  for (const id of ids) { checkId(id); if (st.tasks[id]) die(`${id} 已被占用，换一个讨论编号`); }
+  let summarizer;
+  if (init !== 'coord') summarizer = init;
+  else if (opt.summary) {
+    const l = opt.summary.toUpperCase();
+    if (!letters.includes(l)) die(`--summary 要写成员字母（${letters.join('/')}）`);
+    summarizer = `${g}-${l}`;
+  } else {
+    const i = specs.findIndex((x) => x.agent === 'claude');
+    summarizer = ids[i >= 0 ? i : 0];
+  }
+  const ddir = path.join(dir, 'discussions', g);
+  fs.mkdirSync(ddir, { recursive: true });
+  const workdir = init !== 'coord' ? st.tasks[init].workdir : st.repo || ddir;
+  const extra = (findSection(card, '背景') || '').split('\n').map((l) => l.replace(/^[-*\d.\s]+/, '').trim())
+    .filter((l) => l.startsWith('/')).slice(0, 3);
+
+  const launched = ids.map((id, i) => {
+    const brief = path.join(dir, 'tasks', `${id}.brief.md`);
+    const own = `${ddir}/r<轮次>-${letters[i]}.md${id === summarizer ? ` 和 ${ddir}/summary.md` : ''}`;
+    const forbid = [
+      '不 push，不改远端仓库，不发布任何东西',
+      '不下载数据集、模型或权重，不安装软件包，不修改运行环境',
+      '不训练模型，不运行实验或长时间任务，不使用 GPU',
+      `不修改代码仓库或其他任何文件；只写自己的发言文件 ${own}`,
+      '不修改 PROJECT.md、议题卡和其他成员的文件',
+      '不启动其他 agent 会话，不运行 crew spawn / discuss / reopen / close',
+      '不修改全局配置（~/.claude、~/.codex、~/.gemini、~/.agents、shell 配置等）',
+    ];
+    fs.writeFileSync(brief, tpl('discuss-brief.md', {
+      GROUP: g, LETTER: letters[i], AGENT: specs[i].agent, OTHERS: letters.filter((l) => l !== letters[i]).join('、'),
+      CREW: `CREW_DIR=${q(dir)} CREW_TASK=${id} crew`, WORKDIR: workdir, DDIR: ddir, ROUNDS: rounds,
+      PROJECT: projPath, CARD: cardPath, EXTRA_READS: extra.map((f, k) => `${k + 3}. ${f}`).join('\n') + (extra.length ? '\n' : ''),
+      CONSTRAINTS: hard, FORBID: forbid.map((l) => `- ${l}`).join('\n'),
+    }));
+    const first = `你是 crew 讨论 ${g} 的成员 ${letters[i]}。先完整读取 ${brief} ，然后严格按其中的步骤执行。`;
+    return { id, brief, ...launch(st, { dir, id, agent: specs[i].agent, model: specs[i].model, effort: specs[i].effort, workdir, first }) };
+  });
+  updateState(dir, (s) => {
+    s.discussions ||= {};
+    s.discussions[g] = {
+      title: firstLine(findSection(card, '议题')), card: cardPath, ddir, rounds, round: 1, phase: 'discuss',
+      members: ids, summarizer, initiator: init, submitted: [], createdAt: nowIso(),
+    };
+    launched.forEach((L, i) => {
+      s.tasks[L.id] = {
+        agent: specs[i].agent, state: 'running', pane: L.pane, window: L.window, mode: 'readonly', workdir,
+        branch: null, base: null, gpu: null, model: specs[i].model, effort: specs[i].effort, sessionId: L.sid,
+        card: cardPath, brief: L.brief, report: null, progress: null, spawnedAt: nowIso(),
+        rounds: 0, starts: 1, basis: basisOf(dir, cardPath), history: [], group: g, letter: letters[i],
+      };
+    });
+  });
+  log(dir, { type: 'discuss', id: g, members: launched.map((L, i) => `${L.id}=${describe(specs[i])}`), rounds, summarizer });
+  const notes = launched.map((L, i) => `  ${L.id}（${describe(specs[i])}）：${startupNote(L.pane)}；窗口 ${st.session}:${L.winName}`);
+  const who = launched.map((L, i) => `${letters[i]}=${describe(specs[i])}`).join('，');
+  if (init !== 'coord') {
+    post(dir, 'coord', `[crew ${init} 开讨论]`,
+      `${g}：${firstLine(findSection(card, '议题'))}｜成员 ${who}｜${rounds} 轮｜总结由 ${init} 写并用进自己的任务；只是告知，不用回复`);
+  }
+  console.log(`讨论 ${g} 已开始：${rounds} 轮，总结由 ${summarizer} 写。
+${notes.join('\n')}
+  记录目录 ${ddir}
+  每轮全员交齐后 crew 自动开下一轮；${init === 'coord'
+    ? `总结写完你会收到 “[crew ${g} 讨论完成] …”。`
+    : `发言结束后你会收到 “[crew ${g} 总结]”，按消息写总结。在那之前可以继续做不依赖结论的部分。`}
+  用户可以去任一成员窗口插话；crew send ${g} "…" 发给全体成员。`);
+}
+
+// 全员交齐当前轮时推进：开下一轮，或进入总结。返回是否推进了
+function advance(dir, g) {
+  const act = updateState(dir, (s) => {
+    const d = s.discussions?.[g];
+    if (!d || d.phase !== 'discuss') return null;
+    const live = liveMembers(s, d);
+    if (!live.length || live.some((m) => !d.submitted.includes(m))) return null;
+    const letterOf = Object.fromEntries(d.members.map((m) => [m, s.tasks[m].letter]));
+    const finished = d.round;
+    if (d.round < d.rounds) {
+      d.round++; d.submitted = [];
+      return { kind: 'next', finished, round: d.round, last: d.round === d.rounds, live, letterOf, ddir: d.ddir };
+    }
+    if (s.tasks[d.summarizer]?.state === 'closed') d.summarizer = live[0];
+    d.phase = 'summary';
+    return { kind: 'summary', finished, live, letterOf, sum: d.summarizer, ddir: d.ddir,
+      member: d.members.includes(d.summarizer), brief: s.tasks[d.members[0]].brief };
+  });
+  if (!act) return false;
+  log(dir, { type: 'discuss-advance', id: g, ...(act.kind === 'next' ? { round: act.round } : { summary: act.sum }) });
+  const cmdNote = '写完运行 crew done（照开工包写法带前缀）';
+  if (act.kind === 'next') {
+    for (const m of act.live) {
+      const mine = act.letterOf[m];
+      const others = Object.values(act.letterOf).filter((l) => l !== mine)
+        .map((l) => `r${act.finished}-${l}.md`).filter((f) => fs.existsSync(path.join(act.ddir, f)));
+      post(dir, m, `[crew ${g} 第 ${act.round} 轮]`, `第 ${act.finished} 轮全员交齐。先读其他成员的发言 ${others.join(' ')}（在 ${act.ddir}），`
+        + `再按开工包第 4 节写 r${act.round}-${mine}.md，${cmdNote}。${act.last ? '这是最后一轮。' : ''}`);
+    }
+  } else {
+    const n = fs.readdirSync(act.ddir).filter((f) => /^r\d+-[A-Z]\.md$/.test(f)).length;
+    const sumFile = path.join(act.ddir, 'summary.md');
+    post(dir, act.sum, `[crew ${g} 总结]`, `全部 ${act.finished} 轮发言结束。读 ${act.ddir} 里的全部发言（${n} 个文件），`
+      + (act.member ? `按开工包第 5 节写 ${sumFile}，${cmdNote}。`
+        : `写 ${sumFile}：格式照 ${act.brief} 第 5 节，必须有 ${SUMMARY_REQUIRED.join('、')} 各节。你没参加辩论，按论证评判，不要偏向你原来的倾向。`
+          + `写完运行 crew done ${g}（照你开工包的写法带前缀）。`));
+    for (const m of act.live) {
+      if (m !== act.sum) post(dir, m, `[crew ${g}]`, `发言轮次已结束，由${act.member ? `成员 ${act.letterOf[act.sum]}` : '发起讨论的会话'}写总结。你不用再做什么；不要退出，用户可能来追问。`);
+    }
+  }
+  return true;
+}
+
+function memberDone(dir, id, t) {
+  const g = t.group;
+  const st = readState(dir);
+  const d = st.discussions[g];
+  if (d.phase === 'discuss') {
+    const f = path.join(d.ddir, `r${d.round}-${t.letter}.md`);
+    if (!fs.existsSync(f) || !read(f).replace(/<!--[\s\S]*?-->/g, '').trim()) die(`第 ${d.round} 轮发言还没写：${f}`);
+    const again = d.submitted.includes(id);
+    updateState(dir, (s) => { const x = s.discussions[g]; if (!x.submitted.includes(id)) x.submitted.push(id); });
+    log(dir, { type: 'discuss-submit', id, round: d.round });
+    if (advance(dir, g)) { console.log(`已提交第 ${d.round} 轮发言，全员已交齐。下一步的指示会以 [crew ${g} …] 出现在你的输入里。`); return; }
+    const s2 = readState(dir);
+    const waiting = liveMembers(s2, s2.discussions[g]).filter((m) => !s2.discussions[g].submitted.includes(m)).map((m) => s2.tasks[m].letter);
+    console.log(`${again ? '已更新' : '已提交'}第 ${d.round} 轮发言，还在等 ${waiting.join('、')}。停下等 [crew ${g} …] 消息，不要读别人这一轮的文件。`);
+    return;
+  }
+  return summaryDone(dir, g, id);
+}
+
+// 交总结：总结者是成员（协调会话发起）或发起讨论的任务
+function summaryDone(dir, g, id) {
+  const st = readState(dir);
+  const d = st.discussions[g];
+  if (d.phase === 'closed') die(`讨论 ${g} 已关闭`);
+  if (d.phase === 'discuss') die(`讨论 ${g} 还在第 ${d.round} 轮，发言结束后才写总结`);
+  {
+    if (id !== d.summarizer) die(`讨论 ${g} 的发言轮次已结束${d.phase === 'summary' ? `，总结由 ${st.tasks[d.summarizer].letter || d.summarizer} 写` : ''}；有补充直接告诉用户`);
+    const f = path.join(d.ddir, 'summary.md');
+    const sec = fs.existsSync(f) ? sections(read(f)) : {};
+    const miss = SUMMARY_REQUIRED.filter((h) => !findSection(sec, h));
+    if (miss.length) die(`总结还没写：${miss.join('、')}（${f}）`);
+    const again = d.phase === 'done';
+    updateState(dir, (s) => { s.discussions[g].phase = 'done'; s.discussions[g].doneAt = nowIso(); });
+    log(dir, { type: 'discuss-done', id: g });
+    const who = d.members.map((m) => `${st.tasks[m].letter}=${describe(st.tasks[m])}`).join('，');
+    const head = `[crew ${g} ${again ? '总结已更新' : '讨论完成'}]`;
+    if (d.initiator && d.initiator !== 'coord' && id === d.initiator) {
+      post(dir, 'coord', head, `${id} 发起｜${firstLine(findSection(sec, '结论'))}｜总结 ${f}｜成员 ${who}｜只是告知：${id} 会把结论用进自己的任务，需要用户决定的问题它会 crew ask`);
+      console.log(`总结已记录，协调会话收到了一行通知。回到你的任务，把结论用进去，交付报告里写明用了哪些（讨论组的建议，不是用户的决定）；`
+        + `需要用户决定的问题用 crew ask 问。不再追问成员时运行 crew close ${g}。`);
+      return;
+    }
+    post(dir, 'coord', head,
+      `${firstLine(findSection(sec, '结论'))}｜总结 ${f}｜成员 ${who}｜各轮发言与总结同目录｜细节去对应成员窗口追问；结束后 crew close ${g}`);
+    console.log('总结已交给协调会话。不要退出，用户可能来追问。');
+  }
+}
+
+// ---------- 命令：执行会话 ----------
+
+function cmdAsk(argv) {
+  const id = process.env.CREW_TASK;
+  if (!id) die('crew ask 只能在执行会话里用（协调会话请用 crew send）');
+  const dir = crewDir();
+  const st = readState(dir);
+  const init = st.discussions?.[st.tasks[id]?.group]?.initiator;
+  const to = init && init !== 'coord' && st.tasks[init]?.state !== 'closed' ? init : 'coord';
+  log(dir, { type: 'ask', id, to });
+  post(dir, to, `[crew ${id} 提问]`, argv.join(' '));
+}
+
+function cmdDone(argv) {
+  if (argv[0] && readState(crewDir()).discussions?.[argv[0]]) return summaryDone(crewDir(), argv[0], me());
+  const id = checkId(argv[0] || process.env.CREW_TASK);
+  const dir = crewDir();
+  const t = task(readState(dir), id);
+  if (t.state === 'closed') die(`${id} 已关闭`);
+  if (t.group) return memberDone(dir, id, t);
+  const rep = sections(read(t.report));
+  const missing = REPORT_REQUIRED.filter((h) => !rep[h]);
+  if (missing.length) die(`交付报告还没写：${missing.join('、')}（${t.report}）`);
+  let codeNote = '';
+  if (t.mode === 'worktree') {
+    const dirty = git(t.workdir, 'status', '--porcelain');
+    if (dirty) die(`工作目录还有未提交的改动，请先提交（不要 push）：\n${dirty}`);
+    const sha = git(t.workdir, 'rev-parse', '--short', 'HEAD');
+    const ahead = git(t.workdir, 'rev-list', '--count', `${t.base}..HEAD`);
+    codeNote = `｜分支 ${t.branch}@${sha}（比 ${t.base} 多 ${ahead} 个提交）`;
+  }
+  const changed = basisChanged(dir, t);
+  updateState(dir, (s) => { Object.assign(s.tasks[id], { state: 'done', doneAt: nowIso(), rounds: (s.tasks[id].rounds || 0) + 1 }); });
+  log(dir, { type: 'done', id, changed });
+  post(dir, 'coord', `[crew ${id} 交付]`,
+    `${firstLine(rep['结论'])}｜报告 ${t.report}${codeNote}`
+    + (changed.length ? `｜注意：开工后 ${changed.join('、')} 改过，子会话未被告知，审查按新版本核对` : '')
+    + `｜审查后 crew close ${id}，或 crew reopen ${id} "原因"`);
+}
+
+// ---------- 命令：双方 ----------
+
+function cmdSend(argv) {
+  const [to, ...rest] = argv;
+  if (!to) die('用法: crew send <coord|ID> <消息>');
+  if (to !== 'coord') checkId(to);
+  const dir = crewDir();
+  const from = me();
+  const st = readState(dir);
+  const d = st.discussions?.[to];
+  if (d) {
+    const live = d.members.filter((m) => m !== from && st.tasks[m].state !== 'closed');
+    if (!live.length) die(`讨论 ${to} 没有在运行的成员`);
+    for (const m of live) post(dir, m, `[crew ${from}→${to} 全体]`, rest.join(' '));
+    return;
+  }
+  post(dir, to, `[crew ${from}→${to}]`, rest.join(' '));
+}
+
+function cmdStatus() {
+  const dir = crewDir();
+  const st = readState(dir);
+  const pending = (to) => {
+    const box = outbox(dir, to);
+    const n = fs.existsSync(box) ? fs.readdirSync(box).filter((f) => f.endsWith('.txt')).length : 0;
+    if (!n) return '';
+    let why = '';
+    try { why = read(`${box}.status`).split(' ')[0]; } catch {}
+    return `${n} 条待送${why ? `（${{ dead: '窗口已不存在', dialog: '对话框挡着', typing: '输入框有字', shell: '窗口里没有 agent' }[why] || why}）` : ''}`;
+  };
+  console.log(`协作目录 ${dir}\ntmux 会话 ${st.session}\n协调窗口 ${st.coord.pane}（${st.coord.agent}）${paneAlive(st.coord.pane) ? '' : ' 已不存在！请在新的协调窗口里重新 crew init'} ${pending('coord')}`);
+  for (const [g, d] of Object.entries(st.discussions || {})) {
+    if (d.phase === 'closed') continue;
+    const waiting = d.phase === 'discuss' ? d.members.filter((m) => st.tasks[m].state !== 'closed' && !d.submitted.includes(m)) : [];
+    const where = { discuss: `第 ${d.round}/${d.rounds} 轮，还差 ${waiting.join(' ') || '无'}`, summary: `总结中（${d.summarizer}）`, done: '已完成，待 crew close' }[d.phase];
+    console.log(`讨论 ${g}${d.initiator && d.initiator !== 'coord' ? `（${d.initiator} 发起）` : ''}：${where}｜${d.ddir}`);
+  }
+  const ids = Object.keys(st.tasks);
+  if (!ids.length) { console.log('还没有任务'); return; }
+  for (const id of ids) {
+    const t = st.tasks[id];
+    const win = t.state === 'closed' ? '' : paneAlive(t.pane) ? '窗口在' : '窗口已不存在';
+    const changed = t.state === 'closed' ? [] : basisChanged(dir, t);
+    const mdl = [t.model || '默认模型', t.effort].filter(Boolean).join('/');
+    console.log(`${id.padEnd(8)} ${t.agent.padEnd(6)} ${mdl.padEnd(14)} ${t.state.padEnd(7)} ${win.padEnd(6)} ${changed.length ? `${changed.join('、')}开工后改过 ` : ''}${pending(id)}${t.state === 'closed' ? ` 恢复：${t.resume}` : ''}`);
+  }
+}
+
+function cmdSkills(argv) {
+  const { pos, opt } = parse(argv);
+  let workdir = null;
+  try { if (process.env.CREW_DIR || process.env.TMUX) workdir = readState(crewDir()).repo; } catch {}
+  const grep = opt.grep ? opt.grep.toLowerCase() : null;
+  const match = (s) => !grep || `${s.name} ${s.description}`.toLowerCase().includes(grep);
+  if (pos[0]) {
+    if (!AGENTS.includes(pos[0])) die(`用法: crew skills [${AGENTS.join('|')}] [--grep 关键词]`);
+    for (const s of listSkills(pos[0], workdir).values()) {
+      if (!match(s)) continue;
+      const d = s.description.length > 110 ? `${s.description.slice(0, 110)}…` : s.description;
+      console.log(`${s.name} — ${d}`);
+    }
+    return;
+  }
+  for (const a of AGENTS) {
+    const names = [...listSkills(a, workdir).values()].filter(match).map((s) => s.name);
+    console.log(`${a}（${names.length}）：${names.join(' ')}`);
+  }
+  console.log('\n看简介：crew skills <平台> [--grep 关键词]');
+}
+
+function cmdFlushDaemon(argv) {
+  const to = argv[0];
+  const dir = crewDir();
+  const pidFile = `${outbox(dir, to)}.flusher`;
+  const deadline = Date.now() + 6 * 3600 * 1000;
+  let dialogSince = 0;
+  try {
+    while (Date.now() < deadline) {
+      sleep(4000);
+      const r = flush(dir, to);
+      if (r.left === 0 || r.why === 'dead') break;
+      if (r.why === 'dialog') {
+        dialogSince ||= Date.now();
+        const { pane } = target(readState(dir), to);
+        if (Date.now() - dialogSince > 30000 && dialogClosableByEsc(stripAnsi(capture(pane)))) {
+          tmux('send-keys', '-t', pane, 'Escape');
+          log(dir, { type: 'esc-dialog', to });
+          dialogSince = 0;
+        }
+      } else dialogSince = 0;
+    }
+  } finally {
+    try { if (read(pidFile) === String(process.pid)) fs.unlinkSync(pidFile); } catch {}
+  }
+}
+
+// ---------- 入口 ----------
+
+const [cmd, ...rest] = process.argv.slice(2);
+const table = {
+  init: cmdInit, new: cmdNew, spawn: cmdSpawn, reopen: cmdReopen, close: cmdClose,
+  discuss: cmdDiscuss, ask: cmdAsk, done: cmdDone, send: cmdSend, status: cmdStatus, skills: cmdSkills, _flush: cmdFlushDaemon,
+};
+if (!cmd || cmd === 'help' || cmd === '-h' || cmd === '--help') { console.log(USAGE); process.exit(0); }
+if (!table[cmd]) die(`未知命令 ${cmd}\n\n${USAGE}`);
+try { table[cmd](rest); } catch (e) { die(e.message); }

@@ -1,0 +1,64 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { parseFrontmatter } from '../lib/skills.mjs';
+import { inputText, hasDialog, isBusy, pickOption, sections, findSection, stripAnsi } from '../lib/text.mjs';
+
+// 以下截屏片段取自 2026-12-02 实测（tmux capture-pane -e）
+const E = '\x1b';
+const claudeIdle = `${E}[38;5;244m────${E}[39m\n${E}[39m❯ ${E}[2mTry "how does <filepath> work?"${E}[0m${E}[39m${E}[49m\n${E}[38;5;244m────${E}[39m\n  ${E}[38;5;211m⏵⏵ bypass permissions on${E}[39m`;
+const claudeTyped = `${E}[39m❯ abc 用户\n${E}[38;5;244m────${E}[39m`;
+const codexIdle = `${E}[1m›${E}[0m${E}[39m${E}[49m ${E}[2mAsk Codex to do anything${E}[0m${E}[39m${E}[49m\n  ${E}[38;5;223mGPT-6.1-Sol high${E}[39m`;
+const codexTyped = `${E}[1m›${E}[0m${E}[39m${E}[49m abc 用户\n  ${E}[38;5;223mGPT-6.1-Sol high${E}[39m`;
+const agyIdle = `${E}[38;5;111m>${E}[39m ${E}[38;5;109mAuto mode: edits & safe commands auto-approved (shift+tab to cycle)${E}[39m\n${E}[38;5;238m────${E}[39m`;
+const agyTyped = `${E}[38;5;111m>${E}[39m abc 用户\n${E}[38;5;238m────${E}[39m`;
+
+test('输入框：占位提示算空，用户打的字能识别', () => {
+  assert.equal(inputText(claudeIdle), '');
+  assert.equal(inputText(codexIdle), '');
+  assert.equal(inputText(agyIdle), '');
+  assert.equal(inputText(claudeTyped), 'abc 用户');
+  assert.equal(inputText(codexTyped), 'abc 用户');
+  assert.equal(inputText(agyTyped), 'abc 用户');
+  assert.equal(inputText('no prompt here\nplain'), null);
+});
+
+test('输入框：取最下面一行，历史里的用户消息不算', () => {
+  const s = `${E}[39m❯ [team] 测试消息 #1\n● PING-OK 1\n${claudeIdle}`;
+  assert.equal(inputText(s), '');
+});
+
+const claudeTrust = ` Do you trust this folder?\n ❯ No, exit\n   Yes, I trust this folder and its repository\n Enter to confirm · Esc to cancel`;
+const claudeBypass = `  ❯ No, exit\n    Yes, I accept\n  Enter to confirm · Esc to cancel`;
+const agyTrust = `Do you trust the contents of this project?\n> Yes, I trust this folder\n  No, exit\n  ↑/↓ Navigate · enter Confirm`;
+
+const codexTrust = `  Trust this folder? Codex can read, edit, and run files here.\n› 1. Trust and continue\n  2. Back to Agent Command Center\n  enter continue · esc back`;
+
+test('启动对话框：识别并算出移动步数', () => {
+  assert.equal(pickOption(codexTrust, [/Yes, I trust/i, /Trust and continue/i]), 0);
+  for (const s of [claudeTrust, claudeBypass, agyTrust, codexTrust]) assert.ok(hasDialog(s));
+  const ans = [/Yes, I trust/i, /Yes, I accept/i, /\bSkip\b(?! until)/i];
+  assert.equal(pickOption(claudeTrust, ans), 1);
+  assert.equal(pickOption(claudeBypass, ans), 1);
+  assert.equal(pickOption(agyTrust, ans), 0);
+  assert.ok(!hasDialog(stripAnsi(claudeIdle)));
+});
+
+test('忙碌状态', () => {
+  assert.ok(isBusy('◦ Working (25s • esc to interrupt) · 1 background terminal'));
+  assert.ok(!isBusy('› Ask Codex to do anything'));
+});
+
+test('markdown 分节：去掉注释，空节为空串', () => {
+  const md = '# T1\n\n## 目标\n<!-- 说明 -->\n做 X\n\n## 不做\n<!-- 只有注释 -->\n\n## 必读（可选）\n- /a/b\n';
+  const s = sections(md);
+  assert.equal(s['目标'], '做 X');
+  assert.equal(s['不做'], '');
+  assert.equal(findSection(s, '必读'), '- /a/b');
+});
+
+test('技能 frontmatter：去引号，取单行 name/description', () => {
+  const fm = parseFrontmatter('---\nname: paper-navigator\ndescription: "Find papers"\nallowed-tools: x\n---\nbody');
+  assert.deepEqual(fm, { name: 'paper-navigator', description: 'Find papers' });
+  assert.deepEqual(parseFrontmatter('---\nname: a\ndescription: >\n  Search papers\n  on arXiv.\nlicense: x\n---\n'), { name: 'a', description: 'Search papers on arXiv.' });
+  assert.deepEqual(parseFrontmatter('no frontmatter'), {});
+});
