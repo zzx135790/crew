@@ -694,7 +694,7 @@ function cmdDiscuss(argv) {
   const st = readState(dir);
   const init = initiatorOf(dir, g);
   if (init !== 'coord') {
-    if (specs.length > 3 || rounds > 2) die('自己发起的讨论最多 3 个成员、2 轮；要更大规模先 crew ask 协调会话');
+    if (specs.length > 3) die('自己发起的讨论最多 3 个成员；要更多成员先 crew ask 协调会话');
     if (opt.summary) die('自己发起的讨论由你写总结，不用 --summary');
     const open = Object.entries(st.discussions || {}).find(([, x]) => x.initiator === init && x.phase !== 'closed');
     if (open) die(`你发起的讨论 ${open[0]} 还没关闭，先 crew close ${open[0]}`);

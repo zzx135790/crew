@@ -148,7 +148,7 @@ out=$(CREW_TASK=T9 "$CREW" new T9-X 议题 2>&1) && fail "执行会话只能建�
 CREW_TASK=T9 "$CREW" new T9-D1 子议题 --discuss >/dev/null
 sed -i 's/^## \(议题\|主线对应\|要产出\)$/&\nx/' "$CREW_DIR/tasks/T9-D1.md"
 out=$(CREW_TASK=T9 "$CREW" discuss T9-D1 --members claude,codex,agy,claude 2>&1) && fail "超过 3 个成员应拒绝"
-out=$(CREW_TASK=T9 "$CREW" discuss T9-D1 --members claude,codex --rounds 3 2>&1) && fail "超过 2 轮应拒绝"
+out=$(CREW_TASK=T9 "$CREW" discuss T9-D1 --members claude,codex --rounds 6 2>&1) && fail "超过 5 轮应拒绝"
 CREW_TASK=T9 "$CREW" discuss T9-D1 --members codex,claude | grep -q '总结由 T9 写' || fail "发起者写总结"
 grep '"to":"coord"' "$CREW_DIR/log.jsonl" | grep -q 'T9 开讨论\] T9-D1' || fail "应告知协调会话"
 out=$(CREW_TASK=T9-D1-A "$CREW" discuss T9-D1-A-D1 --members codex,claude 2>&1) && fail "成员不能再开讨论"
