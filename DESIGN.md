@@ -152,6 +152,7 @@
 据此的实现规则（agent 建议）：
 - 发送 = 输入文字 → 等 1 秒 → Enter；agy 若显示 “alt+m to send immediately” 再按 alt+m。
 - 发送前先截取窗口：输入框不空，或屏幕上有 “Enter to confirm / ↑/↓ Navigate” 一类对话框，就不发，消息留在收件文件里，过几秒重试；`status` 会显示积压的消息。
+  - 2026-12-16 修复（证据状态：真实事故 + 复现）：协调会话弹出 Claude 的提问框（AskUserQuestion，底部提示 “↑/↓ to navigate · enter to select · esc to cancel”）等用户回答时，旧规则认不出它，讨论完成通知被打进“Type something else”，回车后成了其中一问的答案，协调会话没收到通知。现在提问框也算对话框；为免正文里出现这些字被误认，只看屏幕最后 6 行非空行。
 - spawn 前预先信任目录；启动后若仍检测到信任框，自动确认一次。
 - 开工包不当作命令行参数传入，统一写进 `tasks/T12.brief.md`，第一句话只说“读取 … 并执行”。
 

@@ -43,6 +43,18 @@ test('启动对话框：识别并算出移动步数', () => {
   assert.ok(!hasDialog(stripAnsi(claudeIdle)));
 });
 
+// 2026-12-16 实测：Claude Code 的提问框（AskUserQuestion）。没认出来时，消息被打进“Type something else”，回车后成了这一问的答案
+const claudeAsk = `  Ask  Q1   Q2   Q3   Submit\n\n  Q1 — pick one option.\n  ❯ 1. A\n       Option A\n    2. B\n    4. Type something else\n\n  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel`;
+const claudeAskTyping = `  ❯ 4. 用户正在写的回答\n\n  ↑/↓ to navigate · enter to submit · ctrl+g to edit in Vim · esc to cancel`;
+
+test('提问框：Claude 的 AskUserQuestion 要算对话框，不能投递', () => {
+  assert.ok(hasDialog(claudeAsk));
+  assert.ok(hasDialog(claudeAskTyping));
+  // 正文里出现提示文字、底部是正常输入框：不算对话框
+  const quoted = `${claudeAsk}\n● 上面是复现结果\n  ⎿  Tip: Double-tap esc to rewind\n\n────\n❯ \n────\n  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt`;
+  assert.ok(!hasDialog(quoted));
+});
+
 test('忙碌状态', () => {
   assert.ok(isBusy('◦ Working (25s • esc to interrupt) · 1 background terminal'));
   assert.ok(!isBusy('› Ask Codex to do anything'));
