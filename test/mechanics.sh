@@ -124,17 +124,36 @@ echo 观点C > "$DD/r1-C.md"; CREW_TASK=D1-C "$CREW" done | grep -q '全员已�
 grep '"to":"D1-A".*D1 第 2 轮' "$CREW_DIR/log.jsonl" | head -1 | grep -q 'r1-B.md r1-C.md' || fail "应列出其他成员的文件"
 grep '"to":"D1-A".*D1 第 2 轮' "$CREW_DIR/log.jsonl" | head -1 | grep -q 'r1-A.md' && fail "不应把自己的文件发给自己"
 "$CREW" status | grep -q '讨论 D1：第 2/2 轮' || fail "status 讨论进度"
+out=$(CREW_TASK=D1-A "$CREW" discuss D1 --more 想加 2>&1) && fail "成员不能加轮"
+"$CREW" discuss D1 --more 重点X | grep -q '共 3 轮' || fail "发言中加轮"
+"$CREW" status | grep -q '讨论 D1：第 2/3 轮' || fail "加轮后进度"
 "$CREW" send D1 用户插话 >/dev/null
 [[ $(grep -c 'coord→D1 全体' "$CREW_DIR/log.jsonl") -ge 3 ]] || fail "广播给全体成员"
 echo 回应A > "$DD/r2-A.md"; CREW_TASK=D1-A "$CREW" done >/dev/null
 echo 回应B > "$DD/r2-B.md"; CREW_TASK=D1-B "$CREW" done >/dev/null
 "$CREW" close D1-C >/dev/null   # 成员掉线：关掉后其余人交齐即推进
+grep '"to":"D1-A".*D1 第 3 轮' "$CREW_DIR/log.jsonl" | grep -q '重点X.*这是最后一轮' || fail "追加的轮应带重点"
+echo 再议A > "$DD/r3-A.md"; CREW_TASK=D1-A "$CREW" done >/dev/null
+echo 再议B > "$DD/r3-B.md"; CREW_TASK=D1-B "$CREW" done >/dev/null
 grep -q '"to":"D1-B".*crew D1 总结' "$CREW_DIR/log.jsonl" || fail "应请 B 写总结"
 if CREW_TASK=D1-A "$CREW" done 2>/dev/null; then fail "非总结者在总结阶段 done 应拒绝"; fi
 if CREW_TASK=D1-B "$CREW" done 2>/dev/null; then fail "总结没写应拒绝"; fi
 printf '## 结论\n推荐甲\n## 共识\n无\n## 立场变化审计\n无改动\n## 分歧\nA 与 B\n## 提出的方法\n甲（A）\n## 需要用户决定的问题\n选甲还是乙\n' > "$DD/summary.md"
 CREW_TASK=D1-B "$CREW" done >/dev/null
 grep '"to":"coord"' "$CREW_DIR/log.jsonl" | grep -q 'D1 讨论完成\] 推荐甲.*A=codex gpt-6.3-astra/ultra，B=claude opus/high，C=agy gemini-4-carbon-high' || fail "讨论完成通知"
+grep '"to":"coord".*D1 讨论完成' "$CREW_DIR/log.jsonl" | grep -q 'crew discuss D1 --more' || fail "完成通知应提示可加轮"
+"$CREW" discuss D1 --more 重点Y | grep -q '追加第 4 轮' || fail "完成后重开一轮"
+[[ -f "$DD/summary.md" ]] && fail "旧总结应另存"
+[[ -f "$DD/summary.before-r4.md" ]] || fail "旧总结另存位置"
+grep '"to":"D1-B".*D1 第 4 轮' "$CREW_DIR/log.jsonl" | grep -q 'r3-A.md.*重点Y' || fail "重开轮的消息"
+echo 四A > "$DD/r4-A.md"; CREW_TASK=D1-A "$CREW" done >/dev/null
+echo 四B > "$DD/r4-B.md"; CREW_TASK=D1-B "$CREW" done >/dev/null
+if CREW_TASK=D1-B "$CREW" done 2>/dev/null; then fail "重开后要重写总结"; fi
+sed 's/推荐甲/改推荐乙/' "$DD/summary.before-r4.md" > "$DD/summary.md"
+CREW_TASK=D1-B "$CREW" done >/dev/null
+grep '"to":"coord"' "$CREW_DIR/log.jsonl" | grep -q 'D1 总结已更新\] 改推荐乙' || fail "重开后的完成通知"
+"$CREW" discuss D1 --more 五 >/dev/null || fail "第 5 轮应允许"
+out=$("$CREW" discuss D1 --more 六 2>&1) && fail "超过 5 轮应拒绝"
 "$CREW" close D1 | grep -q '讨论 D1 已关闭' || fail "关闭讨论"
 node -e 'const s=require(process.argv[1]); if(s.discussions.D1.phase!=="closed"||s.tasks["D1-A"].state!=="closed") process.exit(1)' "$CREW_DIR/crew.json" || fail "讨论和成员都应关闭"
 out=$("$CREW" spawn D1 claude 2>&1) && fail "讨论编号不能再当任务号"
@@ -162,6 +181,12 @@ for r in 1 2; do for L in A B; do echo "r$r$L" > "$DD9/r$r-$L.md"; CREW_TASK=T9-
 grep -q '"to":"T9".*T9-D1 总结' "$CREW_DIR/log.jsonl" || fail "应请发起者写总结"
 grep '"to":"T9-D1-A".*crew T9-D1\]' "$CREW_DIR/log.jsonl" | grep -q '发起讨论的会话' || fail "应告诉成员由发起者总结"
 if CREW_TASK=T9-D1-A "$CREW" done 2>/dev/null; then fail "成员不能交总结"; fi
+grep '"to":"T9".*T9-D1 总结' "$CREW_DIR/log.jsonl" | grep -q 'crew discuss T9-D1 --more' || fail "应提示发起者可加轮"
+out=$("$CREW" discuss T9-D1 --more 协调插手 2>&1) && fail "非发起者不能加轮"
+CREW_TASK=T9 "$CREW" discuss T9-D1 --more 讲清代价 | grep -q '追加第 3 轮' || fail "发起者加轮"
+grep '"to":"T9-D1-A".*T9-D1 第 3 轮' "$CREW_DIR/log.jsonl" | grep -q '讲清代价' || fail "加轮消息应带重点"
+for L in A B; do echo "r3$L" > "$DD9/r3-$L.md"; CREW_TASK=T9-D1-$L "$CREW" done >/dev/null; done
+[[ $(grep -c '"to":"T9".*T9-D1 总结' "$CREW_DIR/log.jsonl") -ge 2 ]] || fail "加的轮结束后再请发起者总结"
 printf '## 结论\n推荐乙\n## 共识\n无\n## 立场变化审计\n无改动\n## 分歧\n无\n## 提出的方法\n乙（B）\n## 需要用户决定的问题\n无\n' > "$DD9/summary.md"
 CREW_TASK=T9 "$CREW" done T9-D1 >/dev/null
 grep '"to":"coord"' "$CREW_DIR/log.jsonl" | grep -q 'T9-D1 讨论完成\] T9 发起｜推荐乙' || fail "协调会话应收到完成告知"

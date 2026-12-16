@@ -40,12 +40,14 @@ const USAGE = `用法: crew <命令>
   close <ID> [--keep-window]      收尾：关窗口，记下恢复命令（ID 是讨论组时关闭全部成员）
   discuss <ID> --members 平台[:模型[/effort]],… [--rounds 2] [--summary 字母]
                                   讨论组：每个成员一个只读窗口，按轮次讨论议题卡，最后由一个成员写总结
+  discuss <ID> --more <这一轮要讲清什么>
+                                  发起者加一轮（总共最多 5 轮）：发言中就把总轮数加一；已在总结或已完成就重开一轮，之后重写总结
 
 执行会话：
   ask <问题>                      向协调会话提问（讨论组成员：问发起讨论的会话）
   done                            检查交付报告和提交，通知协调会话
   new <ID>-D<n> <标题> --discuss / discuss <ID>-D<n> --members …
-                                  自己发起讨论组（≤3 成员、≤2 轮、同时只能一个），由自己写总结
+                                  自己发起讨论组（≤3 成员、1–5 轮、同时只能一个），由自己写总结；--more 加一轮
   done <ID>-D<n>                  交讨论总结；close <ID>-D<n> 关闭自己发起的讨论
 
 双方：
@@ -680,16 +682,18 @@ function parseMember(spec) {
   return { agent: m[1], model: m[2] || null, effort: m[3] || null };
 }
 const describe = (x) => `${x.agent}${x.model ? ` ${x.model}` : ''}${x.effort ? `/${x.effort}` : ''}`;
+const MAX_ROUNDS = 5;
 const liveMembers = (s, d) => d.members.filter((m) => s.tasks[m].state !== 'closed');
 
 function cmdDiscuss(argv) {
   const { pos, opt } = parse(argv);
   const g = checkId(pos[0]);
+  if (opt.more !== undefined) return moreRound(g, opt.more);
   if (!opt.members) die('用法: crew discuss <ID> --members 平台[:模型[/effort]],… [--rounds 2] [--summary 字母]');
   const specs = opt.members.split(',').filter((x) => x.trim()).map(parseMember);
   if (specs.length < 2 || specs.length > LETTERS.length) die(`成员要 2–${LETTERS.length} 个`);
   const rounds = Number(opt.rounds || 2);
-  if (!Number.isInteger(rounds) || rounds < 1 || rounds > 5) die('--rounds 取 1–5');
+  if (!Number.isInteger(rounds) || rounds < 1 || rounds > MAX_ROUNDS) die(`--rounds 取 1–${MAX_ROUNDS}`);
   const dir = crewDir();
   const st = readState(dir);
   const init = initiatorOf(dir, g);
@@ -800,26 +804,75 @@ function advance(dir, g) {
   if (!act) return false;
   log(dir, { type: 'discuss-advance', id: g, ...(act.kind === 'next' ? { round: act.round } : { summary: act.sum }) });
   const cmdNote = '写完运行 crew done（照开工包写法带前缀）';
-  if (act.kind === 'next') {
-    for (const m of act.live) {
-      const mine = act.letterOf[m];
-      const others = Object.values(act.letterOf).filter((l) => l !== mine)
-        .map((l) => `r${act.finished}-${l}.md`).filter((f) => fs.existsSync(path.join(act.ddir, f)));
-      post(dir, m, `[crew ${g} 第 ${act.round} 轮]`, `第 ${act.finished} 轮全员交齐。先读其他成员的发言 ${others.join(' ')}（在 ${act.ddir}），`
-        + `再按开工包第 4 节写 r${act.round}-${mine}.md，${cmdNote}。${act.last ? '这是最后一轮。' : ''}`);
-    }
-  } else {
+  if (act.kind === 'next') postRound(dir, g, act);
+  else {
     const n = fs.readdirSync(act.ddir).filter((f) => /^r\d+-[A-Z]\.md$/.test(f)).length;
     const sumFile = path.join(act.ddir, 'summary.md');
     post(dir, act.sum, `[crew ${g} 总结]`, `全部 ${act.finished} 轮发言结束。读 ${act.ddir} 里的全部发言（${n} 个文件），`
       + (act.member ? `按开工包第 5 节写 ${sumFile}，${cmdNote}。`
         : `写 ${sumFile}：格式照 ${act.brief} 第 5 节，必须有 ${SUMMARY_REQUIRED.join('、')} 各节。你没参加辩论，按论证评判，不要偏向你原来的倾向。`
-          + `写完运行 crew done ${g}（照你开工包的写法带前缀）。`));
+          + `写完运行 crew done ${g}（照你开工包的写法带前缀）。`
+          + (act.finished < MAX_ROUNDS ? `读完如果关键分歧还没讲透、值得再来一轮，先不写总结，运行 crew discuss ${g} --more "这一轮要讲清什么"。` : '')));
     for (const m of act.live) {
       if (m !== act.sum) post(dir, m, `[crew ${g}]`, `发言轮次已结束，由${act.member ? `成员 ${act.letterOf[act.sum]}` : '发起讨论的会话'}写总结。你不用再做什么；不要退出，用户可能来追问。`);
     }
   }
   return true;
+}
+
+// 发下一轮的消息：列出其他成员上一轮的文件；发起者加轮时带上这一轮要讲清什么
+function postRound(dir, g, act) {
+  const d = readState(dir).discussions[g];
+  const focus = d.focus?.[act.round];
+  for (const m of act.live) {
+    const mine = act.letterOf[m];
+    const others = Object.values(act.letterOf).filter((l) => l !== mine)
+      .map((l) => `r${act.finished}-${l}.md`).filter((f) => fs.existsSync(path.join(act.ddir, f)));
+    const lead = act.reopen ? `发起讨论的会话追加了第 ${act.round} 轮（现在共 ${d.rounds} 轮）。${m === act.holdSummary ? '总结先不写，这一轮结束后会再通知你。' : ''}`
+      : `第 ${act.finished} 轮全员交齐。`;
+    post(dir, m, `[crew ${g} 第 ${act.round} 轮]`, `${lead}先读其他成员第 ${act.finished} 轮的发言 ${others.join(' ')}（在 ${act.ddir}），`
+      + `再按开工包第 4 节写 r${act.round}-${mine}.md，写完运行 crew done（照开工包写法带前缀）。`
+      + `${focus ? `发起讨论的会话希望这一轮讲清：${focus}。` : ''}${act.round === d.rounds ? '这是最后一轮。' : ''}`);
+  }
+}
+
+// 发起者加一轮。发言中：总轮数加一；总结中或已完成：重开一轮，旧总结另存，最后一轮后重写总结
+function moreRound(g, focus) {
+  const dir = crewDir();
+  const d0 = readState(dir).discussions?.[g];
+  if (!d0) die(`没有讨论 ${g}`);
+  const init = initiatorOf(dir, g);
+  if ((d0.initiator || 'coord') !== init) die(`只有发起讨论的会话能给 ${g} 加轮`);
+  if (typeof focus !== 'string' || !focus.trim()) die('--more 后面写这一轮要讲清什么');
+  if (d0.phase === 'closed') die(`讨论 ${g} 已关闭，成员窗口已经关了；要继续就开新的讨论`);
+  if (d0.rounds >= MAX_ROUNDS) die(`讨论 ${g} 已经 ${d0.rounds} 轮，最多 ${MAX_ROUNDS} 轮`);
+  const act = updateState(dir, (s) => {
+    const d = s.discussions[g];
+    const live = liveMembers(s, d);
+    if (live.length < 2) return { err: `讨论 ${g} 只剩 ${live.length} 个成员在线，不能再开一轮` };
+    d.rounds++; d.focus ||= {};
+    if (d.phase === 'discuss') { d.focus[d.rounds] = focus.trim(); return { kind: 'extend', round: d.round, live }; }
+    const was = d.phase;
+    const finished = d.round;
+    d.round++; d.submitted = []; d.phase = 'discuss'; d.focus[d.round] = focus.trim();
+    if (was === 'done') d.reopened = true;
+    return { kind: 'next', reopen: true, was, finished, round: d.round, live, ddir: d.ddir,
+      letterOf: Object.fromEntries(d.members.map((m) => [m, s.tasks[m].letter])),
+      holdSummary: was === 'summary' ? d.summarizer : null };
+  });
+  if (act.err) die(act.err);
+  const total = readState(dir).discussions[g].rounds;
+  log(dir, { type: 'discuss-more', id: g, rounds: total, focus: focus.trim() });
+  if (act.kind === 'extend') {
+    for (const m of act.live) post(dir, m, `[crew ${g}]`, `发起讨论的会话加了一轮，现在共 ${total} 轮。照常写完第 ${act.round} 轮，交完后等下一轮的消息。`);
+    console.log(`讨论 ${g} 现在共 ${total} 轮（正在第 ${act.round} 轮）。第 ${total} 轮的消息会带上你写的重点。`);
+    return;
+  }
+  const sum = path.join(act.ddir, 'summary.md');
+  let kept = '';
+  if (fs.existsSync(sum)) { kept = path.join(act.ddir, `summary.before-r${act.round}.md`); fs.renameSync(sum, kept); }
+  postRound(dir, g, act);
+  console.log(`讨论 ${g} 追加第 ${act.round} 轮（共 ${total} 轮），已通知成员。${kept ? `旧总结另存为 ${kept}，` : ''}这一轮结束后会重新请人写总结。`);
 }
 
 function memberDone(dir, id, t) {
@@ -853,7 +906,8 @@ function summaryDone(dir, g, id) {
     const sec = fs.existsSync(f) ? sections(read(f)) : {};
     const miss = SUMMARY_REQUIRED.filter((h) => !findSection(sec, h));
     if (miss.length) die(`总结还没写：${miss.join('、')}（${f}）`);
-    const again = d.phase === 'done';
+    const again = d.phase === 'done' || !!d.reopened;
+    const moreNote = d.rounds < MAX_ROUNDS ? `还没讲透可以 crew discuss ${g} --more "这一轮要讲清什么" 再来一轮` : '';
     updateState(dir, (s) => { s.discussions[g].phase = 'done'; s.discussions[g].doneAt = nowIso(); });
     log(dir, { type: 'discuss-done', id: g });
     const who = d.members.map((m) => `${st.tasks[m].letter}=${describe(st.tasks[m])}`).join('，');
@@ -861,11 +915,11 @@ function summaryDone(dir, g, id) {
     if (d.initiator && d.initiator !== 'coord' && id === d.initiator) {
       post(dir, 'coord', head, `${id} 发起｜${firstLine(findSection(sec, '结论'))}｜总结 ${f}｜成员 ${who}｜只是告知：${id} 会把结论用进自己的任务，需要用户决定的问题它会 crew ask`);
       console.log(`总结已记录，协调会话收到了一行通知。回到你的任务，把结论用进去，交付报告里写明用了哪些（讨论组的建议，不是用户的决定）；`
-        + `需要用户决定的问题用 crew ask 问。不再追问成员时运行 crew close ${g}。`);
+        + `需要用户决定的问题用 crew ask 问。${moreNote ? `用的时候发现${moreNote}。` : ''}不再追问成员时运行 crew close ${g}。`);
       return;
     }
     post(dir, 'coord', head,
-      `${firstLine(findSection(sec, '结论'))}｜总结 ${f}｜成员 ${who}｜各轮发言与总结同目录｜细节去对应成员窗口追问；结束后 crew close ${g}`);
+      `${firstLine(findSection(sec, '结论'))}｜总结 ${f}｜成员 ${who}｜各轮发言与总结同目录｜细节去对应成员窗口追问${moreNote ? `；${moreNote}` : ''}；结束后 crew close ${g}`);
     console.log('总结已交给协调会话。不要退出，用户可能来追问。');
   }
 }
