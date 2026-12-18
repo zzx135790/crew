@@ -55,6 +55,16 @@ test('提问框：Claude 的 AskUserQuestion 要算对话框，不能投递', ()
   assert.ok(!hasDialog(quoted));
 });
 
+// 2026-12-19 实测：agy 生成时的底栏。旧规则把它当成对话框，消息一直不送，status 报“对话框挡着”
+const agyBusy = `⣷  Generating...\n└ Tip: Use /voice (or press f5) to record your prompt with your microphone.\n────\n>\n────\nesc to cancel                                                            auto · Gemini 4 Carbon (Medium)`;
+
+test('agy 生成中：算忙，不算对话框，可以投递', () => {
+  assert.ok(!hasDialog(agyBusy));
+  assert.ok(isBusy(agyBusy));
+  assert.equal(inputText(agyBusy), '');
+  for (const s of [claudeTrust, claudeBypass, claudeAsk, claudeAskTyping]) assert.ok(hasDialog(s));
+});
+
 test('忙碌状态', () => {
   assert.ok(isBusy('◦ Working (25s • esc to interrupt) · 1 background terminal'));
   assert.ok(!isBusy('› Ask Codex to do anything'));
