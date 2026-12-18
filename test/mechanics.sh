@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # crew 机制自测：用 cat 代替真实 agent（CREW_TEST_CLI=1），不消耗任何模型额度。
-# 覆盖：spawn / done / 依据变更提醒 / reopen 保留上一轮报告 / close / 接续 spawn / GPU 重叠提醒 / 讨论组（协调会话发起、执行会话发起）。
+# 覆盖：spawn / done / 依据变更提醒 / reopen 保留上一轮报告 / close / 接续 spawn / GPU 重叠提醒 / 讨论组（协调会话发起、执行会话发起）/ 路线负责人层级 / 决定账本与原话核对 / 结论索引。
 set -euo pipefail
 CREW="$(cd "$(dirname "$0")/.." && pwd)/bin/crew"
 T=$(mktemp -d "${TMPDIR:-/tmp}/crew-mech.XXXXXX")
@@ -31,7 +31,15 @@ card() {
 fill_report() {
   sed -i 's/^## \(结论\|覆盖与未覆盖\|改动位置\|证据\|决定归属\|自查\)$/&\n'"$2"'/' "$CREW_DIR/results/$1.md"
 }
-logq() { grep -c "$1" "$CREW_DIR/log.jsonl" || true; }
+# 长消息存成文件、日志里只有路径（路径长时常见）：检查时把全文接回那一行，写成普通文件（管道里 grep -q 提前退出会触发 pipefail）
+logx() {
+  python3 -c 'import os, re, sys
+for l in open(sys.argv[1], encoding="utf-8"):
+    l = l.rstrip("\n"); m = re.search(r"全文见 (\S+\.md)", l)
+    print(l + (" " + open(m.group(1), encoding="utf-8").read().replace("\n", " ") if m and os.path.exists(m.group(1)) else ""))' "$CREW_DIR/log.jsonl" > "$T/log.x"
+  echo "$T/log.x"
+}
+logq() { grep -c "$1" "$(logx)" || true; }
 
 # 1. spawn + done
 card T1
@@ -46,23 +54,23 @@ if CREW_TASK=T1 "$CREW" done 2>/dev/null; then fail "未提交改动应被拒绝
 git -C "$WT" -c user.name=t -c user.email=t@t commit -qam r1
 CREW_TASK=T1 "$CREW" done >/dev/null
 [[ $(logq 'T1 交付') -ge 1 ]] || fail "交付通知"
-grep 'T1 交付' "$CREW_DIR/log.jsonl" | grep -q '注意' && fail "依据未变时不应提醒"
+grep 'T1 交付' "$(logx)" | grep -q '注意' && fail "依据未变时不应提醒"
 
 # 2. 依据变更 → reopen 提示子会话 + 保留上一轮报告
 echo "- 新约束" >> "$CREW_DIR/PROJECT.md"
 "$CREW" status | grep -q 'PROJECT.md开工后改过' || fail "status 应显示依据变化"
 "$CREW" reopen T1 补一处 >/dev/null
 [[ -f $CREW_DIR/results/T1.r1.md ]] || fail "上一轮报告应另存为 T1.r1.md"
-grep '打回' "$CREW_DIR/log.jsonl" | grep -q 'PROJECT.md 改过' || fail "打回消息应提示依据变化"
+grep '打回' "$(logx)" | grep -q 'PROJECT.md 改过' || fail "打回消息应提示依据变化"
 CREW_TASK=T1 "$CREW" done >/dev/null
-grep 'T1 交付' "$CREW_DIR/log.jsonl" | tail -1 | grep -q '注意' && fail "reopen 已刷新依据，不应再提醒"
+grep 'T1 交付' "$(logx)" | tail -1 | grep -q '注意' && fail "reopen 已刷新依据，不应再提醒"
 
 # 3. 依据在交付前变化 → 交付通知提醒协调会话
 echo "- 又一条" >> "$CREW_DIR/tasks/T1.md"
 "$CREW" reopen T1 再补 >/dev/null
 echo "- 第三条" >> "$CREW_DIR/PROJECT.md"
 CREW_TASK=T1 "$CREW" done >/dev/null
-grep 'T1 交付' "$CREW_DIR/log.jsonl" | tail -1 | grep -q '注意：开工后 PROJECT.md 改过' || fail "交付通知应提醒依据变化"
+grep 'T1 交付' "$(logx)" | tail -1 | grep -q '注意：开工后 PROJECT.md 改过' || fail "交付通知应提醒依据变化"
 
 # 4. GPU 重叠提醒
 card T2
@@ -92,7 +100,7 @@ git -C "$T/repo" rev-parse --verify --quiet refs/heads/crew/T4 >/dev/null && fai
 # 7. 身份与目录：过期窗格号不能猜项目；开工包命令带前缀；只有 shell 的窗口不投递
 out=$(env -u CREW_DIR TMUX_PANE=%999999 "$CREW" status 2>&1) && fail "过期窗格不应找到协作目录"
 grep -q '找不到协作目录' <<<"$out" || fail "过期窗格提示: $out"
-grep -q "CREW_DIR='$CREW_DIR' CREW_TASK=T3 crew send coord" "$CREW_DIR/tasks/T3.brief.md" || fail "开工包里的命令应带前缀"
+grep -q "CREW_DIR='$CREW_DIR' CREW_TASK=T3 crew send up" "$CREW_DIR/tasks/T3.brief.md" || fail "开工包里的命令应带前缀"
 tmux new-window -d -t "$S:" -n sh bash
 SP=$(tmux display -p -t "$S:sh" '#{pane_id}')
 # 等 bashrc（conda 初始化等，可能十几秒）跑完，窗格回到空闲提示符
@@ -111,7 +119,7 @@ out=$("$CREW" discuss D1 --members claude,codex 2>&1) && fail "议题卡没填�
 grep -q '议题卡还没写' <<<"$out" || fail "议题卡提示: $out"
 sed -i 's/^## \(议题\|主线对应\|要产出\)$/&\nx/' "$CREW_DIR/tasks/D1.md"
 out=$("$CREW" discuss D1 --members 'agy:gemini-4-carbon-high/high,claude' 2>&1) && fail "agy 后缀加 effort 应拒绝"
-"$CREW" discuss D1 --members 'codex:gpt-6.3-astra/ultra,claude:opus/high,agy:gemini-4-carbon-high' | grep -q '由你派子 agent 写总结' || fail "总结由发起者负责"
+"$CREW" discuss D1 --members 'codex:gpt-6.3-astra/max,claude:opus/high,agy:gemini-4-carbon-high' | grep -q '由你派子 agent 写总结' || fail "总结由发起者负责"
 grep -q 'summary.md' "$CREW_DIR/tasks/D1-B.brief.md" && fail "成员开工包不应让成员写总结"
 out=$("$CREW" discuss D2 --members claude,codex --summary B 2>&1) && fail "--summary 应拒绝"
 grep -q "CREW_TASK=D1-C crew done" "$CREW_DIR/tasks/D1-C.brief.md" || fail "成员开工包前缀"
@@ -121,34 +129,34 @@ echo 观点A > "$DD/r1-A.md"
 CREW_TASK=D1-A "$CREW" done | grep -q '还在等 B、C' || fail "等待其他成员"
 echo 观点B > "$DD/r1-B.md"; CREW_TASK=D1-B "$CREW" done >/dev/null
 echo 观点C > "$DD/r1-C.md"; CREW_TASK=D1-C "$CREW" done | grep -q '全员已交齐' || fail "第 1 轮交齐"
-[[ $(grep -c 'crew D1 第 2 轮' "$CREW_DIR/log.jsonl") -ge 3 ]] || fail "第 2 轮应发给 3 个成员"
-grep '"to":"D1-A".*D1 第 2 轮' "$CREW_DIR/log.jsonl" | head -1 | grep -q 'r1-B.md r1-C.md' || fail "应列出其他成员的文件"
-grep '"to":"D1-A".*D1 第 2 轮' "$CREW_DIR/log.jsonl" | head -1 | grep -q 'r1-A.md' && fail "不应把自己的文件发给自己"
+[[ $(grep -c 'crew D1 第 2 轮' "$(logx)") -ge 3 ]] || fail "第 2 轮应发给 3 个成员"
+grep '"to":"D1-A".*D1 第 2 轮' "$(logx)" | head -1 | grep -q 'r1-B.md r1-C.md' || fail "应列出其他成员的文件"
+grep '"to":"D1-A".*D1 第 2 轮' "$(logx)" | head -1 | grep -q 'r1-A.md' && fail "不应把自己的文件发给自己"
 "$CREW" status | grep -q '讨论 D1：第 2/2 轮' || fail "status 讨论进度"
 out=$(CREW_TASK=D1-A "$CREW" discuss D1 --more 想加 2>&1) && fail "成员不能加轮"
 "$CREW" discuss D1 --more 重点X | grep -q '共 3 轮' || fail "发言中加轮"
 "$CREW" status | grep -q '讨论 D1：第 2/3 轮' || fail "加轮后进度"
 "$CREW" send D1 用户插话 >/dev/null
-[[ $(grep -c 'coord→D1 全体' "$CREW_DIR/log.jsonl") -ge 3 ]] || fail "广播给全体成员"
+[[ $(grep -c 'coord→D1 全体' "$(logx)") -ge 3 ]] || fail "广播给全体成员"
 echo 回应A > "$DD/r2-A.md"; CREW_TASK=D1-A "$CREW" done >/dev/null
 echo 回应B > "$DD/r2-B.md"; CREW_TASK=D1-B "$CREW" done >/dev/null
 "$CREW" close D1-C >/dev/null   # 成员掉线：关掉后其余人交齐即推进
-grep '"to":"D1-A".*D1 第 3 轮' "$CREW_DIR/log.jsonl" | grep -q '重点X.*这是最后一轮' || fail "追加的轮应带重点"
+grep '"to":"D1-A".*D1 第 3 轮' "$(logx)" | grep -q '重点X.*这是最后一轮' || fail "追加的轮应带重点"
 echo 再议A > "$DD/r3-A.md"; CREW_TASK=D1-A "$CREW" done >/dev/null
 echo 再议B > "$DD/r3-B.md"; CREW_TASK=D1-B "$CREW" done >/dev/null
-grep '"to":"coord".*crew D1 总结' "$CREW_DIR/log.jsonl" | grep -q '派一个子 agent.*discuss-summary.md' || fail "应请协调会话派子 agent 总结"
-grep '"to":"D1-A".*crew D1\]' "$CREW_DIR/log.jsonl" | grep -q '发起讨论的会话' || fail "应告诉成员由发起者总结"
+grep '"to":"coord".*crew D1 总结' "$(logx)" | grep -q '派一个子 agent.*discuss-summary.md' || fail "应请协调会话派子 agent 总结"
+grep '"to":"D1-A".*crew D1\]' "$(logx)" | grep -q '发起讨论的会话' || fail "应告诉成员由发起者总结"
 if CREW_TASK=D1-A "$CREW" done 2>/dev/null; then fail "成员在总结阶段 done 应拒绝"; fi
 if "$CREW" done D1 2>/dev/null; then fail "总结没写应拒绝"; fi
 printf '## 结论\n推荐甲\n## 共识\n无\n## 立场变化审计\n无改动\n## 分歧\nA 与 B\n## 提出的方法\n甲（A）\n## 需要用户决定的问题\n选甲还是乙\n' > "$DD/summary.md"
 out=$("$CREW" done D1)
-grep -q 'D1 讨论完成\] 推荐甲.*A=codex gpt-6.3-astra/ultra，B=claude opus/high，C=agy gemini-4-carbon-high' <<<"$out" || fail "讨论完成: $out"
+grep -q 'D1 讨论完成\] 推荐甲.*A=codex gpt-6.3-astra/max，B=claude opus/high，C=agy gemini-4-carbon-high' <<<"$out" || fail "讨论完成: $out"
 grep -q 'crew discuss D1 --more' <<<"$out" || fail "完成时应提示可加轮"
-grep -q '"to":"coord".*D1 讨论完成' "$CREW_DIR/log.jsonl" && fail "协调会话自己总结，不用给自己发通知"
+grep -q '"to":"coord".*D1 讨论完成' "$(logx)" && fail "协调会话自己总结，不用给自己发通知"
 "$CREW" discuss D1 --more 重点Y | grep -q '追加第 4 轮' || fail "完成后重开一轮"
 [[ -f "$DD/summary.md" ]] && fail "旧总结应另存"
 [[ -f "$DD/summary.before-r4.md" ]] || fail "旧总结另存位置"
-grep '"to":"D1-B".*D1 第 4 轮' "$CREW_DIR/log.jsonl" | grep -q 'r3-A.md.*重点Y' || fail "重开轮的消息"
+grep '"to":"D1-B".*D1 第 4 轮' "$(logx)" | grep -q 'r3-A.md.*重点Y' || fail "重开轮的消息"
 echo 四A > "$DD/r4-A.md"; CREW_TASK=D1-A "$CREW" done >/dev/null
 echo 四B > "$DD/r4-B.md"; CREW_TASK=D1-B "$CREW" done >/dev/null
 if "$CREW" done D1 2>/dev/null; then fail "重开后要重写总结"; fi
@@ -170,45 +178,180 @@ CREW_TASK=T9 "$CREW" new T9-D1 子议题 --discuss >/dev/null
 sed -i 's/^## \(议题\|主线对应\|要产出\)$/&\nx/' "$CREW_DIR/tasks/T9-D1.md"
 out=$(CREW_TASK=T9 "$CREW" discuss T9-D1 --members claude,codex,agy,claude 2>&1) && fail "超过 3 个成员应拒绝"
 out=$(CREW_TASK=T9 "$CREW" discuss T9-D1 --members claude,codex --rounds 6 2>&1) && fail "超过 5 轮应拒绝"
-CREW_TASK=T9 "$CREW" discuss T9-D1 --members codex,claude | grep -q '已向协调会话申请' || fail "执行会话应先申请"
-grep '"to":"coord"' "$CREW_DIR/log.jsonl" | grep -q 'T9 申请开讨论\] T9-D1.*--approve' || fail "协调会话应收到申请"
+CREW_TASK=T9 "$CREW" discuss T9-D1 --members codex,claude | grep -q '已向上级 coord 申请' || fail "执行会话应先申请"
+grep '"to":"coord"' "$(logx)" | grep -q 'T9 申请开讨论\] T9-D1.*--approve' || fail "协调会话应收到申请"
 [[ -e "$CREW_DIR/tasks/T9-D1-A.brief.md" ]] && fail "批准前不应启动成员"
 "$CREW" status | grep -q '讨论 T9-D1（T9 发起）：等你批准' || fail "status 应显示待批准"
 out=$(CREW_TASK=T9 "$CREW" discuss T9-D1 --members codex,claude 2>&1) && fail "等批准时不能启动"
 out=$(CREW_TASK=T9 "$CREW" discuss T9-D1 --approve 2>&1) && fail "执行会话不能自己批准"
 out=$("$CREW" discuss T9-D1 --reject 2>&1) && fail "驳回要写原因"
 "$CREW" discuss T9-D1 --reject 先查文献 >/dev/null
-grep '"to":"T9".*T9-D1 不批准\] 先查文献' "$CREW_DIR/log.jsonl" >/dev/null || fail "驳回原因应发给发起者"
-CREW_TASK=T9 "$CREW" discuss T9-D1 --members codex,claude | grep -q '已向协调会话申请' || fail "驳回后可重新申请"
+grep '"to":"T9".*T9-D1 不批准\] 先查文献' "$(logx)" >/dev/null || fail "驳回原因应发给发起者"
+CREW_TASK=T9 "$CREW" discuss T9-D1 --members codex,claude | grep -q "已向上级 coord 申请" || fail "驳回后可重新申请"
 "$CREW" discuss T9-D1 --approve | grep -q '已批准' || fail "批准"
-grep '"to":"T9".*T9-D1 已批准\].*--members codex,claude --rounds 2' "$CREW_DIR/log.jsonl" >/dev/null || fail "批准消息应带启动命令"
+grep '"to":"T9".*T9-D1 已批准\].*--members codex,claude --rounds 2' "$(logx)" >/dev/null || fail "批准消息应带启动命令"
 out=$(CREW_TASK=T9 "$CREW" discuss T9-D1 --members codex,claude,agy 2>&1) && fail "和批准的成员不一致应拒绝"
 CREW_TASK=T9 "$CREW" discuss T9-D1 --members codex,claude | grep -q '由你派子 agent 写总结' || fail "批准后由发起者启动"
 out=$(CREW_TASK=T9-D1-A "$CREW" discuss T9-D1-A-D1 --members codex,claude 2>&1) && fail "成员不能再开讨论"
 grep -q '成员不能再开讨论' <<<"$out" || fail "递归提示: $out"
 out=$(CREW_TASK=T9 "$CREW" close T1 2>&1) && fail "执行会话不能关别的任务"
 CREW_TASK=T9-D1-A "$CREW" ask 背景是什么
-grep -q '"to":"T9".*T9-D1-A 提问' "$CREW_DIR/log.jsonl" || fail "成员提问应发给发起者"
+grep -q '"to":"T9".*T9-D1-A 提问' "$(logx)" || fail "成员提问应发给发起者"
 DD9=$CREW_DIR/discussions/T9-D1
 if CREW_TASK=T9 "$CREW" done T9-D1 2>/dev/null; then fail "发言没结束不能交总结"; fi
 for r in 1 2; do for L in A B; do echo "r$r$L" > "$DD9/r$r-$L.md"; CREW_TASK=T9-D1-$L "$CREW" done >/dev/null; done; done
-grep '"to":"T9".*T9-D1 总结' "$CREW_DIR/log.jsonl" | grep -q '派一个子 agent' || fail "应请发起者派子 agent 写总结"
-grep '"to":"T9-D1-A".*crew T9-D1\]' "$CREW_DIR/log.jsonl" | grep -q '发起讨论的会话' || fail "应告诉成员由发起者总结"
+grep '"to":"T9".*T9-D1 总结' "$(logx)" | grep -q '派一个子 agent' || fail "应请发起者派子 agent 写总结"
+grep '"to":"T9-D1-A".*crew T9-D1\]' "$(logx)" | grep -q '发起讨论的会话' || fail "应告诉成员由发起者总结"
 if CREW_TASK=T9-D1-A "$CREW" done 2>/dev/null; then fail "成员不能交总结"; fi
-grep '"to":"T9".*T9-D1 总结' "$CREW_DIR/log.jsonl" | grep -q 'crew discuss T9-D1 --more' || fail "应提示发起者可加轮"
+grep '"to":"T9".*T9-D1 总结' "$(logx)" | grep -q 'crew discuss T9-D1 --more' || fail "应提示发起者可加轮"
 out=$("$CREW" discuss T9-D1 --more 协调插手 2>&1) && fail "非发起者不能加轮"
 CREW_TASK=T9 "$CREW" discuss T9-D1 --more 讲清代价 | grep -q '追加第 3 轮' || fail "发起者加轮"
-grep '"to":"T9-D1-A".*T9-D1 第 3 轮' "$CREW_DIR/log.jsonl" | grep -q '讲清代价' || fail "加轮消息应带重点"
+grep '"to":"T9-D1-A".*T9-D1 第 3 轮' "$(logx)" | grep -q '讲清代价' || fail "加轮消息应带重点"
 for L in A B; do echo "r3$L" > "$DD9/r3-$L.md"; CREW_TASK=T9-D1-$L "$CREW" done >/dev/null; done
-[[ $(grep -c '"to":"T9".*T9-D1 总结' "$CREW_DIR/log.jsonl") -ge 2 ]] || fail "加的轮结束后再请发起者总结"
+[[ $(grep -c '"to":"T9".*T9-D1 总结' "$(logx)") -ge 2 ]] || fail "加的轮结束后再请发起者总结"
 printf '## 结论\n推荐乙\n## 共识\n无\n## 立场变化审计\n无改动\n## 分歧\n无\n## 提出的方法\n乙（B）\n## 需要用户决定的问题\n无\n' > "$DD9/summary.md"
-CREW_TASK=T9 "$CREW" done T9-D1 >/dev/null
-grep '"to":"coord"' "$CREW_DIR/log.jsonl" | grep -q 'T9-D1 讨论完成\] T9 发起｜推荐乙' || fail "协调会话应收到完成告知"
+CREW_TASK=T9 "$CREW" done T9-D1 >/dev/null || fail "交总结: $(CREW_TASK=T9 "$CREW" done T9-D1 2>&1)"
+grep '"to":"coord"' "$(logx)" | grep -q 'T9-D1 讨论完成\].*T9 发起｜推荐乙' || fail "协调会话应收到完成告知: $(grep '"to":"coord"' "$(logx)" | tail -3)"
 "$CREW" status | grep -q '讨论 T9-D1（T9 发起）：已完成' || fail "status 应显示发起者"
 CREW_TASK=T9 "$CREW" new T9-D2 再议 --discuss >/dev/null
 sed -i 's/^## \(议题\|主线对应\|要产出\)$/&\nx/' "$CREW_DIR/tasks/T9-D2.md"
 out=$(CREW_TASK=T9 "$CREW" discuss T9-D2 --members codex,claude 2>&1) && fail "上一个讨论没关不能再开"
 "$CREW" close T9 | grep -q '讨论 T9-D1 已关闭' || fail "关任务应连带关它发起的讨论"
 node -e 'const s=require(process.argv[1]); if(s.tasks["T9-D1-B"].state!=="closed") process.exit(1)' "$CREW_DIR/crew.json" || fail "讨论成员应已关闭"
+
+# 10. 层级：普通任务转负责人、负责人派下级、提问/交付/讨论申请走上级、上报、决定账本、原话核对、INDEX、撤销负责人
+card T6
+"$CREW" spawn T6 claude --readonly >/dev/null
+card T5
+"$CREW" spawn T5 claude --readonly >/dev/null
+grep -q '你的上级是协调会话（coord）' "$CREW_DIR/tasks/T5.brief.md" || fail "开工包应写明上级"
+grep -q '^## 8\.' "$CREW_DIR/tasks/T5.brief.md" && fail "普通任务开工包不应有负责人一节"
+out=$(CREW_TASK=T5 "$CREW" new T5-1 子任务 2>&1) && fail "普通任务不能派下级"
+out=$(CREW_TASK=T5 "$CREW" lead T6 2>&1) && fail "只有协调会话能设负责人"
+"$CREW" lead T5 | grep -q 'T5 现在是路线负责人，已重写开工包' || fail "设负责人"
+grep -q '^## 8\. 你是路线 T5 的负责人' "$CREW_DIR/tasks/T5.brief.md" || fail "负责人开工包应有第 8 节"
+grep -q '下级和自己讨论的卡' "$CREW_DIR/tasks/T5.brief.md" || fail "负责人禁止事项应允许写下级的卡"
+grep -q '只写 .*T5.md' "$CREW_DIR/tasks/T5.brief.md" && fail "负责人禁止事项不应只许写自己的报告"
+grep '"to":"T5"' "$(logx)" | grep -q '角色变更\] 你现在是路线 T5 的负责人' || fail "应通知新负责人"
+printf '\n## 路线 T5：分级\n在跑什么：x\n' >> "$CREW_DIR/PROJECT.md"
+CREW_TASK=T5 "$CREW" new T5-1 子任务 >/dev/null || fail "负责人建下级卡"
+sed -i 's/^## \(目标\|主线对应\|只做\|不做\|完成标准\|停下来问\)$/&\nx/' "$CREW_DIR/tasks/T5-1.md"
+out=$(CREW_TASK=T5 "$CREW" new T8 别的 2>&1) && fail "负责人的下级编号须以 T5- 开头"
+out=$(CREW_TASK=T5 "$CREW" new T5-D1-A 别的 2>&1) && fail "下级编号不能像讨论成员编号"
+out=$(CREW_TASK=T5 "$CREW" spawn T6 claude 2>&1) && fail "负责人不能派别人的任务"
+out=$(CREW_TASK=T5 "$CREW" spawn T5-1 claude --lead 2>&1) && fail "只有协调会话能 --lead"
+CREW_TASK=T5 "$CREW" spawn T5-1 codex --readonly >/dev/null || fail "负责人派下级"
+grep -q '你的上级是路线负责人 T5' "$CREW_DIR/tasks/T5-1.brief.md" || fail "下级开工包应写明上级"
+grep '只读这几节' "$CREW_DIR/tasks/T5-1.brief.md" | grep -q '路线 T5：分级' || fail "下级应读本路线一节"
+grep '只读这几节' "$CREW_DIR/tasks/T6.brief.md" | grep -q '路线 T5' && fail "直属任务不读别的路线"
+"$CREW" status | grep -q '^T5-1 .*↳T5' || fail "status 显示上级"
+"$CREW" status | grep -q '^T5 .*负责人' || fail "status 显示负责人"
+CREW_TASK=T5-1 "$CREW" send up 理解回执X >/dev/null
+grep -q '"to":"T5".*T5-1→T5\] 理解回执X' "$(logx)" || fail "send up 应发给负责人"
+CREW_TASK=T5-1 "$CREW" ask 范围问题 要不要加 --rounds 3 还是不加 >/dev/null
+grep -q '"to":"T5".*T5-1 提问\] 范围问题 要不要加 --rounds 3 还是不加' "$(logx)" || fail "提问应发给负责人，正文里的 --xxx 不能丢"
+# 依据按节：改本路线一节只提醒本路线的任务
+sed -i 's/^在跑什么：x$/在跑什么：y/' "$CREW_DIR/PROJECT.md"
+"$CREW" status | grep '^T5-1 ' | grep -q 'PROJECT.md开工后改过' || fail "改本路线一节应提醒下级"
+"$CREW" status | grep '^T6 ' | grep -q '开工后改过' && fail "改别的路线不应提醒直属任务"
+"$CREW" status | grep '^T5 ' | grep -q '开工后改过' && fail "负责人改自己路线一节不应提醒它自己"
+CREW_TASK=T5 "$CREW" rebrief T5-1 >/dev/null || fail "负责人重写下级开工包"
+"$CREW" status | grep '^T5-1 ' | grep -q '开工后改过' && fail "rebrief 后依据应刷新"
+out=$(CREW_TASK=T6 "$CREW" rebrief T5-1 2>&1) && fail "别的任务不能 rebrief"
+# 下级的讨论申请：负责人批准；负责人可以上报给协调会话
+CREW_TASK=T5-1 "$CREW" new T5-1-D1 子议题 --discuss >/dev/null
+sed -i 's/^## \(议题\|主线对应\|要产出\)$/&\nx/' "$CREW_DIR/tasks/T5-1-D1.md"
+CREW_TASK=T5-1 "$CREW" discuss T5-1-D1 --members codex,claude | grep -q '已向上级 T5 申请' || fail "下级的讨论申请应发给负责人"
+grep -q '"to":"T5".*T5-1 申请开讨论\] T5-1-D1.*--escalate' "$(logx)" || fail "负责人应收到申请和上报提示"
+grep '"to":"coord"' "$(logx)" | grep -q 'T5-1-D1' && fail "协调会话不应收到下级的申请"
+"$CREW" status | grep -q '讨论 T5-1-D1（T5-1 发起）：等 T5 批准' || fail "status 显示等负责人批准"
+out=$(CREW_TASK=T6 "$CREW" discuss T5-1-D1 --approve 2>&1) && fail "别的任务不能批"
+out=$(CREW_TASK=T5 "$CREW" discuss T5-1-D1 --escalate 2>&1) && fail "上报要写原因"
+CREW_TASK=T5 "$CREW" discuss T5-1-D1 --escalate 涉及主线 >/dev/null || fail "负责人上报"
+grep -q '"to":"coord".*T5 上报讨论申请\] T5-1-D1' "$(logx)" || fail "上报应发给协调会话"
+grep -q '"to":"T5-1".*T5-1-D1 已上报\] T5 把申请转给了 coord：涉及主线' "$(logx)" || fail "应告知发起者已上报"
+out=$(CREW_TASK=T5 "$CREW" discuss T5-1-D1 --approve 2>&1) && fail "上报后负责人不再能批"
+"$CREW" discuss T5-1-D1 --approve >/dev/null || fail "协调会话批准上报的申请"
+grep -q '"to":"T5-1".*T5-1-D1 已批准\]' "$(logx)" || fail "批准发给发起者"
+grep -q '"to":"T5".*T5-1-D1 已批准\] coord 批准了' "$(logx)" || fail "应告知上报的负责人"
+CREW_TASK=T5-1 "$CREW" close T5-1-D1 >/dev/null || fail "发起者撤销讨论"
+grep -q '"to":"coord".*T5-1-D1 申请已撤销\] T5-1 撤销了申请' "$(logx)" || fail "撤销应告知审批人"
+CREW_TASK=T5-1 "$CREW" new T5-1-D2 再议 --discuss >/dev/null
+sed -i 's/^## \(议题\|主线对应\|要产出\)$/&\nx/' "$CREW_DIR/tasks/T5-1-D2.md"
+CREW_TASK=T5-1 "$CREW" discuss T5-1-D2 --members codex,claude >/dev/null
+"$CREW" close T5-1-D2 >/dev/null || fail "协调会话撤销下级的申请"
+grep -q '"to":"T5".*T5-1-D2 申请已撤销\] coord 撤销了 T5-1 的申请' "$(logx)" || fail "代撤销应以实际撤销者署名告知审批人"
+grep -q '"to":"T5-1".*T5-1-D2 申请已撤销\] coord 撤销了 T5-1 的申请' "$(logx)" || fail "代撤销应告知发起者"
+# 问用户 → 登记、置顶；负责人记账 → 通知提问者
+CREW_TASK=T5-1 "$CREW" ask --user 要下载数据集吗 --consent "同意：T5-1 下载 X 数据集" | grep -q '已登记 Q1' || fail "登记用户问题"
+grep -q '"to":"T5".*T5-1 问用户\] Q1：要下载数据集吗｜同意句：同意：T5-1 下载 X 数据集' "$(logx)" || fail "问用户应发给负责人"
+"$CREW" status | head -2 | grep -q 'Q1（T5-1 问' || fail "status 应置顶待决问题"
+out=$(CREW_TASK=T5 "$CREW" decide 随便 2>&1) && fail "decide 要写范围"
+CREW_TASK=T5 "$CREW" decide 同意，下载吧 --for Q1 | grep -q '：U1' || fail "记账"
+CREW_TASK=T5 "$CREW" decide $'同意下载\n上限 20 GPU·h' --scope 多行原话 >/dev/null
+grep -q '^## U1 · .* · 记录：T5$' "$CREW_DIR/DECISIONS.md" && grep -q '^> 同意，下载吧$' "$CREW_DIR/DECISIONS.md" || fail "账本条目"
+grep -q '"to":"T5-1".*Q1 用户已回答\] U1：「同意，下载吧」' "$(logx)" || fail "回答应通知提问者"
+"$CREW" status | grep -q '待用户决定' && fail "回答后不再置顶"
+out=$(CREW_TASK=T5 "$CREW" decide 再答 --for Q1 2>&1) && fail "已回答的问题不能再答"
+CREW_TASK=T5-1 "$CREW" decide 用户说的话 --scope 测试 >/dev/null
+grep -q '"to":"T5".*T5-1 记录用户决定\] U3：「用户说的话」' "$(logx)" || fail "普通任务记账应告知上级"
+CREW_TASK=T5-1 "$CREW" decide 用户 --rounds 2 原话 --scope 测试 >/dev/null
+grep -q '^> 用户 --rounds 2 原话$' "$CREW_DIR/DECISIONS.md" || fail "原话里的 --xxx 不能丢"
+# --allow 只接受账本编号
+card T7
+out=$("$CREW" spawn T7 claude --allow 可以下载 2>&1) && fail "--allow 自由文字应拒绝"
+out=$("$CREW" spawn T7 claude --allow U9 2>&1) && fail "--allow 不存在的编号应拒绝"
+"$CREW" spawn T7 claude --readonly --allow U1 >/dev/null || fail "--allow U1"
+grep -q 'U1「同意，下载吧」（范围：' "$CREW_DIR/tasks/T7.brief.md" || fail "开工包应写明授权原话和范围"
+# 交付：「」原话核对，交付发给负责人；关闭后记进 INDEX.md
+fill_report T5-1 '用户说「全部重跑」'
+out=$(CREW_TASK=T5-1 "$CREW" done 2>&1) && fail "账本里没有的「」应拒绝"
+grep -q '「全部重跑」' <<<"$out" || fail "应列出找不到的原话: $out"
+sed -i 's/「全部重跑」/「同意：T5-1 下载 X 数据集」/' "$CREW_DIR/results/T5-1.md"
+out=$(CREW_TASK=T5-1 "$CREW" done 2>&1) && fail "同意句是 agent 写的，不能当原话"
+sed -i 's/「同意：T5-1 下载 X 数据集」/「同意， 下载吧」/' "$CREW_DIR/results/T5-1.md"
+echo '用户原话「同意下载 / 上限 20 GPU·h」' >> "$CREW_DIR/results/T5-1.md"
+CREW_TASK=T5-1 "$CREW" done >/dev/null || fail "账本里有的原话应通过"
+grep -q '"to":"T5".*T5-1 交付\]' "$(logx)" || fail "交付应发给负责人"
+grep '"to":"coord"' "$(logx)" | grep -q 'T5-1 交付' && fail "交付不应发给协调会话"
+out=$(CREW_TASK=T6 "$CREW" close T5-1 2>&1) && fail "别的任务不能关"
+CREW_TASK=T5 "$CREW" close T5-1 >/dev/null || fail "负责人关下级"
+grep -q '^- .* \*\*T5-1\*\*（路线 T5）：用户说「同意， 下载吧」｜主线：x｜证据：用户说' "$CREW_DIR/results/INDEX.md" || fail "close 应记进 INDEX.md"
+out=$(CREW_TASK=T5 "$CREW" close T5-1 2>&1) && fail "已关闭的不能再关"
+[[ $(grep -c 'T5-1\*\*' "$CREW_DIR/results/INDEX.md") -eq 1 ]] || fail "INDEX 不应重复记"
+# 撤销负责人：下级转给协调会话
+CREW_TASK=T5 "$CREW" new T5-2 再派 >/dev/null
+sed -i 's/^## \(目标\|主线对应\|只做\|不做\|完成标准\|停下来问\)$/&\nx/' "$CREW_DIR/tasks/T5-2.md"
+CREW_TASK=T5 "$CREW" spawn T5-2 claude --readonly >/dev/null
+out=$("$CREW" lead T5 --off) || fail "撤销负责人"
+grep -q '下级 T5-2 转给你了' <<<"$out" || fail "撤销时只列运行中的下级: $out"
+grep -q '"to":"T5-2".*上级变更\] T5 不再是路线负责人' "$(logx)" || fail "应通知下级换上级"
+CREW_TASK=T5-2 "$CREW" send up 回执2 >/dev/null
+grep -q '"to":"coord".*T5-2→coord\] 回执2' "$(logx)" || fail "撤销后 send up 应发给协调会话"
+grep -q '^## 8\.' "$CREW_DIR/tasks/T5.brief.md" && fail "撤销后开工包不应有第 8 节"
+grep -q '你的上级是协调会话（coord）' "$CREW_DIR/tasks/T5-2.brief.md" || fail "撤销后下级开工包应按新上级重写"
+"$CREW" status | grep '^T5-2 ' | grep -q '开工后改过' && fail "撤销后下级依据应刷新"
+# 关闭负责人：等它批的申请转给协调会话，下级被告知；负责人派 GPU 要有授权
+"$CREW" lead T6 >/dev/null
+CREW_TASK=T6 "$CREW" new T6-1 子任务 >/dev/null
+sed -i 's/^## \(目标\|主线对应\|只做\|不做\|完成标准\|停下来问\)$/&\nx/' "$CREW_DIR/tasks/T6-1.md"
+out=$(CREW_TASK=T6 "$CREW" spawn T6-1 claude --readonly --gpu 0 2>&1) && fail "负责人给下级 GPU 要有 --allow"
+CREW_TASK=T6 "$CREW" spawn T6-1 claude --readonly >/dev/null
+CREW_TASK=T6-1 "$CREW" new T6-1-D1 议题 --discuss >/dev/null
+sed -i 's/^## \(议题\|主线对应\|要产出\)$/&\nx/' "$CREW_DIR/tasks/T6-1-D1.md"
+CREW_TASK=T6-1 "$CREW" discuss T6-1-D1 --members codex,claude >/dev/null
+"$CREW" close T6 | grep -q '等它批的讨论申请 T6-1-D1 转给了 coord' || fail "关负责人应转走待批申请"
+grep -q '"to":"coord".*T6-1 申请开讨论\] （T6 已关闭，转给你批）T6-1-D1' "$(logx)" || fail "协调会话应收到转来的申请"
+grep -q '"to":"T6-1".*上级变更\] T6 已关闭' "$(logx)" || fail "应告知下级"
+"$CREW" discuss T6-1-D1 --approve >/dev/null || fail "协调会话批转来的申请"
+grep -q '"to":"T6".*T6-1-D1 已批准' "$(logx)" && fail "不应给已关闭的负责人发告知"
+# 当前范围超长提醒；init 提示会注入内容的钩子
+seq -f '第%g行' 1 31 > "$T/lines"
+sed -i "/^## 当前范围\$/r $T/lines" "$CREW_DIR/PROJECT.md"
+"$CREW" status | grep -q '提醒：项目页“当前范围”有 31 行' || fail "当前范围超长应提醒"
+mkdir -p "$T/home/.claude"
+echo '{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"node other-board.mjs hook"}]}]}}' > "$T/home/.claude/settings.json"
+HOME=$T/home TMUX_PANE=$P "$CREW" init "$CREW_DIR" | grep -q 'UserPromptSubmit → node other-board.mjs hook' || fail "init 应提示注入钩子"
+left=$(grep -l "{{" "$CREW_DIR"/tasks/*.brief.md || true); [[ -z $left ]] || fail "开工包里有没填的占位符: $left"
 
 echo "mechanics: 全部通过"

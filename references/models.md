@@ -1,4 +1,4 @@
-# 选平台、模型和 effort（协调会话派任务前读）
+# 选平台、模型和 effort（协调会话和路线负责人派任务前读）
 
 整理日期 2026-12-04，Codex 调用规则更新于 2026-12-12。依据是网上的官方文档和第三方讨论，来源见文末。
 
@@ -41,7 +41,7 @@
 | 已经失败过两次的 bug、跨模块调试 | Codex `gpt-6.3-astra` / ultra | Claude `opus` / xhigh | 观点（Codex 模型指南）；Codex 写代码用 ultra 是作者决定 |
 | 文献检索与核对 | 装有所需技能的平台（如 paper-navigator 三个平台都有）；Claude `sonnet` / medium 或 Codex `gpt-6.3-astra` / medium | 纯检索分诊用 Claude `haiku` / medium | 官方：Haiku 在 low 时更容易“跳过搜索、提前停、跳过检查”，所以不低于 medium |
 | 机械性小活：搬运、改名、格式、写提交信息 | Claude `haiku` / medium | — | 涉及 Codex 写代码时，遵守第 3 节的 ultra 规则。 |
-| 专门的审查任务（单独开任务审代码、方案或结果；不是每次交付后的例行审查，那个仍按 SKILL.md“交付后”第 1 步用协调会话自己的子 agent） | Codex `gpt-6.3-astra` / ultra | 执行者就是 Codex 时，换 Claude `opus` / high | 作者说“有报告说codex比较适合审查；但同时又有一些过度防御”。Codex 用 ultra 是作者决定（2026-12-04 原话：“codex不论在编写代码还是审查带代码都应该开启ultra来保证能力”）。**过度防御的处理**（agent 建议）：审查 brief 里要求把问题分成“会出错的缺陷”和“防御性建议”两类，后者只列不改；协调会话只按前者打回。换平台审查减少同一模型的盲点（agent 建议） |
+| 专门的审查任务（单独开任务审代码、方案或结果；不是每次交付后的例行审查，那个仍按 SKILL.md“交付后”第 1 步用上级自己的子 agent） | Codex `gpt-6.3-astra` / ultra | 执行者就是 Codex 时，换 Claude `opus` / high | 作者说“有报告说codex比较适合审查；但同时又有一些过度防御”。Codex 用 ultra 是作者决定（2026-12-04 原话：“codex不论在编写代码还是审查带代码都应该开启ultra来保证能力”）。**过度防御的处理**（agent 建议）：审查 brief 里要求把问题分成“会出错的缺陷”和“防御性建议”两类，后者只列不改；协调会话只按前者打回。换平台审查减少同一模型的盲点（agent 建议） |
 | 写作、文档、面向读者的材料 | Claude `opus` / medium | Codex `gpt-6.3-astra` / medium | 实测：Claude 赢在面向人的产品和视觉类工作 |
 | 快速原型、可并行的简单活、需要 Google 搜索的资料查找 | agy `gemini-4-hydrogen-medium`（执行）或 `gemini-4-neon-high`（要规划） | agy `gemini-4-carbon-high`（难的长任务） | 观点：Hydrogen 快、适合并行执行，Neon 是日常主力，Carbon 是重型旗舰；agy 额度计量不透明，有锁号报告。不要交给它需要严谨核对的交付 |
 | Claude 或 Codex 额度紧，但任务要 Claude 风格 | agy `claude-sonnet-5-5-medium` 或 `claude-opus-5-5-high` | — | 本机：agy 里有 Opus/Sonnet 5.5（最高 high），额度走 Google 账户 |
@@ -56,10 +56,11 @@
 
    范围明确、验收强的活可以降到 low。但 Haiku 不要用 low。依据：官方加实测。
 2. **xhigh 必须写理由**（Codex 写代码和审查除外，见第 3 条）。只用于超过 30 分钟的难任务（官方）。实测显示，在有边界的任务上 xhigh 更慢、更贵、改动更多，有时还不如 high。
-3. **Codex 写代码、审查代码一律 ultra**，作者决定（2026-12-04 原话：“codex不论在编写代码还是审查带代码都应该开启ultra来保证能力”）。这一条优先于第 1、2、6 条。
-4. 其他情况下 **max 和 ultra** 不用，除非用户点名。
-5. **先规划后执行的大任务**：规划用高 effort，执行用低 effort。这是观点，有一个小实测支持。
-6. 心里有一个“该用多高”的判断时，先降一档试试（观点）。
+3. **Codex 写代码、审查代码一律 ultra**，作者决定（2026-12-04 原话：“codex不论在编写代码还是审查带代码都应该开启ultra来保证能力”）。这一条优先于第 1、2、7 条。
+4. **讨论组里的 Codex 成员用 `gpt-6.3-astra` / max**，作者决定（2026-12-18 原话：“讨论组的astra effort应为max”）。
+5. 其他情况下 **max 和 ultra** 不用，除非用户点名。
+6. **先规划后执行的大任务**：规划用高 effort，执行用低 effort。这是观点，有一个小实测支持。
+7. 心里有一个“该用多高”的判断时，先降一档试试（观点）。
 
 ## 4. 额度与成本
 

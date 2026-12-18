@@ -1,13 +1,14 @@
 # crew
 
-**用一个 AI 会话指挥多个 AI 会话干活。** 在 tmux 里，一个“协调会话”把任务拆开，派给 Claude Code、Codex、agy（Antigravity）三个平台的子会话分头执行。理解回执、提问、交付都会自动回到协调窗口；你切换 tmux 窗口就能看到每个会话在做什么，随时可以插话。
+**用一个 AI 会话指挥多个 AI 会话干活。** 在 tmux 里，一个“协调会话”把任务拆开，派给 Claude Code、Codex、agy（Antigravity）三个平台的子会话分头执行。项目大了，每条技术路线可以交给一个“路线负责人”会话主持，由它派自己的下级。理解回执、提问、交付都会自动回到上级的窗口；你切换 tmux 窗口就能看到每个会话在做什么，随时可以插话。
 
 ```
 tmux 会话 myproj
-├── 窗口 0  coord      协调会话：和你对话、拆任务、审查交付，自己不动手
-├── 窗口 1  T1-codex   子会话：在独立 worktree 里写代码
-├── 窗口 2  T2-claude  子会话：只读调研
-└── 窗口 3  D1-A …     讨论组成员：几个不同模型就同一个问题辩论
+├── 窗口 0  coord        协调会话：和你对话、管全局、审查交付，自己不动手
+├── 窗口 1  T1-codex     子会话：在独立 worktree 里写代码
+├── 窗口 2  T2-claude    路线负责人：主持一条路线，和你讨论、派下级、审查
+├── 窗口 3  T2-1-codex   T2 的下级：交付发给 T2
+└── 窗口 4  D1-A …       讨论组成员：几个不同模型就同一个问题辩论
 ```
 
 ## 功能
@@ -32,7 +33,20 @@ tmux 会话 myproj
 - 想听不同模型的意见时（idea、方案取舍、实验设计），开一个讨论组。每个成员是一个只读窗口，比如 Codex + Claude + agy 各一个。
 - 第 1 轮各自独立作答。之后每轮 crew 自动把其他人的发言发给每个成员，最后一轮结束后写总结。成员之间只用字母称呼，不知道彼此是什么模型。
 - 为了防止礼貌性附和，成员第 1 轮要写“什么论据会让我改立场”；之后改立场必须引用触发它的原文。总结里要逐条审计每处立场变化，共识不按人数认定。
-- 协调会话可以开讨论组。执行任务的子会话遇到拿不准的取舍，可以向协调会话申请；批准后由它自己启动、推进（最多 3 个成员，轮数自己定，看完发言还能加轮）、派子 agent 总结、把结论用进任务。
+- 协调会话可以开讨论组。执行任务的子会话遇到拿不准的取舍，可以向上级申请；批准后由它自己启动、推进（最多 3 个成员，轮数自己定，看完发言还能加轮）、派子 agent 总结、把结论用进任务。路线负责人觉得某个申请涉及全局路线，可以转给协调会话定。
+
+**层级**
+- 协调会话 → 路线负责人 → 执行任务。负责人直接和你讨论它那条路线，在你授权的范围内派下级、审查交付、批下级的讨论申请；跨路线、改约束或主线、超出授权的资源才上报协调会话。
+- 角色可以切换：一个本来在和你讨论 idea 的普通任务，讨论定了就能 `crew lead T2` 升为负责人（crew 重写它的开工包并通知它）；`crew lead T2 --off` 撤销，下级转回协调会话。
+- `ask`、`done`、`send up` 自动发给当前上级，上级换了命令不用改。
+
+**用户的决定和项目记录**
+- 用户的决定逐字记在 `DECISIONS.md`（`crew decide`，编号 U1、U2…）。派任务时 `--allow U3` 只接受账本编号，开工包里写出原话和范围。
+- 子会话要你决定的事用 `crew ask --user` 登记，可以附一句写全范围的同意句；`crew status` 最上面列出所有待你决定的问题，回答后 crew 通知提问的会话。
+- 交付报告里用「」括起来的“用户原话”，`crew done` 会到账本里核对，找不到就拒绝交付。
+- `PROJECT.md` 只写现状：公共各节加每条路线一节，超过 30 行会提醒。任务只读和自己有关的几节，别的路线改了不会打扰它。
+- `crew close` 把每个任务和讨论的结论、主线、证据状态记进 `results/INDEX.md`。
+- `crew init` 会提示往会话里注入内容的钩子（比如另一套协作系统的看板），不替你改。
 
 **选平台、选技能**
 - `crew skills` 列出三个平台各自装了哪些技能。协调会话按任务需要的技能选平台，spawn 时会检查目标平台确实装了这些技能。
@@ -91,30 +105,38 @@ crew help
 
 | 命令 | 作用 |
 |---|---|
-| `crew init <协作目录> [--repo 仓库] [--base 分支]` | 在当前 tmux 窗口登记为协调会话 |
-| `crew new <ID> <标题> [--discuss]` | 按模板新建任务卡（`--discuss`：讨论组议题卡） |
-| `crew spawn <ID> <claude\|codex\|agy> [--readonly \| --dir 目录] [--gpu 0,1] [--allow 说明] [--model 模型] [--effort 级别]` | 检查任务卡，准备 worktree，在新窗口启动子会话 |
-| `crew reopen <ID> <原因>` | 打回，把原因发回原窗口 |
-| `crew close <ID> [--keep-window]` | 收尾，关窗口并记下恢复命令 |
+协调会话用（标 * 的路线负责人也能对自己的下级用）：
+
+| 命令 | 作用 |
+|---|---|
+| `crew init <协作目录> [--repo 仓库] [--base 分支] [--ledger 文件,…]` | 在当前 tmux 窗口登记为协调会话；`--ledger` 登记项目已有的决定记录，核对原话时一起查 |
+| `crew new <ID> <标题> [--discuss]` * | 按模板新建任务卡（`--discuss`：讨论组议题卡）；负责人的下级编号是 `<负责人>-1`… |
+| `crew spawn <ID> <claude\|codex\|agy> [--readonly \| --dir 目录] [--gpu 0,1] [--allow U3,…] [--model 模型] [--effort 级别] [--lead]` * | 检查任务卡，准备 worktree，在新窗口启动子会话；`--allow` 只接受账本编号；`--lead` 按路线负责人启动 |
+| `crew lead <ID> [--off]` | 把任务升为路线负责人，或撤销（下级转回协调会话） |
+| `crew rebrief <ID>` * | 按当前规则重写运行中任务的开工包，并通知它重读 |
+| `crew reopen <ID> <原因>` * | 打回，把原因发回原窗口 |
+| `crew close <ID> [--keep-window]` * | 收尾，关窗口、记下恢复命令，结论记进 `results/INDEX.md` |
 | `crew discuss <ID> --members 平台[:模型[/effort]],… [--rounds 2]` | 开讨论组 |
-| `crew discuss <ID> --approve` / `--reject <原因>` | 批准或驳回子会话的讨论申请 |
+| `crew discuss <ID> --approve` / `--reject <原因>` / `--escalate <原因>` * | 批准、驳回下级的讨论申请，或转给自己的上级定 |
 | `crew discuss <ID> --more <这一轮要讲清什么>` | 发起者给讨论加一轮（总共最多 5 轮）；已经写了总结的，加的轮结束后重写 |
 
 子会话用（命令前缀由开工包给出）：
 
 | 命令 | 作用 |
 |---|---|
-| `crew ask <问题>` | 向协调会话提问，然后停下等回复 |
-| `crew done` | 检查交付报告和提交，通知协调会话 |
-| `crew new <ID>-D1 … --discuss`、`crew discuss <ID>-D1 …` | 申请开讨论组；批准后再运行一次启动 |
+| `crew ask <问题>` | 向上级提问，然后停下等回复 |
+| `crew done` | 检查交付报告、「」原话和提交，通知上级 |
+| `crew new <ID>-D1 … --discuss`、`crew discuss <ID>-D1 …` | 向上级申请开讨论组；批准后再运行一次启动 |
 | `crew done <ID>-D1`、`crew discuss <ID>-D1 --more …`、`crew close <ID>-D1` | 交讨论总结、加一轮、关闭自己开的讨论 |
 
-双方都能用：
+都能用：
 
 | 命令 | 作用 |
 |---|---|
-| `crew send <coord\|ID> <消息>` | 往对方窗口输入一行；ID 是讨论组时发给全体成员 |
-| `crew status` | 任务、讨论组、窗口、积压消息一览 |
+| `crew ask --user <问题> [--consent <同意句>]` | 登记一个要用户决定的问题（Q1…），`crew status` 置顶 |
+| `crew decide <用户原话> --scope <决定了什么> [--for Q1]` | 把用户在自己窗口里说的决定逐字记进 `DECISIONS.md`（U1…）；回答登记过的问题时通知提问者 |
+| `crew send <coord\|up\|ID> <消息>` | 往对方窗口输入一行；`up` 是自己的上级；ID 是讨论组时发给全体成员 |
+| `crew status` | 待用户决定的问题、项目页提醒、任务和讨论组、窗口、积压消息一览 |
 | `crew skills [平台] [--grep 关键词]` | 各平台已安装的技能 |
 
 ## 讨论组示例
@@ -122,7 +144,7 @@ crew help
 ```bash
 crew new D1 "数据增强该用哪种方案" --discuss
 # 填写 tasks/D1.md：议题、主线对应、要产出
-crew discuss D1 --members codex:gpt-6.3-astra/ultra,claude:opus/high,agy:gemini-4-carbon-high
+crew discuss D1 --members codex:gpt-6.3-astra/max,claude:opus/high,agy:gemini-4-carbon-high
 ```
 
 - 成员写法是 `平台[:模型[/effort]]`。agy 的档位写在模型名后缀里（如 `gemini-4-carbon-high`），不要再加 `/effort`。
@@ -136,10 +158,12 @@ crew discuss D1 --members codex:gpt-6.3-astra/ultra,claude:opus/high,agy:gemini-
 
 ```
 <协作目录>/
-  crew.json            状态（tmux 会话、协调窗口、各任务、讨论组）
-  PROJECT.md           项目页
-  tasks/T1.md          任务卡（协调会话写）
+  crew.json            状态（tmux 会话、协调窗口、各任务及上级、讨论组、待决问题）
+  PROJECT.md           项目页：只写现状，公共各节 + 每条路线一节
+  DECISIONS.md         用户决定账本（crew decide 追加，U1、U2…）
+  tasks/T1.md          任务卡（上级写）
   tasks/T1.brief.md    开工包（spawn 生成）
+  results/INDEX.md     结论索引（crew close 追加）
   results/T1.md        交付报告；T1.progress.md 进度快照；T1.r1.md 打回前的上一轮报告
   worktrees/T1/        任务 worktree（分支 crew/T1）
   discussions/D1/      讨论组各轮发言 r1-A.md …，以及 summary.md
@@ -152,7 +176,7 @@ crew discuss D1 --members codex:gpt-6.3-astra/ultra,claude:opus/high,agy:gemini-
 ## 配置模型
 
 `references/models.md` 是作者账号上的配置和经验。例如：
-- Codex 一律用 `gpt-6.3-astra`，写代码和审查用 ultra；
+- Codex 一律用 `gpt-6.3-astra`，写代码和审查用 ultra，讨论组里用 max；
 - 讨论 idea 优先用 agy `gemini-4-carbon-high`。
 
 你的账号能用的模型可能不一样：
@@ -178,7 +202,7 @@ crew discuss D1 --members codex:gpt-6.3-astra/ultra,claude:opus/high,agy:gemini-
 
 `npm test` 包括两部分：
 - 截屏解析的单元测试；
-- 机制自测 `test/mechanics.sh`：用 `cat` 代替 agent，覆盖 spawn、done 检查、依据变更提醒、打回存档、接续、GPU 提醒、讨论组（协调会话发起和子会话发起）。
+- 机制自测 `test/mechanics.sh`：用 `cat` 代替 agent，覆盖 spawn、done 检查、依据变更提醒、打回存档、接续、GPU 提醒、讨论组（协调会话发起和子会话发起）、路线负责人层级（升降、派下级、上报）、决定账本和原话核对、结论索引。
 
 真实运行的端到端测试记录见 `DESIGN.md`。
 
