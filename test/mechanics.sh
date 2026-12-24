@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # crew 机制自测：用 cat 代替真实 agent（CREW_TEST_CLI=1），不消耗任何模型额度。
 # 覆盖：spawn / done / 依据变更提醒 / reopen 保留上一轮报告 / close / 接续 spawn / GPU 重叠提醒 / 讨论组（协调会话发起、执行会话发起）/ 路线负责人层级 / 决定账本与原话核对 / 结论索引。
+# 用法：test/mechanics.sh [basic|discuss|subdiscuss|levels]；不带参数按顺序全跑。各段互不依赖，npm test 用 test/run.sh 并行跑。
 set -euo pipefail
+ONLY=${1:-}
+case $ONLY in ''|basic|discuss|subdiscuss|levels) ;; *) echo "没有这一段: $ONLY"; exit 2;; esac
+part() { [[ -z $ONLY || $ONLY == "$1" ]]; }
 CREW="$(cd "$(dirname "$0")/.." && pwd)/bin/crew"
 T=$(mktemp -d "${TMPDIR:-/tmp}/crew-mech.XXXXXX")
 S="crew-mech-$$"
@@ -9,6 +13,7 @@ cleanup() { tmux kill-session -t "$S" 2>/dev/null || true; rm -rf "$T"; }
 trap cleanup EXIT
 fail() { echo "FAIL: $*"; exit 1; }
 export CREW_TEST_CLI=1
+unset CREW_TASK CREW_DIR   # 在 crew 子会话里跑测试时，不要继承它的身份
 
 git init -q "$T/repo"
 git -C "$T/repo" checkout -q -b main
@@ -41,6 +46,7 @@ for l in open(sys.argv[1], encoding="utf-8"):
 }
 logq() { grep -c "$1" "$(logx)" || true; }
 
+if part basic; then
 # 1. spawn + done
 card T1
 "$CREW" spawn T1 codex --gpu 0 | grep -q 已启动 || fail spawn
@@ -113,6 +119,8 @@ sleep 1
 tmux capture-pane -p -t "$SP" | grep -q PWNED && fail "消息不应打进 shell"
 kill "$(cat "$T/crew2/outbox/coord.flusher" 2>/dev/null)" 2>/dev/null || true
 
+fi
+if part discuss; then
 # 8. 讨论组：独立第 1 轮 → 自动开第 2 轮 → 成员关闭也能推进 → 协调会话派子 agent 写总结
 "$CREW" new D1 测试议题 --discuss | grep -q 'crew discuss D1' || fail "议题卡"
 out=$("$CREW" discuss D1 --members claude,codex 2>&1) && fail "议题卡没填应拒绝"
@@ -168,7 +176,10 @@ out=$("$CREW" discuss D1 --more 六 2>&1) && fail "超过 5 轮应拒绝"
 node -e 'const s=require(process.argv[1]); if(s.discussions.D1.phase!=="closed"||s.tasks["D1-A"].state!=="closed") process.exit(1)' "$CREW_DIR/crew.json" || fail "讨论和成员都应关闭"
 out=$("$CREW" spawn D1 claude 2>&1) && fail "讨论编号不能再当任务号"
 
+fi
+if part subdiscuss; then
 # 9. 执行会话开讨论：先申请、协调会话批准后自己启动、规模限制、成员不能再开、派子 agent 写总结、协调会话只收完成告知、关任务连带关讨论
+[[ -e $CREW_DIR/tasks/T1.md ]] || { card T1; "$CREW" spawn T1 codex >/dev/null; }   # 单独跑这一段时，补一个“别人的任务”
 card T9
 "$CREW" spawn T9 claude --readonly >/dev/null
 grep -q "CREW_TASK=T9 crew discuss T9-D1" "$CREW_DIR/tasks/T9.brief.md" || fail "任务开工包应有讨论组一节"
@@ -219,6 +230,8 @@ out=$(CREW_TASK=T9 "$CREW" discuss T9-D2 --members codex,claude 2>&1) && fail "�
 "$CREW" close T9 | grep -q '讨论 T9-D1 已关闭' || fail "关任务应连带关它发起的讨论"
 node -e 'const s=require(process.argv[1]); if(s.tasks["T9-D1-B"].state!=="closed") process.exit(1)' "$CREW_DIR/crew.json" || fail "讨论成员应已关闭"
 
+fi
+if part levels; then
 # 10. 层级：普通任务转负责人、负责人派下级、提问/交付/讨论申请走上级、上报、决定账本、原话核对、INDEX、撤销负责人
 card T6
 "$CREW" spawn T6 claude --readonly >/dev/null
@@ -354,4 +367,6 @@ echo '{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"node 
 HOME=$T/home TMUX_PANE=$P "$CREW" init "$CREW_DIR" | grep -q 'UserPromptSubmit → node other-board.mjs hook' || fail "init 应提示注入钩子"
 left=$(grep -l "{{" "$CREW_DIR"/tasks/*.brief.md || true); [[ -z $left ]] || fail "开工包里有没填的占位符: $left"
 
-echo "mechanics: 全部通过"
+fi
+
+echo "mechanics${ONLY:+ $ONLY}: 全部通过"
