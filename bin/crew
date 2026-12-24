@@ -726,7 +726,7 @@ function writeBrief(dir, st, id, info) {
   const forbid = defaultForbid({ id, mode, workdir, dir, gpu, lead });
   const cardForbid = (findSection(card, '禁止') || '').split('\n').map((l) => l.replace(/^[-*\s]+/, '').trim()).filter(Boolean);
   const forbidText = [...forbid, ...cardForbid].map((l) => `- ${l}`).join('\n')
-    + (allow ? `\n\n本任务特许（用户的决定，优先于上面的默认禁止；只限原话和范围所说的）：${allowText(st, allow)}` : '')
+    + (allow ? `\n\n本任务特许（优先于上面的默认禁止；只限原话和范围所说的。标“协调会话代批”的是代批，不是用户原话；其余是用户的决定）：${allowText(st, allow)}` : '')
     + (info.legacyAllow ? `\n\n${info.legacyAllow}` : '');
   const crew = `CREW_DIR=${q(dir)} CREW_TASK=${id} crew`;
   const models = path.join(PKG, 'references', 'models.md');
