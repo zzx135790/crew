@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { sections } from '../lib/text.mjs';
-import { experimentFlag, parseSupersedes, readRecord, naturalCompare, stripMarks, hasTaskRow, cycleOf, build } from '../lib/table.mjs';
+import { experimentFlag, parseSupersedes, readRecord, naturalCompare, stripMarks, hasTaskRow, linksOf, cycleOf, dropCycles, build } from '../lib/table.mjs';
 
 const form = (o = {}) => Object.entries({
   问题组: '选位置题', 想回答什么: '加 3D 有没有用', 对象: '模型=OFT；层=第 32 层；L 几=L2；数据=libero；种子数=1', 一句话结果: '+1.2 点', 能信到哪: '单种子', 取代了谁: '无', ...o,
@@ -73,11 +73,12 @@ test('登记：按写进表的值查缺；同一个任务写两遍取代要合�
 
 test('取代绕回自己：只算没写范围的，多个任务绕一圈也算', () => {
   const r = (id, ...old) => ({ id, supersedes: old.map((x) => ({ old: x.replace('*', ''), note: x.endsWith('*') ? '只 A 组' : '' })) });
-  assert.deepEqual(cycleOf('T5', [r('T5', 'T6'), r('T6', 'T5')]), ['T5', 'T6', 'T5']);
-  assert.deepEqual(cycleOf('T5', [r('T5', 'T1', 'T6'), r('T6', 'T7'), r('T7', 'T5')]), ['T5', 'T6', 'T7', 'T5']);
-  assert.equal(cycleOf('T5', [r('T5', 'T6'), r('T6', 'T5*')]), null);
-  assert.equal(cycleOf('T4', [r('T4', 'T5'), r('T5', 'T6'), r('T6', 'T5')]), null, '自己不在圈里');
-  assert.equal(cycleOf('T9', []), null);
+  const loop = (id, ...records) => cycleOf(id, linksOf({ overview: '', pages: new Map(), records }));
+  assert.match(loop('T5', r('T5', 'T6'), r('T6', 'T5')), /（T5 → T6 → T5）/);
+  assert.match(loop('T5', r('T5', 'T1', 'T6'), r('T6', 'T7'), r('T7', 'T5')), /（T5 → T6 → T7 → T5）/);
+  assert.equal(loop('T5', r('T5', 'T6'), r('T6', 'T5*')), '');
+  assert.equal(loop('T4', r('T4', 'T5'), r('T5', 'T6'), r('T6', 'T5')), '', '自己不在圈里');
+  assert.equal(loop('T9'), '');
 });
 
 const human = `# 选位置题
@@ -125,6 +126,44 @@ test('生成：读不出登记的旧生成行和它的取代标记都保留；�
   assert.match(b.pages.get('选位置题'), /\n\| T100 \|/);
   assert.doesNotMatch(b.pages.get('选位置题'), /\n\| T101 \|/);
   assert.match(b.pages.get('VLA'), /\n\| T101 \|/);
+});
+
+test('重做中的任务：保留的旧标记一起查循环，自己的旧标记不算，剔掉的保持原样', () => {
+  let t = { overview, pages: new Map([['VLA', '# VLA\n']]) };
+  const put = (...records) => { const { records: ok, loops } = dropCycles({ ...t, records }); t = build({ ...t, records: ok }); return loops; };
+  const v = (id, old = '无') => rec(id, { 问题组: 'VLA', 取代了谁: old });
+  const marks = () => [...t.pages.get('VLA').matchAll(/【crew：(\S+) 已被 (\S+) 取代/g)].map((m) => `${m[2]}→${m[1]}`).sort().join();
+  assert.equal(put(v('T1'), v('T2', 'T1'), v('T3', 'T2')).size, 0);
+  const before = t.pages.get('VLA');
+  assert.equal(put(v('T1'), v('T2', 'T1'), v('T3', 'T2')).size, 0, '照原样重做完不误拦');
+  const loops = put(v('T1', 'T3'));                                       // T2、T3 正在重做
+  assert.match(loops.get('T1'), /（T1 → T3 → T2 → T1）.*其中 T3、T2 用的是表里保留的旧标记/);
+  assert.equal(t.pages.get('VLA'), before);
+  assert.equal(put(v('T1', 'T3'), v('T3')).size, 0, 'T3 重新登记后，它的旧标记不再算');
+  assert.equal(marks(), 'T1→T3,T2→T1');
+  assert.deepEqual([...put(v('T2', 'T3'), v('T3', 'T2')).keys()], ['T2', 'T3'], '两份新登记互相取代，都不写');
+  assert.equal(marks(), 'T1→T3,T2→T1');
+  put(v('T1', 'T3（只看A组）'), v('T3', 'T1')); assert.equal(marks(), 'T1→T3,T2→T1,T3→T1', '写了范围的不算');
+});
+
+test('任意顺序地重做、改登记、关闭：表里的整个取代始终不成圈，没圈时一个不剔', () => {
+  let seed = 7; const rnd = (n) => { seed = (seed * 48271) % 2147483647; return seed % n; };
+  const ids = ['T1', 'T2', 'T3', 'T4', 'T5'];
+  let dropped = 0;
+  for (let run = 0; run < 40; run++) {
+    let t = { overview, pages: new Map([['VLA', '# VLA\n']]) };
+    for (let step = 0; step < 15; step++) {
+      const records = ids.filter(() => rnd(3)).map((id) => rec(id, { 问题组: 'VLA', 取代了谁: ids.filter((x) => x !== id && !rnd(4)).map((x) => x + (rnd(4) ? '' : '（只看A组）')).join('、') || '无' }));
+      const { records: ok, loops } = dropCycles({ ...t, records });
+      const all = linksOf({ ...t, records });
+      if (!records.some((r) => cycleOf(r.id, all))) assert.equal(loops.size, 0);
+      dropped += loops.size;
+      t = build({ ...t, records: ok });
+      const written = linksOf({ ...t, records: [] });                      // 不给登记，读出来的就是表里现有的全部标记
+      for (const id of ids) assert.equal(cycleOf(id, written), '', `第 ${run} 轮第 ${step} 步`);
+    }
+  }
+  assert.ok(dropped > 50, `循环情形太少：${dropped}`);
 });
 
 test('生成：人写进程序块的内容移到块下面，不丢；标记不成对就报错', () => {

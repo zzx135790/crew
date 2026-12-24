@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# 实验总表故障自测：T152-1 审查找到的 5 类问题，每类一段复现。用管道卡住程序，在指定的一步插进别的操作或中断它。
-# 覆盖：1 写表时有人在改 / 2 关闭中断 / 3 表没写齐 / 4 缺项混过去 / 5 取代关系矛盾。
-# 用法：test/table-faults.sh [1-5]。五段互不依赖，不带参数就依次全跑；test/run.sh 让它们并行。
+# 实验总表故障自测：T152-1 审查找到的问题，每类一段复现。用管道卡住程序，在指定的一步插进别的操作或中断它。
+# 覆盖：1 写表时有人在改 / 2 关闭中断 / 3 表没写齐 / 4 缺项混过去 / 5 取代关系矛盾 / 6 重做中的任务留在表里的旧标记和新登记矛盾。
+# 用法：test/table-faults.sh [1-6]。各段互不依赖，不带参数就依次全跑；test/run.sh 让它们并行。
 source "$(dirname "$0")/table-setup.sh"
 
 mkdir "$X"; echo '# 总表' > "$O"
@@ -115,5 +115,33 @@ grep -q T999 "$O" && fail "不存在的编号不应出现在总览"
 regall T6 VLA; "$CREW" table >/dev/null && quiet || fail "改好后应写齐"
 }
 
-for i in ${1:-1 2 3 4 5}; do "part$i"; done
+# 6. 重做中的任务，旧行和它标过的取代还留在表里：别的实验反过来取代它时要一起查；它自己重做不受自己的旧标记影响
+part6() {
+exp T1; regall T1 VLA; finish T1 >/dev/null
+exp T2; regall T2 VLA T1; finish T2 >/dev/null; snap > "$T/s0"
+row T1 | grep -q 'T1 已被 T2 取代】' || fail "T1 应标成已被 T2 取代"
+same() { snap | cmp - "$T/s0" || fail "$1"; }
+for t in T2 T1; do                                                         # 单个任务正常重做，登记没变
+  go $t >/dev/null; "$CREW" table >/dev/null; same "$t 重做期间表不应变"
+  finish $t >/dev/null || fail "$t 正常重做被误拦"
+  same "$t 照原样重做完，表不应变"; quiet || fail "$t 正常重做完不应提醒"
+done
+go T2 >/dev/null; go T1 >/dev/null; regall T1 VLA T2                       # 两个都重做，T1 反过来取代 T2
+out=$(CREW_TASK=T1 "$CREW" done 2>&1) && fail "T2 的旧标记还在表里，T1 反过来取代它应拦"
+grep -q 'T1 → T2 → T1' <<<"$out" && grep -q 'T2 .*旧标记' <<<"$out" || fail "提示要写明涉及哪些任务: $out"
+"$CREW" close T1 | grep -q '没写进实验总表：T1：.*T1 → T2 → T1' || fail "没交付就关闭也不能写进去"
+same "矛盾时表应保持上次的样子"; warns 'T1 → T2 → T1' || fail "矛盾没解决时 status 应提醒"
+"$CREW" table >/dev/null && fail "矛盾没解决时 crew table 应返回非零"; same "重建也不应变"
+out=$(CREW_TASK=T2 "$CREW" done 2>&1) && fail "T1 已关闭并取代 T2，T2 照原样交付应拦"
+regall T2 VLA; finish T2 >/dev/null || fail "T2 不再取代 T1，应通过"
+row T2 | grep -q 'T2 已被 T1 取代】' && ! row T1 | grep -q '【crew' && quiet || fail "只应剩 T1 取代 T2: $(row T1; row T2)"
+go T1 >/dev/null; go T2 >/dev/null; regall T1 VLA; regall T2 VLA T1; snap > "$T/s0"   # 再反过来，这次两边都改好了
+CREW_TASK=T1 "$CREW" done >/dev/null; CREW_TASK=T2 "$CREW" done >/dev/null || fail "T1 已重新交付、不再取代 T2，T2 应通过"
+"$CREW" close T2 | grep -q '没写进实验总表：T2' || fail "T1 还没关闭，旧标记还在，T2 先不写"
+same "先关 T2 时表不应变"; warns T2 || fail "先关 T2 时 status 应提醒"
+"$CREW" close T1 >/dev/null
+row T1 | grep -q 'T1 已被 T2 取代】' && ! row T2 | grep -q '【crew' && quiet || fail "T1 关闭后应自动写齐: $(row T1; row T2)"
+}
+
+for i in ${1:-1 2 3 4 5 6}; do "part$i"; done
 echo "table-faults${1:+ 第 $1 段}: 全部通过"

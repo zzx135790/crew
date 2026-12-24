@@ -12,7 +12,7 @@ import {
   sections, findSection, firstLine,
 } from '../lib/text.mjs';
 import { listSkills } from '../lib/skills.mjs';
-import { FIELDS, experimentFlag, readRecord, cycleOf, cycleText, hasTaskRow, build as buildTable } from '../lib/table.mjs';
+import { FIELDS, experimentFlag, readRecord, linksOf, cycleOf, dropCycles, hasTaskRow, build as buildTable } from '../lib/table.mjs';
 
 const BIN = fileURLToPath(import.meta.url);
 const PKG = path.resolve(path.dirname(BIN), '..');
@@ -286,7 +286,7 @@ const recordOf = (dir, id, t, opt) => {
   const { issues, record } = readRecord(id, text, opt);
   return { issues: text === undefined ? [`报告里没有“${EXP_SECTION}”一节`] : issues, record: { ...record, undelivered: !!t.undelivered, report: path.relative(dir, t.report) } };
 };
-// 已关闭实验的登记。problems：该进总表、但登记有问题写不进去的（卡上整节都没有的旧卡不算）
+// 已关闭实验的登记（还没查互相取代）。problems：该进总表、但登记有问题写不进去的（卡上整节都没有的旧卡不算）
 function tableRecords(dir, st, files) {
   const problems = []; const closed = [];
   for (const [id, t] of Object.entries(st.tasks)) {
@@ -299,8 +299,6 @@ function tableRecords(dir, st, files) {
   const groups = [...files.pages.keys()];
   for (const [id, t] of closed) { const { issues, record } = recordOf(dir, id, t, { groups }); if (!issues.length && record.fresh) groups.push(record.slug); }
   const all = closed.map(([id, t]) => ({ id, t, ...recordOf(dir, id, t, { groups, known: knownIn(st, files) }) }));
-  const good = all.filter((x) => !x.issues.length).map((x) => x.record);
-  for (const x of all) { const loop = !x.issues.length && cycleOf(x.id, good); if (loop) x.issues.push(cycleText(loop)); }
   for (const { id, t, issues } of all) if (issues.length) problems.push({ id, text: `${id}：${issues.join('；')}（${t.report}）` });
   return { records: all.filter((x) => !x.issues.length).map((x) => x.record), problems, groups };
 }
@@ -309,7 +307,10 @@ const readTable = (dir) => ({ overview: read(overviewPath(dir)), pages: readPage
 // 按报告算出总表该是什么样，不落盘。stale：和现在的文件不一样、要写的 [文件, 现在的内容, 该有的内容]
 function planTable(dir) {
   const files = readTable(dir);
-  const { records, problems } = tableRecords(dir, readState(dir), files);
+  const st = readState(dir);
+  const { records: filled, problems } = tableRecords(dir, st, files);
+  const { records, loops } = dropCycles({ ...files, records: filled });
+  for (const [id, text] of loops) problems.push({ id, text: `${id}：${text}（${st.tasks[id].report}）` });
   const r = buildTable({ ...files, records });
   const stale = [...[...r.pages].map(([slug, text]) => [path.join(pagesDir(dir), `${slug}.md`), files.pages.get(slug), text]), [overviewPath(dir), files.overview, r.overview]]
     .filter(([, before, text]) => text !== before);
@@ -1505,8 +1506,12 @@ function experimentGaps(dir, st, id, rep) {
   const { issues, record } = recordOf(dir, id, t, opt);
   // 已交付、还没关闭的也算进来，免得两个互相取代的都交付了
   const waiting = Object.entries(st.tasks).filter(([k, x]) => k !== id && x.state === 'done' && !x.group && cardFlag(x) === true).map(([k, x]) => recordOf(dir, k, x, opt).record);
-  const loop = cycleOf(id, [...records, ...waiting, record]);
-  if (loop) issues.push(cycleText(loop));
+  const all = [...records, ...waiting, record];
+  let links;
+  // 程序块坏了就读不出旧标记：不拦交付，写表时会报错，修好后再查
+  try { links = linksOf({ ...files, records: all }); } catch { links = linksOf({ overview: '', pages: new Map(), records: all }); }
+  const loop = cycleOf(id, links);
+  if (loop) issues.push(loop);
   return issues.length ? `报告开头的“${EXP_SECTION}”没填好（${t.report}）：\n${issues.map((x) => `  ${x}`).join('\n')}` : '';
 }
 // 总表和报告对不上的地方，一直提醒到写齐为止

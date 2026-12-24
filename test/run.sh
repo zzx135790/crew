@@ -8,7 +8,7 @@ names=(); pids=()
 start() { local n=$1; shift; timeout 300 "$@" > "$L/$n" 2>&1 & names+=("$n"); pids+=($!); }
 for p in basic discuss subdiscuss levels; do start "mechanics-$p" "$D/mechanics.sh" "$p"; done
 start table "$D/table.sh"
-for i in 1 2 3 4 5; do start "table-faults-$i" "$D/table-faults.sh" "$i"; done
+for i in 1 2 3 4 5 6; do start "table-faults-$i" "$D/table-faults.sh" "$i"; done
 bad=0
 for i in "${!pids[@]}"; do
   if wait "${pids[$i]}"; then tail -n 1 "$L/${names[$i]}"; else bad=1; echo "失败：${names[$i]}"; cat "$L/${names[$i]}"; fi
