@@ -12,6 +12,7 @@ import {
   sections, findSection, firstLine,
 } from '../lib/text.mjs';
 import { listSkills } from '../lib/skills.mjs';
+import { FIELDS, experimentFlag, readRecord, hasTaskRow, build as buildTable } from '../lib/table.mjs';
 
 const BIN = fileURLToPath(import.meta.url);
 const PKG = path.resolve(path.dirname(BIN), '..');
@@ -70,6 +71,8 @@ const USAGE = `用法: crew <命令>
                                   把用户在你窗口里说的决定逐字记进决定账本 DECISIONS.md（编号 U<n>）
   send <coord|up|ID> <消息>       往对方窗口输入一行（up = 自己的上级；对方忙或在打字时排队重试；ID 是讨论组时发给全体成员）
   status                          待用户决定的问题、任务、窗口、积压消息一览
+  table                           从已关闭实验的交付报告重新生成实验总表里的程序块（协作目录里有 EXPERIMENTS.md 才有用；
+                                  crew close 会自动做，改了报告的“实验登记”之后手动跑一次）
   skills [claude|codex|agy] [--grep 关键词]
                                   各平台已安装的技能；派任务前用它选平台、写任务卡的“技能”节`;
 
@@ -259,6 +262,70 @@ function unknownQuotes(dir, st, text) {
   const hay = norm([...own, ...quotesInState, ...extra].join('\n'));
   // 省略号分段各自核对；多行原话在 crew 消息里以“ / ”连接，也按段核对
   return [...new Set(quotes)].filter((x) => x.split(/……|\.\.\.|…|\s\/\s/).map(norm).filter(Boolean).some((p) => !hay.includes(p)));
+}
+
+// ---------- 实验总表 ----------
+// 协作目录里有 EXPERIMENTS.md（总览）才启用，没有就什么都不做；分页是 experiments/<问题组>.md。
+// 任务卡“是不是实验”写“是”的任务，报告开头要有“实验登记”：done 查缺项，close 写进分页，table 从报告重新生成
+const EXP_SECTION = '实验登记';
+const overviewPath = (dir) => path.join(dir, 'EXPERIMENTS.md');
+const pagesDir = (dir) => path.join(dir, 'experiments');
+const hasTable = (dir) => fs.existsSync(overviewPath(dir));
+function readPages(dir) {
+  const d = pagesDir(dir);
+  const names = fs.existsSync(d) ? fs.readdirSync(d).filter((f) => f.endsWith('.md') && !f.startsWith('.')).sort() : [];
+  return new Map(names.map((f) => [f.slice(0, -3), read(path.join(d, f))]));
+}
+const cardFlag = (t) => (fs.existsSync(t.card) ? experimentFlag(sections(read(t.card))) : null);
+const isExperiment = (dir, t) => hasTable(dir) && !t.group && cardFlag(t) === true;
+const experimentForm = (pages) => tpl('report-experiment.md', { GROUPS: [...pages.keys()].join('、') || '（还没有）' });
+
+// 已关闭实验的登记。problems：卡上标了是实验、但登记不齐，写不进总表的
+function tableRecords(dir, st, pages) {
+  const closed = Object.entries(st.tasks).filter(([, t]) => t.state === 'closed' && !t.group && cardFlag(t) === true)
+    .map(([id, t]) => ({ id, t, text: fs.existsSync(t.report) ? sections(read(t.report))[EXP_SECTION] : undefined }));
+  // 新开的组先收齐：后来的实验写组名就能对上
+  const groups = [...pages.keys()];
+  for (const x of closed) { const { issues, record } = readRecord(x.id, x.text, { groups }); if (!issues.length && record.fresh) groups.push(record.slug); }
+  const records = []; const problems = [];
+  for (const { id, t, text } of closed) {
+    const { issues, record } = readRecord(id, text, { groups });
+    if (issues.length) problems.push(`${id}：${text === undefined ? `报告里没有“${EXP_SECTION}”一节` : issues.join('；')}（${t.report}）`);
+    else records.push({ ...record, undelivered: !!t.undelivered, report: path.relative(dir, t.report) });
+  }
+  return { records, problems };
+}
+function syncTable(dir) {
+  return withLock(path.join(dir, '.table.lock'), () => {
+    const pages = readPages(dir);
+    const { records, problems } = tableRecords(dir, readState(dir), pages);
+    const overview = read(overviewPath(dir));
+    const r = buildTable({ overview, pages, records });
+    const changed = [];
+    const put = (f, before, text) => {
+      if (text === before) return;
+      fs.mkdirSync(path.dirname(f), { recursive: true });
+      fs.writeFileSync(`${f}.${process.pid}.tmp`, text);
+      fs.renameSync(`${f}.${process.pid}.tmp`, f);
+      changed.push(path.relative(dir, f));
+    };
+    for (const [slug, text] of r.pages) put(path.join(pagesDir(dir), `${slug}.md`), pages.get(slug), text);
+    put(overviewPath(dir), overview, r.overview);
+    if (changed.length) log(dir, { type: 'table', changed });
+    return { ...r, records, problems, changed };
+  });
+}
+
+function cmdTable() {
+  const dir = crewDir();
+  if (!hasTable(dir)) die(`这个项目没有实验总表（${overviewPath(dir)}）。要启用就先建这个文件`);
+  const r = syncTable(dir);
+  console.log(`实验总表：从报告生成 ${r.records.length} 行${r.kept.length ? `；${r.kept.join('、')} 的报告现在读不出登记（正在重做或登记不齐），保留原来的行` : ''}。`
+    + (r.changed.length ? `改动 ${r.changed.join('、')}` : '没有变化'));
+  if (r.created.length) console.log(`新建分页：${r.created.map((s) => `experiments/${s}.md`).join('、')}。在总览里给它补两三句现状`);
+  for (const n of r.notes) console.log(`提醒：${n}`);
+  for (const p of r.problems) console.log(`没写进总表：${p}`);
+  if (r.problems.length) process.exitCode = 1;
 }
 
 // ---------- tmux 窗口 ----------
@@ -489,7 +556,7 @@ function cmdNew(argv) {
   }
   const card = path.join(dir, 'tasks', `${id}.md`);
   if (fs.existsSync(card)) die(`任务卡已存在: ${card}`);
-  fs.writeFileSync(card, tpl(opt.discuss ? 'discuss.md' : 'task.md', { ID: id, TITLE: title }));
+  fs.writeFileSync(card, tpl(opt.discuss ? 'discuss.md' : 'task.md', { ID: id, TITLE: title, EXPERIMENT: hasTable(dir) ? tpl('task-experiment.md', {}) : '' }));
   console.log(`已建立 ${card}\n填写后运行: ${opt.discuss
     ? `crew discuss ${id} --members 平台[:模型[/effort]],…（见 references/models.md）`
     : `crew spawn ${id} <claude|codex|agy>`}`);
@@ -621,8 +688,10 @@ function cmdSpawn(argv) {
   const cardPath = path.join(dir, 'tasks', `${id}.md`);
   if (!fs.existsSync(cardPath)) die(`没有任务卡 ${cardPath}，先 crew new ${id} <标题>`);
   const card = sections(read(cardPath));
-  const missing = CARD_REQUIRED.filter((h) => !card[h]);
+  const flag = hasTable(dir) ? experimentFlag(card) : false;
+  const missing = [...CARD_REQUIRED.filter((h) => !card[h]), ...(flag === '' ? ['是不是实验'] : [])];
   if (missing.length) die(`任务卡还没写：${missing.join('、')}（${cardPath}）`);
+  if (flag === 'bad') die(`任务卡“是不是实验”一节以“是”或“不是”开头（${cardPath}）`);
   projectBasics(dir);
 
   // 2. 工作目录
@@ -666,7 +735,7 @@ function cmdSpawn(argv) {
   // 3. 开工包
   const report = path.join(dir, 'results', `${id}.md`);
   const progress = path.join(dir, 'results', `${id}.progress.md`);
-  if (!fs.existsSync(report)) fs.writeFileSync(report, tpl('report.md', { ID: id }));
+  if (!fs.existsSync(report)) fs.writeFileSync(report, tpl('report.md', { ID: id, EXPERIMENT: flag === true ? `${experimentForm(readPages(dir))}\n` : '' }));
   const route = role ? id : parent === 'coord' ? null : routeOf(st, parent);
   const info = {
     agent, mode, workdir, branch, base: st.base, gpu: opt.gpu || null, allow, role, parent, route, card: cardPath, report, progress,
@@ -695,7 +764,8 @@ function cmdSpawn(argv) {
   const warn = projectWarnings(dir);
   console.log(`${id}：${note}${prev ? `（第 ${starts} 次启动，接续原${branch ? `分支 ${branch}` : '任务'}）` : ''}${role ? '，路线负责人' : ''}${parent !== 'coord' ? `，上级 ${parent}` : ''}${gpuClash.length ? `
   提醒：GPU 与未关闭的任务重叠：${gpuClash.join('、')}` : ''}${warn.map((w) => `\n  提醒：${w}`).join('')}${role && !projectFor(dir, id).keys.some((k) => ROUTE_RE.test(k)) ? `
-  提醒：项目页还没有“## 路线 ${id}：名称”一节；加上之后由 ${id} 维护` : ''}
+  提醒：项目页还没有“## 路线 ${id}：名称”一节；加上之后由 ${id} 维护` : ''}${flag === null ? `
+  提醒：任务卡没有“## 是不是实验”一节，按不是处理，不会写进实验总表；是实验就补上这一节写“是”，再 crew rebrief ${id}` : ''}
   窗口  ${st.session}:${winName}（看它：Ctrl-b w 选择，或 tmux select-window -t ${q(`${st.session}:${winName}`)}）
   目录  ${workdir}${branch ? `（分支 ${branch}）` : ''}
   开工包 ${brief}
@@ -736,7 +806,9 @@ function writeBrief(dir, st, id, info) {
     WORKDIR_NOTE: { worktree: `独立 git worktree，分支 ${branch}（基线 ${base}）`, readonly: '项目主仓库，只读', dir: `${whoName(parent)}指定的目录` }[mode],
     GPU_NOTE: gpu ? `允许使用 GPU ${gpu}（已设置 CUDA_VISIBLE_DEVICES=${gpu}）` : '未分配（CUDA_VISIBLE_DEVICES 已设为空）',
     PROJECT: projPath, PROJECT_SECTIONS: keys.map((k) => `“${k}”`).join('、'), CARD: info.card, MODELS: models, LEDGER: ledgerPath(dir),
-    EXTRA_READS: extra.map((f, i) => `${i + 3}. ${f}`).join('\n') + (extra.length ? '\n' : ''),
+    EXTRA_READS: extra.map((f, i) => `${i + 3}. ${f}`).join('\n') + (extra.length ? '\n' : '') + tableNote(dir),
+    EXPERIMENT_NOTE: hasTable(dir) && experimentFlag(card) === true
+      ? `   - 本任务是实验：报告开头要有“${EXP_SECTION}”一节，${FIELDS.join('、')}逐项填。缺项 crew done 不让交付；crew close 会把它原样写进实验总表，旧结论被你取代的，旧行会标出来；\n` : '',
     CONSTRAINTS: hard, FORBID: forbidText, SKILLS: skillsText, REPORT: report, PROGRESS: progress,
     COMMIT_NOTE: mode === 'worktree'
       ? `在工作目录里把改动提交到分支 ${branch}（git add、git commit），不要 push；`
@@ -746,6 +818,13 @@ function writeBrief(dir, st, id, info) {
     LEAD: lead ? `\n${tpl('lead.md', { ID: id, CREW: crew, PARENT: whoName(parent), PROJECT: projPath, LIMIT: SECTION_LIMIT, MODELS: models })}` : '',
   }));
   return brief;
+}
+
+// 开工包里“先查总表”的一行；没有总表的项目不加
+function tableNote(dir) {
+  if (!hasTable(dir)) return '';
+  const data = path.join(dir, 'DATA.md');
+  return `- 说某个实验“做过”或“没做过”之前，先查实验总表 ${overviewPath(dir)} 和它链接的 experiments/ 分页${fs.existsSync(data) ? `（有哪些数据查 ${data}）` : ''}，再翻那一行列出的报告核对。表里没有不等于没做过，查不到就说没查清。\n`;
 }
 
 // 按当前规则重写一个运行中任务的开工包，并刷新依据（会话会被要求重读）
@@ -917,6 +996,23 @@ function cmdClose(argv) {
   结论已追加到 ${indexed}` : ''}${kids.length ? `
   它的下级 ${kids.join('、')} 还在运行：在 ${id} 重新启动前，它们的提问和交付发给 ${up}` : ''}${reqs.length ? `
   等它批的讨论申请 ${reqs.join('、')} 转给了 ${up}` : ''}`);
+  if (!t.group && hasTable(dir)) tableOnClose(dir, id, prevT);
+}
+
+// 关闭实验时更新总表。任务已经关掉了，这里出错只提示，不影响关闭
+function tableOnClose(dir, id, prevT) {
+  const flag = cardFlag(prevT);
+  if (flag === false) return;
+  if (flag !== true) { console.log(`  任务卡没写清是不是实验，没进实验总表。是实验就在卡上补“## 是不是实验”写“是”，报告补“${EXP_SECTION}”，再运行 crew table`); return; }
+  try {
+    if (prevT.state !== 'done') updateState(dir, (s) => { s.tasks[id].undelivered = true; });
+    const r = syncTable(dir);
+    const rec = r.records.find((x) => x.id === id);
+    const bad = r.problems.find((p) => p.startsWith(`${id}：`));
+    if (rec) console.log(`  已写进实验总表 experiments/${rec.slug}.md${r.created.includes(rec.slug) ? '（新建的问题组，在总览里给它补两三句现状）' : ''}${rec.supersedes.length ? `；取代 ${rec.supersedes.map((s) => s.old).join('、')}` : ''}。结论改变了总览里的覆盖表或现状时，同一轮改总览`);
+    if (bad) console.log(`  没写进实验总表：${bad}。补好报告后运行 crew table`);
+    for (const n of r.notes) console.log(`  提醒：${n}`);
+  } catch (e) { console.log(`  实验总表没更新：${e.message}。改好后运行 crew table`); }
 }
 
 // 关闭时把结论、对应的主线、证据状态追加到 results/INDEX.md，阶段汇总时不用翻每份报告
@@ -1052,7 +1148,7 @@ function cmdDiscuss(argv) {
     fs.writeFileSync(brief, tpl('discuss-brief.md', {
       GROUP: g, LETTER: letters[i], AGENT: specs[i].agent, OTHERS: letters.filter((l) => l !== letters[i]).join('、'),
       CREW: `CREW_DIR=${q(dir)} CREW_TASK=${id} crew`, WORKDIR: workdir, DDIR: ddir, ROUNDS: rounds,
-      PROJECT: projPath, CARD: cardPath, EXTRA_READS: extra.map((f, k) => `${k + 3}. ${f}`).join('\n') + (extra.length ? '\n' : ''),
+      PROJECT: projPath, CARD: cardPath, EXTRA_READS: extra.map((f, k) => `${k + 3}. ${f}`).join('\n') + (extra.length ? '\n' : '') + tableNote(dir),
       CONSTRAINTS: hard, FORBID: forbid.map((l) => `- ${l}`).join('\n'),
     }));
     const first = `[crew 开工] 你是 crew 讨论 ${g} 的成员 ${letters[i]}。先完整读取 ${brief} ，然后严格按其中的步骤执行。（这一行是 crew 发的，不是用户说的话）`;
@@ -1367,6 +1463,17 @@ function cmdDecide(argv) {
   console.log(`已记入 ${ledgerPath(dir)}：${uid}。之后引用这条决定写 ${uid}；派任务时用 --allow ${uid} 放开它授权的事。`);
 }
 
+// 实验报告的登记缺什么；齐了返回空串
+function experimentGaps(dir, st, id, rep) {
+  const pages = readPages(dir);
+  if (rep[EXP_SECTION] === undefined) return `任务卡标了是实验，报告里还没有“${EXP_SECTION}”一节（${st.tasks[id].report}）。把下面这段加在“## 结论”前面，逐项填：\n${experimentForm(pages)}`;
+  const known = (old) => !!st.tasks[old] || [read(overviewPath(dir)), ...pages.values()].some((x) => hasTaskRow(x, old));
+  // 别的已关闭实验新开、但分页还没建出来的组也算有
+  const { records } = tableRecords(dir, st, pages);
+  const { issues } = readRecord(id, rep[EXP_SECTION], { groups: [...new Set([...pages.keys(), ...records.map((r) => r.slug)])], known });
+  return issues.length ? `报告开头的“${EXP_SECTION}”没填好（${st.tasks[id].report}）：\n${issues.map((x) => `  ${x}`).join('\n')}` : '';
+}
+
 function cmdDone(argv) {
   if (argv[0] && readState(crewDir()).discussions?.[argv[0]]) return summaryDone(crewDir(), argv[0], me());
   const id = checkId(argv[0] || process.env.CREW_TASK);
@@ -1378,7 +1485,8 @@ function cmdDone(argv) {
   const raw = read(t.report);
   const rep = sections(raw);
   const missing = REPORT_REQUIRED.filter((h) => !rep[h]);
-  if (missing.length) die(`交付报告还没写：${missing.join('、')}（${t.report}）`);
+  const gaps = isExperiment(dir, t) ? experimentGaps(dir, st, id, rep) : '';
+  if (missing.length || gaps) die([missing.length ? `交付报告还没写：${missing.join('、')}（${t.report}）` : '', gaps].filter(Boolean).join('\n'));
   // 旧版开工包没讲「」只用于账本原话，旧任务不核对（rebrief 后按新规则）
   const fake = t.basis?.v === 2 ? unknownQuotes(dir, st, raw) : [];
   if (fake.length) die(`报告里这些「」括起来的话在决定账本里找不到：\n${fake.map((x) => `  「${x}」`).join('\n')}\n`
@@ -1443,6 +1551,7 @@ function cmdStatus() {
     console.log('  回答后：crew decide "用户原话" --for Q编号\n');
   }
   for (const w of projectWarnings(dir)) console.log(`提醒：${w}`);
+  if (hasTable(dir)) for (const p of tableRecords(dir, st, readPages(dir)).problems) console.log(`提醒：已关闭的实验没写进总表，${p}；补好后运行 crew table`);
   console.log(`协作目录 ${dir}\ntmux 会话 ${st.session}\n协调窗口 ${st.coord.pane}（${st.coord.agent}）${paneAlive(st.coord.pane) ? '' : ' 已不存在！请在新的协调窗口里重新 crew init'} ${pending('coord')}`);
   for (const [g, d] of Object.entries(st.discussions || {})) {
     if (d.phase === 'closed') continue;
@@ -1517,7 +1626,7 @@ function cmdFlushDaemon(argv) {
 const [cmd, ...rest] = process.argv.slice(2);
 const table = {
   init: cmdInit, new: cmdNew, spawn: cmdSpawn, lead: cmdLead, rebrief: cmdRebrief, reopen: cmdReopen, close: cmdClose,
-  discuss: cmdDiscuss, ask: cmdAsk, done: cmdDone, decide: cmdDecide, send: cmdSend, status: cmdStatus, skills: cmdSkills, _flush: cmdFlushDaemon,
+  discuss: cmdDiscuss, ask: cmdAsk, done: cmdDone, decide: cmdDecide, send: cmdSend, status: cmdStatus, table: cmdTable, skills: cmdSkills, _flush: cmdFlushDaemon,
 };
 if (!cmd || cmd === 'help' || cmd === '-h' || cmd === '--help') { console.log(USAGE); process.exit(0); }
 if (!table[cmd]) die(`未知命令 ${cmd}\n\n${USAGE}`);

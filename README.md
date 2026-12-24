@@ -46,6 +46,7 @@ tmux 会话 myproj
 - 交付报告里用「」括起来的“用户原话”，`crew done` 会到账本里核对，找不到就拒绝交付。
 - `PROJECT.md` 只写现状：公共各节加每条路线一节，超过 30 行会提醒。任务只读和自己有关的几节，别的路线改了不会打扰它。
 - `crew close` 把每个任务和讨论的结论、主线、证据状态记进 `results/INDEX.md`。
+- 可选的实验总表：协作目录里建了 `EXPERIMENTS.md` 才启用，见下面“实验总表”。没建的项目，开工包和各命令不受影响。
 - `crew init` 会提示往会话里注入内容的钩子（比如另一套协作系统的看板），不替你改。
 
 **选平台、选技能**
@@ -137,6 +138,7 @@ crew help
 | `crew decide <用户原话> --scope <决定了什么> [--for Q1]` | 把用户在自己窗口里说的决定逐字记进 `DECISIONS.md`（U1…）；回答登记过的问题时通知提问者 |
 | `crew send <coord\|up\|ID> <消息>` | 往对方窗口输入一行；`up` 是自己的上级；ID 是讨论组时发给全体成员 |
 | `crew status` | 待用户决定的问题、项目页提醒、任务和讨论组、窗口、积压消息一览 |
+| `crew table` | 从已关闭实验的交付报告重新生成实验总表里的程序块；没有总表的项目会提示怎么启用 |
 | `crew skills [平台] [--grep 关键词]` | 各平台已安装的技能 |
 
 ## 讨论组示例
@@ -154,6 +156,20 @@ crew discuss D1 --members codex:gpt-6.3-astra/max,claude:opus/high,agy:gemini-4-
 - 各轮发言在 `<协作目录>/discussions/D1/`。想追问某个观点，就去那个成员的窗口问。
 - 讨论组只出建议，不替你做决定。总结里有单独一节“需要用户决定的问题”。
 
+## 实验总表（可选）
+
+让“做过哪些实验”不靠谁记得补。三层：`EXPERIMENTS.md` 是一页总览，`experiments/<问题组>.md` 按问题分页，再往下是原来的交付报告。在协作目录里建一个 `EXPERIMENTS.md`（哪怕只有标题）就启用。
+
+启用后：
+1. **开工先查表。** 每份开工包多一行：说“做过”或“没做过”之前先查总表，再翻报告核对。
+2. **任务卡标明是不是实验。** `crew new` 建的卡多一节“是不是实验”，写“是”或“不是”，空着不能 `spawn`。旧卡没有这一节的按“不是”处理，只提醒。
+3. **实验没填登记不算交付。** 报告开头多一节“实验登记”，六项：问题组、想回答什么、对象（模型、层、L 几、数据、种子数）、一句话结果、能信到哪、取代了谁。缺哪项 `crew done` 就说哪项，不让交付。问题组只能写现有分页，要新开就写“新开：组名”。
+4. **关闭时自动写表。** `crew close` 把登记写进对应分页的程序块，总览里列出新增的任务号。写了“取代了谁”的，旧行的任务格会加上 `【crew：T76 已被 T160 取代：范围】`。
+
+程序只写 `<!-- crew:begin … -->` 到 `<!-- crew:end -->` 之间的内容和上面那种标记，其余人工写的文字一字不动。改了报告的登记后运行 `crew table` 重新生成，同样的报告每次结果逐字节相同。正在重做或登记被改坏的实验，保留原来那行。`crew status` 会提醒哪些已关闭的实验没写进总表、缺什么。
+
+总览里的名词、覆盖表、各组现状由人（或协调会话）维护，程序不改写。
+
 ## 协作目录
 
 ```
@@ -165,6 +181,7 @@ crew discuss D1 --members codex:gpt-6.3-astra/max,claude:opus/high,agy:gemini-4-
   tasks/T1.brief.md    开工包（spawn 生成）
   results/INDEX.md     结论索引（crew close 追加）
   results/T1.md        交付报告；T1.progress.md 进度快照；T1.r1.md 打回前的上一轮报告
+  EXPERIMENTS.md       实验总表的总览（可选，建了才启用）；分页在 experiments/<问题组>.md
   worktrees/T1/        任务 worktree（分支 crew/T1）
   discussions/D1/      讨论组各轮发言 r1-A.md …，以及 summary.md
   outbox/              待送消息
@@ -200,9 +217,12 @@ crew discuss D1 --members codex:gpt-6.3-astra/max,claude:opus/high,agy:gemini-4-
 
 ## 测试
 
-`npm test` 包括两部分：
-- 截屏解析的单元测试；
-- 机制自测 `test/mechanics.sh`：用 `cat` 代替 agent，覆盖 spawn、done 检查、依据变更提醒、打回存档、接续、GPU 提醒、讨论组（协调会话发起和子会话发起）、路线负责人层级（升降、派下级、上报）、决定账本和原话核对、结论索引。
+`npm test` 包括三部分，后两部分由 `test/run.sh` 分段并行跑，约 1 分钟：
+- 截屏解析和实验总表生成的单元测试；
+- 机制自测 `test/mechanics.sh`：用 `cat` 代替 agent，覆盖 spawn、done 检查、依据变更提醒、打回存档、接续、GPU 提醒、讨论组（协调会话发起和子会话发起）、路线负责人层级（升降、派下级、上报）、决定账本和原话核对、结论索引。单独运行时可以只跑一段：`test/mechanics.sh basic|discuss|subdiscuss|levels`；
+- 实验总表自测 `test/table.sh`：不启用时什么都不加、缺项不让交付、关闭写表、旧行标取代、重复生成逐字节相同、程序块损坏不影响关闭。
+
+改动 crew 后想确认没有总表的项目不受影响，运行 `test/same-without-table.sh <旧版本提交>`：新旧两版各跑同一套命令，逐字比较输出和协作目录里的文件。
 
 真实运行的端到端测试记录见 `DESIGN.md`。
 

@@ -1,6 +1,6 @@
 # {{ID}} 交付报告
 
-## 结论
+{{EXPERIMENT}}## 结论
 <!-- 第一行写一句话结论，crew done 会把它原样发给上级，crew close 会把它记进 results/INDEX.md。 -->
 
 ## 覆盖与未覆盖

@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# 并行跑全部命令行自测：每一项用自己的临时目录和 tmux 会话，互不影响。有一项失败就返回非零并打印它的输出。
+set -uo pipefail
+D="$(cd "$(dirname "$0")" && pwd)"
+L=$(mktemp -d "${TMPDIR:-/tmp}/crew-run.XXXXXX")
+trap 'rm -rf "$L"' EXIT
+names=(); pids=()
+start() { local n=$1; shift; "$@" > "$L/$n" 2>&1 & names+=("$n"); pids+=($!); }
+for p in basic discuss subdiscuss levels; do start "mechanics-$p" "$D/mechanics.sh" "$p"; done
+start table "$D/table.sh"
+bad=0
+for i in "${!pids[@]}"; do
+  if wait "${pids[$i]}"; then tail -n 1 "$L/${names[$i]}"; else bad=1; echo "失败：${names[$i]}"; cat "$L/${names[$i]}"; fi
+done
+exit $bad

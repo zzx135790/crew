@@ -4,6 +4,6 @@
   "description": "协调会话在 tmux 窗口里启动 Claude / Codex / agy 子会话，派任务、传消息、收交付",
   "type": "module",
   "bin": { "crew": "bin/crew" },
-  "scripts": { "test": "node --test test/*.test.mjs && test/mechanics.sh" },
+  "scripts": { "test": "node --test test/*.test.mjs && test/run.sh" },
   "license": "MIT"
 }
