@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { sections } from '../lib/text.mjs';
-import { experimentFlag, parseSupersedes, readRecord, naturalCompare, stripMarks, hasTaskRow, build } from '../lib/table.mjs';
+import { experimentFlag, parseSupersedes, readRecord, naturalCompare, stripMarks, hasTaskRow, cycleOf, build } from '../lib/table.mjs';
 
 const form = (o = {}) => Object.entries({
   问题组: '选位置题', 想回答什么: '加 3D 有没有用', 对象: '模型=OFT；层=第 32 层；L 几=L2；数据=libero；种子数=1', 一句话结果: '+1.2 点', 能信到哪: '单种子', 取代了谁: '无', ...o,
@@ -59,8 +59,25 @@ test('取代了谁：无、多个、带范围、认不出、不存在、写自�
   assert.deepEqual(parseSupersedes('T76（只 L3（早汇总头）、A3 那组）、T71-15'), [{ old: 'T76', note: '只 L3（早汇总头）、A3 那组' }, { old: 'T71-15', note: '' }]);
   assert.equal(parseSupersedes('以前那个实验'), null);
   assert.equal(readRecord('T1', form({ 取代了谁: '以前那个' }), { groups }).issues.length, 1);
-  assert.match(readRecord('T1', form({ 取代了谁: 'T9' }), { groups, known: () => false }).issues[0], /T9 在总表和任务里都找不到/);
+  assert.match(readRecord('T1', form({ 取代了谁: 'T9' }), { groups, known: () => false }).issues[0], /T9 根本没有/);
   assert.match(readRecord('T1', form({ 取代了谁: 'T1' }), { groups, known: () => true }).issues[0], /不能写自己/);
+});
+
+test('登记：按写进表的值查缺；同一个任务写两遍取代要合成一条', () => {
+  for (const v of ['-->', '<!---->', '**', '|', '…', '——', 'x', '待补']) assert.match(readRecord('T1', form({ 一句话结果: v }), { groups }).issues.join(), /^缺：一句话结果$/, v);
+  assert.match(readRecord('T1', form({ 对象: '模型=OFT；层=32；L 几=L2；数据=-->；种子数=1' }), { groups }).issues.join(), /里缺：数据（/);
+  assert.match(readRecord('T1', form({ 问题组: '新开：-->' }), { groups }).issues.join(), /不能当文件名：（空）/);
+  assert.deepEqual(readRecord('T1', form({ 一句话结果: '0' }), { groups }).issues, []);
+  for (const v of ['T7（只看A组）、T7（只看B组）', 'T7、T7', 'T7、T7（只看A组）']) assert.match(readRecord('T1', form({ 取代了谁: v }), { groups }).issues.join(), /T7 写了两遍/, v);
+});
+
+test('取代绕回自己：只算没写范围的，多个任务绕一圈也算', () => {
+  const r = (id, ...old) => ({ id, supersedes: old.map((x) => ({ old: x.replace('*', ''), note: x.endsWith('*') ? '只 A 组' : '' })) });
+  assert.deepEqual(cycleOf('T5', [r('T5', 'T6'), r('T6', 'T5')]), ['T5', 'T6', 'T5']);
+  assert.deepEqual(cycleOf('T5', [r('T5', 'T1', 'T6'), r('T6', 'T7'), r('T7', 'T5')]), ['T5', 'T6', 'T7', 'T5']);
+  assert.equal(cycleOf('T5', [r('T5', 'T6'), r('T6', 'T5*')]), null);
+  assert.equal(cycleOf('T4', [r('T4', 'T5'), r('T5', 'T6'), r('T6', 'T5')]), null, '自己不在圈里');
+  assert.equal(cycleOf('T9', []), null);
 });
 
 const human = `# 选位置题
@@ -128,11 +145,23 @@ test('生成：没有程序行时不碰文件；空块写“还没有”；新�
   const n = build({ overview, pages: new Map(), records: [rec('T1', { 问题组: '新开：新 组', 取代了谁: 'T30' })] });
   assert.deepEqual(n.created, ['新组']);
   assert.match(n.pages.get('新组'), /^# 新 组\n/);
-  assert.match(n.notes[0], /没有 T30 的行/);
+  assert.match(n.notes[0], /T1 写了取代 T30：T30 有这个任务，但还没进总表/);
+  assert.doesNotMatch(n.overview, /已被取代的旧实验/);
 });
 
 test('编号排序和查找', () => {
   assert.deepEqual(['T71-10', 'T9', 'T71-2', 'T71', 'T100'].sort(naturalCompare), ['T9', 'T71', 'T71-2', 'T71-10', 'T100']);
   assert.equal(hasTaskRow(human, 'T71-10'), true);
   assert.equal(hasTaskRow(human, 'T71'), false);
+});
+
+test('还没写齐的任务：分页或总览缺一处都算，写齐就没有', () => {
+  const records = [rec('T1', { 问题组: 'VLA' }), rec('T12', { 问题组: 'VLA', 取代了谁: 'T1' })];
+  const pages = new Map([['VLA', '# VLA\n']]);
+  const a = build({ overview, pages, records });
+  assert.deepEqual(a.unwritten, ['T1', 'T12']);
+  assert.deepEqual(build({ overview, pages: a.pages, records }).unwritten, ['T1', 'T12']);
+  assert.deepEqual(build({ overview: a.overview, pages, records }).unwritten, ['T1', 'T12']);
+  assert.deepEqual(build({ overview: a.overview, pages: a.pages, records }).unwritten, []);
+  assert.deepEqual(build({ overview: a.overview.replace('T1、T12', 'T12'), pages: a.pages, records }).unwritten, ['T1']);
 });
