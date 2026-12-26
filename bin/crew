@@ -42,7 +42,7 @@ const USAGE = `用法: crew <命令>
   spawn <ID> <claude|codex|agy> [--readonly | --dir 目录] [--gpu 0,1] [--allow U1,U2]
         [--model 模型] [--effort 级别] [--lead]
                                   检查任务卡 → 准备 worktree → 新 tmux 窗口启动子会话；
-                                  --allow 引用决定账本编号（用 decide --card 记的那条会自动带上）；--lead 作为路线负责人启动
+                                  --allow 引用决定账本编号，写了就只带写的；没写时自动带 decide --card 为这张卡记的；--lead 作为路线负责人启动
   lead <ID> [--off]               把一个任务设为路线负责人，或撤销（重写开工包并通知它；撤销时下级转给协调会话）
   rebrief <ID>                    按当前规则重写开工包，通知会话重读（长期会话用）
   reopen <ID> <原因>              打回：把原因发回原窗口，状态改回 running
@@ -69,8 +69,9 @@ const USAGE = `用法: crew <命令>
 都能用：
   decide <用户原话> --scope <决定或授权了什么> [--for Q<n>,…] [--no] [--card <ID>]
                                   把用户在你窗口里说的决定逐字记进决定账本 DECISIONS.md（编号 U<n>）；
-                                  --for 回答登记过的问题，可以一次几个；--no 用户没有同意（不同意或暂缓）；
-                                  --card 把还没启动的任务卡里的 U? 换成这个编号，spawn 它时自动带上这条授权
+                                  --for 回答登记过的问题，可以一次几个；--no 用户没有同意（不同意或暂缓），要和 --for 一起用；
+                                  --card 把没在跑的任务卡里的 U? 换成这个编号，spawn 它时自动带上这条授权
+                                  （只有协调会话和这张卡的负责人能用）；原话要用引号括成一个参数
   decide --for Q<n>,… --as U<n>   问题早已在 U<n> 里答过：补挂上去，不新记一条（只有协调会话能用）
   send <coord|up|ID> <消息>       往对方窗口输入一行（up = 自己的上级；对方忙或在打字时排队重试；ID 是讨论组时发给全体成员）
   status                          待用户决定的问题、任务、窗口、积压消息一览
@@ -126,6 +127,26 @@ function parseKnown(argv, bools, vals) {
   return { pos, opt };
 }
 
+// crew decide 的参数记进账本就改不了，看不准就整条拒绝：原话只能是一个带引号的参数，选项不能重复、不能缺值
+function parseDecide(argv) {
+  const vals = ['scope', 'for', 'as', 'card']; const known = ['no', ...vals].map((k) => `--${k}`);
+  const pos = []; const opt = {};
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (!known.includes(a)) { pos.push(a); continue; }
+    const k = a.slice(2);
+    if (k in opt) die(`${a} 写了两次，没有记账。几个编号写在一起：--for Q1,Q2`);
+    if (k === 'no') { opt.no = true; continue; }
+    if (i + 1 >= argv.length || known.includes(argv[i + 1])) die(`${a} 缺少值，没有记账`);
+    opt[k] = argv[++i];
+    // “Q1, Q2”被空格拆开的，接回来
+    while (k === 'for' && i + 1 < argv.length && !known.includes(argv[i + 1]) && (/[,，]\s*$/.test(opt.for) || /^\s*[,，]/.test(argv[i + 1]))) opt.for += argv[++i];
+    if (k === 'for' && /[,，]\s*$/.test(opt.for)) die('--for 逗号后面缺问题编号，没有记账');
+  }
+  if (pos.length > 1) die(`原话要用引号括成一个参数，现在拆成了 ${pos.length} 段（${pos.map((x) => `“${x}”`).join(' ')}），没有记账`);
+  return { quote: (pos[0] || '').trim(), opt };
+}
+
 function checkId(id) {
   if (!id || !ID_RE.test(id) || id === 'coord') die(`任务 ID 不合法: ${id ?? '(空)'}`);
   return id;
@@ -166,14 +187,22 @@ function withLock(lock, fn) {
   try { return fn(); } finally { try { fs.rmdirSync(lock); } catch {} }
 }
 
+// fn 里还要写别的文件时用 tx：undo 放撤回的办法，commit 放状态备好之后才换上的文件。中途出错就全部撤回，状态不变
 function updateState(dir, fn) {
   return withLock(path.join(dir, '.state.lock'), () => {
     const s = readState(dir);
-    const r = fn(s);
+    const tx = { undo: [], commit: [] };
     const tmp = `${statePath(dir)}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(s, null, 2) + '\n');
-    fs.renameSync(tmp, statePath(dir));
-    return r;
+    try {
+      const r = fn(s, tx);
+      fs.writeFileSync(tmp, JSON.stringify(s, null, 2) + '\n');
+      for (const f of tx.commit) f();
+      fs.renameSync(tmp, statePath(dir));
+      return r;
+    } catch (e) {
+      for (const f of [() => fs.rmSync(tmp, { force: true }), ...tx.undo.reverse()]) { try { f(); } catch {} }
+      throw e;
+    }
   });
 }
 
@@ -253,10 +282,12 @@ const localTime = () => new Date().toLocaleString('sv-SE').slice(0, 16);
 const BLANK_U = /(?<![A-Za-z0-9_-])U[?？]/g;
 const uncomment = (md) => md.replace(/<!--[\s\S]*?-->/g, '');
 const fillBlankU = (md, uid) => md.split(/(<!--[\s\S]*?-->)/).map((x, i) => (i % 2 ? x : x.replace(BLANK_U, uid))).join('');
+// 卡里写到的决定编号；“U1-U3”右边那个也算
+const cardNumbers = (md) => new Set([...uncomment(md).matchAll(/(?<![A-Za-z0-9_-])U\d+(?:-U\d+)?(?![A-Za-z0-9_])/g)].flatMap((m) => m[0].split('-')));
 function checkCardNumbers(st, id, cardPath) {
   const text = uncomment(read(cardPath));
   if (text.match(BLANK_U)) die(`任务卡里还有没填的编号 U?（${cardPath}）：先 crew decide "原话" --scope "…" --card ${id}`);
-  const bad = [...new Set(text.match(/(?<![A-Za-z0-9_-])U\d+(?![A-Za-z0-9_])/g) || [])].filter((u) => !st.decisions?.[u]);
+  const bad = [...cardNumbers(text)].filter((u) => !st.decisions?.[u]);
   if (bad.length) die(`任务卡写了 ${bad.join('、')}，决定账本里没有（${cardPath}）。编号不要预写：写 U?，再 crew decide … --card ${id}；不是决定编号就换个写法`);
 }
 const idList = (spec) => [...new Set(String(spec || '').split(/[,，\s]+/).filter(Boolean))];
@@ -267,6 +298,32 @@ function allowText(st, spec) {
   const no = ids.filter((u) => st.decisions[u].no);
   if (no.length) die(`${no.join('、')} 记的是用户没有同意，不能当授权`);
   return ids.map((u) => `${u}「${st.decisions[u].quote}」（范围：${st.decisions[u].scope}）`).join('；');
+}
+// 这次启动带哪几条授权。写了 --allow 就只用它；没写时，decide --card 为这张卡记的，只有卡里还写着才带。
+// 卡里提到的其他编号不算授权。接续时又新记了，旧的还算不算说不清就停下来问，不把新旧叠在一起
+function grantsFor(st, { id, prev, spec, parent, cardText }) {
+  const D = st.decisions || {};
+  const onCard = cardNumbers(cardText);
+  const mine = (u) => D[u]?.card === id;
+  const last = idList(prev?.allow);
+  const pending = st.cardAllow?.[id] || [];
+  const fresh = pending.filter((u) => onCard.has(u));
+  let given;
+  if (spec !== undefined) given = idList(spec);
+  else if (fresh.length) {
+    const unclear = last.filter((u) => !fresh.includes(u) && (!mine(u) || onCard.has(u)));
+    if (unclear.length) die(`${id} 上次带着 ${unclear.join('、')}，这次又为它记了 ${fresh.join('、')}，说不准旧的还算不算：写 --allow 列出这次要带的（都要就 --allow ${[...unclear, ...fresh].join(',')}，只要新的就 --allow ${fresh.join(',')}）`);
+    given = fresh;
+  } else given = last.filter((u) => !mine(u) || onCard.has(u));
+  if (given.length || spec !== undefined) allowText(st, given.join(','));
+  // 为一张卡记的只能给这张卡；记给负责人的，负责人可以分给自己的下级
+  const other = given.filter((u) => D[u].card && ![id, parent].includes(D[u].card));
+  if (other.length) die(`${other.map((u) => `${u} 是为 ${D[u].card} 记的`).join('，')}，不能给 ${id} 用。用户那句话确实也包括 ${id}，就为它再记一条：crew decide "同一句原话" --scope "…" --card ${id}`);
+  const left = [...new Set([...last, ...pending, ...Object.keys(D).filter((u) => mine(u) && !D[u].no && onCard.has(u))])].filter((u) => !given.includes(u));
+  const how = (u) => (spec !== undefined ? '--allow' : fresh.includes(u) ? '为这张卡记的' : '沿用上次');
+  const note = given.map((u) => `\n  授权  ${u}（${how(u)}，${D[u].by} 记）：${D[u].scope.replace(/\s+/g, ' ').slice(0, 40)}`).join('')
+    + (left.length ? `\n  提醒：没有带上 ${left.map((u) => `${u}（${mine(u) ? `为这张卡记的${onCard.has(u) ? '' : '，卡里已经没有它'}` : '上次带过'}）`).join('、')}。还要的话，关掉后用 --allow 列全再启动` : '');
+  return { allow: given.join(',') || null, note };
 }
 // 报告里「」括起来、但在账本（和 init --ledger 登记的项目决定记录）里找不到的话
 function unknownQuotes(dir, st, text) {
@@ -643,10 +700,11 @@ function checkModel(agent, model, effort) {
 function projectBasics(dir) {
   const projPath = path.join(dir, 'PROJECT.md');
   const proj = fs.existsSync(projPath) ? sections(read(projPath)) : {};
-  const hard = findSection(proj, HARD);
+  const hardKey = Object.keys(proj).find((k) => k.startsWith(HARD));
+  const hard = proj[hardKey];
   const obsolete = findSection(proj, '已作废');
   if (!hard || !obsolete) die(`${projPath} 的“用户硬约束与已否定方案”和“已作废”两节必须填写（没有就写“无”）`);
-  return { projPath, hard };
+  return { projPath, hard, hardKey };
 }
 
 // 在新 tmux 窗口里启动子会话（不等它启动完成）
@@ -707,6 +765,7 @@ function cmdSpawn(argv) {
   const { pos, opt } = parse(argv, ['readonly', 'lead']);
   const id = checkId(pos[0]);
   const agent = pos[1];
+  if (pos.length > 2) die(`多出来的参数：${pos.slice(2).join(' ')}。--allow 的编号之间只用逗号，不加空格`);
   if (!AGENTS.includes(agent)) die(`用法: crew spawn <ID> <${AGENTS.join('|')}>`);
   checkModel(agent, opt.model, opt.effort);
   const dir = crewDir();
@@ -722,15 +781,11 @@ function cmdSpawn(argv) {
     checkChildId(who, id);
     if (prev && prev.parent !== who) die(`${id} 不是你的下级`);
     if (opt.lead) die('路线负责人只能由协调会话设定');
-    if (opt.gpu && !opt.allow && !st.cardAllow?.[id]?.length) die('给下级分配 GPU 要有用户授权：先 crew decide 记账，再加 --allow U…（范围要包括用 GPU），或记账时用 --card');
+    if (opt.gpu && !opt.allow) die('给下级分配 GPU 要有用户授权：先 crew decide 记账，核对范围包括用 GPU，再加 --allow U…（用 --card 记的也要写出来）');
   }
   const parent = prev?.parent || (who === 'coord' ? 'coord' : who);
   const role = opt.lead || prev?.role === 'lead' ? 'lead' : null;
   if (role && parent !== 'coord') die('路线负责人只能直属协调会话');
-  // 写了 --allow 就只用它；没写就用上次的，加上 decide --card 为这张卡记的。卡里提到的其他编号不算授权
-  const forCard = st.cardAllow?.[id] || [];
-  const allow = opt.allow || idList([prev?.allow || '', ...forCard].join(',')).join(',') || null;
-  if (allow) allowText(st, allow);
 
   // 1. 前置检查
   const cardPath = path.join(dir, 'tasks', `${id}.md`);
@@ -741,6 +796,7 @@ function cmdSpawn(argv) {
   if (missing.length) die(`任务卡还没写：${missing.join('、')}（${cardPath}）`);
   if (flag === 'bad') die(`任务卡“是不是实验”一节以“是”或“不是”开头（${cardPath}）`);
   checkCardNumbers(st, id, cardPath);
+  const { allow, note: grants } = grantsFor(st, { id, prev, spec: opt.allow, parent, cardText: read(cardPath) });
   projectBasics(dir);
 
   // 2. 工作目录
@@ -812,11 +868,6 @@ function cmdSpawn(argv) {
   log(dir, { type: 'spawn', id, agent, pane, workdir, branch, parent, role, by: who });
   const note = startupNote(pane);
   const warn = projectWarnings(dir);
-  const given = idList(allow);
-  const left = forCard.filter((u) => !given.includes(u));
-  const how = (u) => (idList(opt.allow).includes(u) ? '--allow' : forCard.includes(u) ? '为这张卡记的' : '沿用上次');
-  const grants = given.map((u) => `\n  授权  ${u}（${how(u)}，${st.decisions[u].by} 记）：${st.decisions[u].scope.replace(/\s+/g, ' ').slice(0, 40)}`).join('')
-    + (left.length ? `\n  提醒：${left.join('、')} 是为这张卡记的，但这次写了 --allow，没有带上` : '');
   console.log(`${id}：${note}${prev ? `（第 ${starts} 次启动，接续原${branch ? `分支 ${branch}` : '任务'}）` : ''}${role ? '，路线负责人' : ''}${parent !== 'coord' ? `，上级 ${parent}` : ''}${gpuClash.length ? `
   提醒：GPU 与未关闭的任务重叠：${gpuClash.join('、')}` : ''}${warn.map((w) => `\n  提醒：${w}`).join('')}${role && !projectFor(dir, id).keys.some((k) => ROUTE_RE.test(k)) ? `
   提醒：项目页还没有“## 路线 ${id}：名称”一节；加上之后由 ${id} 维护` : ''}${flag === null ? `
@@ -838,7 +889,7 @@ function skillsFor(card, agent, workdir) {
 function writeBrief(dir, st, id, info) {
   const { agent, mode, workdir, branch, base, gpu, allow, role, parent, route, report, progress } = info;
   const card = sections(read(info.card));
-  const { projPath, hard } = projectBasics(dir);
+  const { projPath, hard, hardKey } = projectBasics(dir);
   const { keys } = projectFor(dir, route);
   const { wanted, available } = skillsFor(card, agent, workdir);
   const usable = wanted.filter((w) => available.has(w.name));
@@ -860,7 +911,7 @@ function writeBrief(dir, st, id, info) {
     ID: id, AGENT: agent, WORKDIR: workdir, CREW_DIR: dir, CREW: crew, PARENT: whoName(parent),
     WORKDIR_NOTE: { worktree: `独立 git worktree，分支 ${branch}（基线 ${base}）`, readonly: '项目主仓库，只读', dir: `${whoName(parent)}指定的目录` }[mode],
     GPU_NOTE: gpu ? `允许使用 GPU ${gpu}（已设置 CUDA_VISIBLE_DEVICES=${gpu}）` : '未分配（CUDA_VISIBLE_DEVICES 已设为空）',
-    PROJECT: projPath, PROJECT_SECTIONS: keys.filter((k) => !k.startsWith(HARD)).map((k) => `“${k}”`).join('、'), CARD: info.card, DISCUSS: path.join(PKG, 'references', 'discuss.md'), LEDGER: ledgerPath(dir),
+    PROJECT: projPath, PROJECT_SECTIONS: keys.filter((k) => k !== hardKey).map((k) => `“${k}”`).join('、'), CARD: info.card, DISCUSS: path.join(PKG, 'references', 'discuss.md'), LEDGER: ledgerPath(dir),
     EXTRA_READS: extra.map((f, i) => `${i + 3}. ${f}`).join('\n') + (extra.length ? '\n' : '') + tableNote(dir),
     EXPERIMENT_NOTE: hasTable(dir) && experimentFlag(card) === true
       ? `   - 本任务是实验：报告开头要有“${EXP_SECTION}”一节，${FIELDS.join('、')}逐项填。缺项 crew done 不让交付；crew close 会把它写进实验总表（换行并成一行，半角竖线换成全角，其余不改），旧结论被你取代的，旧行会标出来；\n` : '',
@@ -967,7 +1018,7 @@ function cmdReopen(argv) {
   updateState(dir, (s) => { s.tasks[id].state = 'running'; s.tasks[id].basis = basisOf(dir, routeOf(s, id), t.card, s.tasks[id].role === 'lead'); });
   log(dir, { type: 'reopen', id, reason, kept, changed });
   post(dir, id, '[crew 打回]', `${reason}。`
-    + (changed.length ? `另外，开工后 ${changed.join('、')} 改过，先重读再改。` : '')
+    + (changed.length ? `另外，开工后 ${changed.join('、')} 改过，先重读再改${changed.includes('PROJECT.md') ? `（项目页连“${HARD}”一节一起读：开工包第 3 节抄的是开工时的）` : ''}。` : '')
     + `改完后更新交付报告 ${t.report}${kept ? `（上一轮已另存为 ${kept}）` : ''}，再运行 crew done。`);
 }
 
@@ -1488,8 +1539,11 @@ function askUser(dir, st, id, text, consent) {
 }
 
 // 光回一个“同意”（或把同意句原样说一遍）才算同意了整句；带条件、只同意一部分、暂缓都不算
-const bare = (t) => t.replace(/[\s，,、。.！!：:；;“”"「」]/g, '');
+// 只去掉首尾的空白、引号和句末标点；中间一个字符都不能差（1.5 和 15 不是一回事）
+const bare = (t) => t.replace(/^[\s“"「]+|[\s，,。.！!；;”"」]+$/g, '');
 const plainYes = (quote, consent) => /^(我|都|全部)*(同意|可以|允许|批准|好|好的|行|ok|yes)$/i.test(bare(quote)) || bare(quote) === bare(consent);
+// 看着像没同意的话：填进任务卡就成了授权，先拦下
+const NEGATIVE = /^(我|都|先|暂时|暂)*(不同意|不批准|不允许|不可以|不行|不要|不做|先不|暂不|没有?同意|没有?批准|没有?授权|未同意|未批准|未授权|缓|暂缓|放着|放一放|否决|拒绝)/;
 
 function openQuestions(st, spec) {
   const ids = idList(spec);
@@ -1523,8 +1577,7 @@ function linkAnswer(dir, st, who, opt) {
 
 // 用户的决定逐字记账。只记自己窗口里亲耳听到的；转述的话不记，让听到的会话记
 function cmdDecide(argv) {
-  const { pos, opt } = parseKnown(argv, ['no'], ['scope', 'for', 'as', 'card']);
-  const quote = pos.join(' ').trim();
+  const { quote, opt } = parseDecide(argv);
   const dir = crewDir();
   const who = me();
   const st = readState(dir);
@@ -1537,7 +1590,11 @@ function cmdDecide(argv) {
   const qs = opt.for === undefined ? [] : openQuestions(st, opt.for);
   if (opt.no && !qs.length) die('--no 用来回答登记过的问题，要和 --for 一起写');
   if (opt.no && opt.card) die('--no 是没有同意，不能当成授权填进任务卡');
-  const cardPath = opt.card === undefined ? null : cardToFill(dir, st, who, checkId(opt.card));
+  if (opt.card !== undefined) {
+    cardOwner(st, who, checkId(opt.card));
+    cardToFill(dir, st, opt.card);
+    if ([quote, opt.scope || ''].some((x) => NEGATIVE.test(bare(x)))) die('这句话或范围看着像没有同意，填进任务卡就成了授权，还没有记账。没有同意：用 --for Q编号 --no，不带 --card；确实是同意：不带 --card 记账，把编号写进卡里，spawn 时用 --allow');
+  }
 
   let scope = (opt.scope || '').trim();
   if (opt.no) scope = `回答 ${qs.join('、')}：没有同意（不同意或暂缓），问题和同意句里提出的事都没有授权${scope ? `。${scope}` : ''}`;
@@ -1549,22 +1606,32 @@ function cmdDecide(argv) {
   }
   if (!scope) die('--scope 写这句话决定或授权了什么（回答登记过的问题时用 --for Q编号，范围自动取那个问题）');
   const at = localTime();
-  const uid = updateState(dir, (s) => {
-    if (qs.some((k) => s.questions[k].state !== 'open')) return null;
+  let cardPath = null;
+  // 占编号、写账本、填卡、关问题一起成或一起不成；锁里重查一遍，免得两个窗口填了同一处 U?
+  const uid = updateState(dir, (s, tx) => {
+    if (qs.some((k) => s.questions[k].state !== 'open')) throw new Error('刚才有别的会话答了其中的问题，没有记账；看 crew status 再来');
+    if (opt.card) cardPath = cardToFill(dir, s, opt.card);
     s.seq ||= {}; s.decisions ||= {};
     const k = `U${(s.seq.U || 0) + 1}`;
     s.seq.U = (s.seq.U || 0) + 1;
     s.decisions[k] = { quote, scope, by: who, for: qs.join(',') || null, at, ...(opt.no ? { no: true } : {}), ...(cardPath ? { card: opt.card } : {}) };
     for (const x of qs) Object.assign(s.questions[x], { state: 'answered', answer: k, answeredAt: nowIso() });
     if (cardPath) ((s.cardAllow ||= {})[opt.card] ||= []).push(k);
+    const book = ledgerPath(dir);
+    const size = fs.existsSync(book) ? fs.statSync(book).size : null;
+    tx.undo.push(() => (size === null ? fs.rmSync(book, { force: true }) : fs.truncateSync(book, size)));
+    if (size === null) fs.writeFileSync(book, tpl('DECISIONS.md', {}));
+    fs.appendFileSync(book, `\n## ${k} · ${at} · 记录：${who}\n${quote.split('\n').map((l) => `> ${l}`).join('\n')}\n- 范围：${scope}\n`
+      + qs.map((x) => `- 回答：${x}（${s.questions[x].from} 问：${s.questions[x].text}）\n`).join('')
+      + (cardPath ? `- 任务卡：${opt.card}\n` : ''));
+    if (cardPath) {
+      const real = fs.realpathSync(cardPath); const tmp = `${real}.${process.pid}.tmp`;
+      tx.undo.push(() => fs.rmSync(tmp, { force: true }));
+      fs.writeFileSync(tmp, fillBlankU(read(real), k), { mode: fs.statSync(real).mode });
+      tx.commit.push(() => fs.renameSync(tmp, real));
+    }
     return k;
   });
-  if (!uid) die('刚才有别的会话答了其中的问题，没有记账；看 crew status 再来');
-  if (!fs.existsSync(ledgerPath(dir))) fs.writeFileSync(ledgerPath(dir), tpl('DECISIONS.md', {}));
-  fs.appendFileSync(ledgerPath(dir), `\n## ${uid} · ${at} · 记录：${who}\n${quote.split('\n').map((l) => `> ${l}`).join('\n')}\n- 范围：${scope}\n`
-    + qs.map((k) => `- 回答：${k}（${st.questions[k].from} 问：${st.questions[k].text}）\n`).join('')
-    + (cardPath ? `- 任务卡：${opt.card}\n` : ''));
-  if (cardPath) fs.writeFileSync(cardPath, fillBlankU(read(cardPath), uid));
   log(dir, { type: 'decide', id: uid, by: who, for: qs.join(',') || null, ...(cardPath ? { card: opt.card } : {}) });
   const askers = [...new Set(qs.map((k) => st.questions[k].from))].filter((x) => x !== who);
   for (const to of askers) {
@@ -1573,22 +1640,25 @@ function cmdDecide(argv) {
   // 普通任务记的决定告诉上级一声：编造的“原话”能被及时看到
   if (!askers.length && who !== 'coord' && !isLead(st, who)) post(dir, parentOf(st, who), `[crew ${who} 记录用户决定]`, `${uid}：「${quote}」｜范围：${scope}｜只是告知`);
   console.log(`已记入 ${ledgerPath(dir)}：${uid}。之后引用这条决定写 ${uid}${opt.no ? '。' : cardPath
-    ? `。已填进 ${cardPath}；crew spawn ${opt.card} 会自动带上这条授权，不用写 --allow。`
+    ? `。已填进 ${cardPath}；crew spawn ${opt.card} 会自动带上这条授权（写了 --allow 就只带写的；负责人给下级 GPU 要写 --allow ${uid}）。`
     : `；派任务时用 --allow ${uid} 放开它授权的事。`}`);
 }
 
-// decide --card：记账之前先确认这张卡能填，免得占了编号又填不进去
-function cardToFill(dir, st, who, id) {
-  if (who !== 'coord') {
-    if (!isLead(st, who)) die('--card 只有协调会话和任务的负责人能用');
-    checkChildId(who, id);
-    if (st.tasks[id] && st.tasks[id].parent !== who) die(`${id} 不是你的下级`);
-  }
+// decide --card：只有协调会话和这张卡的负责人能填
+function cardOwner(st, who, id) {
+  if (who === 'coord') return;
+  if (!isLead(st, who)) die('--card 只有协调会话和任务的负责人能用');
+  checkChildId(who, id);
+  if (st.tasks[id] && st.tasks[id].parent !== who) die(`${id} 不是你的下级`);
+}
+// 这张卡现在能不能填；在状态锁里也会用，所以抛错、不直接退出（退出会把锁留下）
+function cardToFill(dir, st, id) {
   const t = st.tasks[id];
-  if (t && t.state !== 'closed') die(`${id} 已经在跑，改卡不等于通知它：记账时不带 --card，再 crew send ${id} 说明编号、原话和范围`);
+  if (t && t.state !== 'closed') throw new Error(`${id} 已经在跑，改卡不等于通知它：记账时不带 --card，再 crew send ${id} 说明编号、原话和范围`);
   const f = path.join(dir, 'tasks', `${id}.md`);
-  if (!fs.existsSync(f)) die(`没有任务卡 ${f}`);
-  if (!uncomment(read(f)).match(BLANK_U)) die(`任务卡里没有 U?，不知道编号填在哪（${f}）：在要引用这条决定的地方写 U?，或者不带 --card，spawn 时用 --allow`);
+  if (!fs.existsSync(f)) throw new Error(`没有任务卡 ${f}`);
+  fs.accessSync(f, fs.constants.W_OK);
+  if (!uncomment(read(f)).match(BLANK_U)) throw new Error(`任务卡里没有 U?，不知道编号填在哪（${f}）：在要引用这条决定的地方写 U?，或者不带 --card，spawn 时用 --allow`);
   return f;
 }
 
