@@ -309,7 +309,8 @@ function allowText(st, spec) {
 function grantsFor(st, { id, prev, spec, parent, cardPath }) {
   const D = st.decisions || {};
   const onCard = cardNumbers(read(cardPath));
-  const sameCard = (prev?.cardAtSpawn ?? prev?.basis?.card) === fingerprint(cardPath);
+  // 旧版启动的任务没记 cardAtSpawn；basis.card 会被 rebrief、reopen 刷新，不能代替，一律当作改过
+  const sameCard = !!prev?.cardAtSpawn && prev.cardAtSpawn === fingerprint(cardPath);
   const mine = (u) => D[u]?.card === id;
   // 为一张卡记的只能给这张卡；记给负责人的，负责人可以分给自己的下级
   const fits = (u) => !D[u]?.card || [id, parent].includes(D[u].card);
@@ -331,7 +332,7 @@ function grantsFor(st, { id, prev, spec, parent, cardPath }) {
   const how = (u) => (spec !== undefined ? '--allow' : fresh.includes(u) ? '为这张卡记的' : '沿用上次');
   const why = (u) => [mine(u) ? '为这张卡记的' : '上次带过', !fits(u) ? `是为 ${D[u].card} 记的` : !onCard.has(u) && '卡里没有它'].filter(Boolean).join('，');
   const note = given.map((u) => `\n  授权  ${u}（${how(u)}，${D[u].by} 记）：${D[u].scope.replace(/\s+/g, ' ').slice(0, 40)}`).join('')
-    + (left.length ? `\n  提醒：没有带上 ${left.map((u) => `${u}（${why(u)}）`).join('、')}。还要的话，关掉后用 --allow 列全再启动` : '');
+    + (left.length ? `\n  提醒：没有带上 ${left.map((u) => `${u}（${why(u)}）`).join('、')}${left.some(fits) ? `。${left.filter(fits).join('、')} 还要的话，关掉后用 --allow 列全再启动` : ''}` : '');
   return { allow: given.join(',') || null, note };
 }
 // 报告里「」括起来、但在账本（和 init --ledger 登记的项目决定记录）里找不到的话

@@ -523,11 +523,24 @@ echo "- 本轮只读" >> "$CREW_DIR/tasks/T44.md"; "$CREW" reopen T44 只读 >/d
 out=$("$CREW" spawn T44 claude --readonly)
 [[ $(dec "tasks.T44.allow") == null ]] || fail "卡改过、卡里没有的旧授权不应再带: $out"
 grep -q "没有带上 $BG（上次带过，卡里没有它）" <<<"$out" || fail "应提醒没带: $out"
+# 旧版启动的任务没记启动时的卡：删掉授权后 rebrief 或 reopen 过，也不能再带上
+card T45
+for how in "rebrief T45" "reopen T45 只读"; do
+  sed -i "0,/^x\$/s//依据 $BG/" "$CREW_DIR/tasks/T45.md"
+  "$CREW" spawn T45 claude --readonly --allow "$BG" >/dev/null
+  node -e 'const fs=require("fs"),f=process.argv[1],s=JSON.parse(fs.readFileSync(f));delete s.tasks.T45.cardAtSpawn;fs.writeFileSync(f,JSON.stringify(s,null,2))' "$CREW_DIR/crew.json"
+  sed -i "s/^依据 $BG\$/只读/" "$CREW_DIR/tasks/T45.md"
+  "$CREW" $how >/dev/null; "$CREW" close T45 >/dev/null
+  out=$("$CREW" spawn T45 claude --readonly); "$CREW" close T45 >/dev/null
+  [[ $(dec "tasks.T45.allow") == null ]] || fail "$how 之后，卡里删掉的旧授权不应再带: $out"
+  grep -q "没有带上 $BG" <<<"$out" || fail "应提醒没带: $out"
+done
 # 上级换了：记给原负责人的授权不再适用，不带但能接续
 sed -i "0,/^x\$/s//路线授权 $L/" "$CREW_DIR/tasks/T40-4.md"
 "$CREW" close T40-4 >/dev/null; "$CREW" lead T40 --off >/dev/null
 out=$("$CREW" spawn T40-4 claude --readonly) || fail "上级换了也应能接续"
 grep -q "没有带上 $L（上次带过，是为 T40 记的）" <<<"$out" || fail "应提醒原负责人的授权没带: $out"
+grep -q '还要的话' <<<"$out" && fail "不再适用的授权，不应建议用 --allow 再带: $out"
 # 没同意的话不能填进卡；编号区间右边那个也要查
 card T43
 sed -i '0,/^x$/s//依据 U?/' "$CREW_DIR/tasks/T43.md"
