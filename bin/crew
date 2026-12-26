@@ -1104,7 +1104,7 @@ const routesFile = (dir) => path.join(dir, 'history', 'routes.md');
 
 // 整节原样移走：先写进 history/routes.md 并读回，和剩下的拼起来要与原来的项目页逐字节相同，才换项目页。
 // 别的会话直接改项目页、不拿锁：项目页一直在（整体换上，不先挪开）；换下的那份永久留在 history/，已经打开着它写的内容也在里面。
-// 没换上之前出错就两边还原，换上之后只提醒、不再撤。剩下的空子：核对完到换上之间（两次系统调用），恰好有人也用整体替换的方式写了一份
+// 没换上之前出错就两边还原，换上之后只提醒、不再撤。剩下的空子：最后一次核对和换上是挨着的两次系统调用，恰好有人在中间用整体替换的方式存了一份，那份会被盖掉（Node 没有原子交换两个文件的调用）
 function archiveRoute(dir, id) {
   const page = fs.realpathSync(path.join(dir, 'PROJECT.md'));
   const hist = routesFile(dir);
@@ -1117,6 +1117,7 @@ function archiveRoute(dir, id) {
     const tag = randomBytes(3).toString('hex');
     const tmp = `${page}.${tag}.tmp`;
     const kept = path.join(dir, 'history', `PROJECT.${localTime().slice(0, 10)}.before-${id}.${tag}.md`);
+    const mine = [tmp]; // 出错时只删自己建的
     try {
       fs.appendFileSync(hist, `${mark}${section}${section.endsWith('\n') ? '' : '\n'}`);
       const at = (had || 0) + Buffer.byteLength(mark);
@@ -1126,12 +1127,12 @@ function archiveRoute(dir, id) {
       const rest = fs.readFileSync(tmp);
       const cut = Buffer.byteLength(before);
       if (!Buffer.concat([rest.subarray(0, cut), moved, rest.subarray(cut)]).equals(raw)) throw new Error('移完和原来的对不上');
-      fs.linkSync(page, kept);
-      if (!fs.readFileSync(page).equals(raw) || fs.statSync(page).ino !== fs.statSync(kept).ino) throw new Error('项目页刚被别的会话改过，再运行一次');
+      fs.linkSync(page, kept); mine.push(kept);
+      if (!fs.readFileSync(page).equals(raw) || fs.statSync(kept).ino !== fs.statSync(page).ino) throw new Error('项目页刚被别的会话改过，再运行一次');
       fs.renameSync(tmp, page);
     } catch (e) {
       if (had === null) fs.rmSync(hist, { force: true }); else fs.truncateSync(hist, had);
-      for (const f of [tmp, kept]) fs.rmSync(f, { force: true });
+      for (const f of mine) fs.rmSync(f, { force: true });
       throw e;
     }
     let note = '';

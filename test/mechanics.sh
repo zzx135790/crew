@@ -620,6 +620,11 @@ printf '别人刚写的' >> "$T/p1"; clean 核对前被改过
 hook 'fs.linkSync = (a, b) => { link(a, b); fs.writeFileSync(PJ + ".x", rd(PJ)); ren(PJ + ".x", PJ); };'
 out=$(hooked close T51 --archive) && fail "被整体替换过应报错"
 clean 被整体替换过
+# 备份名撞上已有的文件：报错，不删原有的
+echo 原有的 > "$CREW_DIR/history/keep"; hook 'fs.linkSync = (a, b) => { ren(PJ.replace("PROJECT.md", "history/keep"), b); return link(a, b); };'
+out=$(hooked close T51 --archive) && fail "备份名撞上应报错"
+[[ $(cat "$CREW_DIR"/history/PROJECT.*.before-T51.*.md) == 原有的 ]] || fail "不应删掉不是自己建的文件"
+rm "$CREW_DIR"/history/PROJECT.*.before-T51.*.md; clean 备份名撞上
 # 换上前最后一刻、换上之后还有人往原来打开的那份里写：不丢，并且提醒
 hook 'fs.renameSync = (a, b) => { if (b !== PJ) return ren(a, b); if (!fs.existsSync(PJ)) throw new Error("缺页"); add(PJ, "甲刚写的"); const f = fs.openSync(PJ, "a"); ren(a, b); fs.writeSync(f, "乙刚写的"); };'
 out=$(hooked close T51 --archive) || fail "应移好: $out"
