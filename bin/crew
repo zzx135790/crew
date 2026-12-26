@@ -9,7 +9,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import {
   stripAnsi, inputText, hasDialog, dialogClosableByEsc, isBusy, pickOption,
-  sections, findSection, firstLine,
+  sections, findSection, firstLine, cutSection,
 } from '../lib/text.mjs';
 import { listSkills } from '../lib/skills.mjs';
 import { FIELDS, experimentFlag, readRecord, linksOf, cycleOf, dropCycles, hasTaskRow, build as buildTable } from '../lib/table.mjs';
@@ -26,7 +26,12 @@ const LETTERS = 'ABCDEF';
 const STARTUP_ANSWERS = [/Yes, I trust/i, /Trust and continue/i, /Yes, I accept/i, /\bSkip\b(?! until)/i];
 const UNSET_ENV = ['CLAUDE_CODE_SESSION_ID', 'CLAUDE_PID', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT',
   'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'CODEX_THREAD_ID', 'CREW_TASK'];
-const INLINE_LIMIT = 500;
+// 直接打进窗口的一整行（含开头的 [crew …]）最多多少字，超过就存成文件、窗口里给路径和开头。2026-12-27 在真窗口里逐字核过：
+// Claude 超过 800 字会把整条包成“粘贴的内容”，不再以 [crew 开头，对方可能只当材料看；Codex 1019 字仍原样。别的平台没验过
+const INLINE_LIMIT = { claude: 800, codex: 1000 };
+const INLINE_DEFAULT = 500;
+const INLINE_HEAD = 300;
+const CONCL_LIMIT = 600; // 报告“结论”一节的字数，超了 done 只提醒
 const SECTION_LIMIT = 30; // 项目页“当前范围”和每条路线一节的行数上限：超了多半是在追加流水
 const ROUTE_RE = /^路线\s*([A-Za-z][A-Za-z0-9_-]*)/; // 项目页里路线一节的标题：## 路线 T71：名称
 
@@ -47,7 +52,9 @@ const USAGE = `用法: crew <命令>
   lead <ID> [--off]               把一个任务设为路线负责人，或撤销（重写开工包并通知它；撤销时下级转给协调会话）
   rebrief <ID>                    按当前规则重写开工包，通知会话重读（长期会话用）
   reopen <ID> <原因>              打回：把原因发回原窗口，状态改回 running
-  close <ID> [--keep-window]      收尾：关窗口，记下恢复命令，结论追加到 results/INDEX.md（ID 是讨论组时关闭全部成员）
+  close <ID> [--keep-window] [--archive]
+                                  收尾：关窗口，记下恢复命令，结论追加到 results/INDEX.md（ID 是讨论组时关闭全部成员）；
+                                  --archive：路线结束了，把项目页“路线 <ID>”一节原样移到 history/routes.md（已关闭的也能用）
   discuss <ID> --members 平台[:模型[/effort]],… [--rounds 2]
                                   讨论组：每个成员一个只读窗口，按轮次讨论议题卡；发言结束后由你派子 agent 写总结
   discuss <ID> --approve | --reject <原因> | --escalate <原因>
@@ -560,12 +567,12 @@ function post(dir, to, header, body) {
   if (!body) die('消息为空');
   let text;
   const oneLine = body.replace(/\s*\n\s*/g, ' / ');
-  if (oneLine.length > INLINE_LIMIT) {
+  if (`${header} ${oneLine}`.length > (INLINE_LIMIT[target(readState(dir), to).agent] || INLINE_DEFAULT)) {
     const mdir = path.join(dir, 'messages');
     fs.mkdirSync(mdir, { recursive: true });
     const f = path.join(mdir, `${Date.now()}-${header.replace(/[^A-Za-z0-9_-]+/g, '_')}.md`);
     fs.writeFileSync(f, body + '\n');
-    text = `${header} 消息较长，全文见 ${f} 。开头：${oneLine.slice(0, 120)}…`;
+    text = `${header} 消息较长，全文见 ${f} 。开头：${oneLine.slice(0, INLINE_HEAD)}…`;
   } else text = `${header} ${oneLine}`;
   const box = outbox(dir, to);
   fs.mkdirSync(box, { recursive: true });
@@ -880,7 +887,7 @@ function cmdSpawn(argv) {
   const warn = projectWarnings(dir);
   console.log(`${id}：${note}${prev ? `（第 ${starts} 次启动，接续原${branch ? `分支 ${branch}` : '任务'}）` : ''}${role ? '，路线负责人' : ''}${parent !== 'coord' ? `，上级 ${parent}` : ''}${gpuClash.length ? `
   提醒：GPU 与未关闭的任务重叠：${gpuClash.join('、')}` : ''}${warn.map((w) => `\n  提醒：${w}`).join('')}${role && !projectFor(dir, id).keys.some((k) => ROUTE_RE.test(k)) ? `
-  提醒：项目页还没有“## 路线 ${id}：名称”一节；加上之后由 ${id} 维护` : ''}${flag === null ? `
+  提醒：项目页还没有“## 路线 ${id}：名称”一节；加上之后由 ${id} 维护${fs.existsSync(routesFile(dir)) && new RegExp(`^## 路线\\s*${id}(?![A-Za-z0-9_-])`, 'm').test(read(routesFile(dir))) ? `（上次归档的在 ${routesFile(dir)}）` : ''}` : ''}${flag === null ? `
   提醒：任务卡没有“## 是不是实验”一节，按不是处理，不会写进实验总表；是实验就补上这一节写“是”，再 crew rebrief ${id}` : ''}
   窗口  ${st.session}:${winName}（看它：Ctrl-b w 选择，或 tmux select-window -t ${q(`${st.session}:${winName}`)}）
   目录  ${workdir}${branch ? `（分支 ${branch}）` : ''}${grants}
@@ -1077,8 +1084,58 @@ function closeTask(dir, id, keep) {
   return { t, resume };
 }
 
+// 归档前先看清：还有没了的事、那一节切不准，就什么都不做
+function archiveBlock(dir, st, id) {
+  const mine = (x) => x === id || x.startsWith(`${id}-`);
+  const kids = Object.entries(st.tasks).filter(([k, x]) => k !== id && mine(k) && !x.group && x.state !== 'closed').map(([k]) => k);
+  const qs = Object.entries(st.questions || {}).filter(([, x]) => x.state === 'open' && mine(x.from)).map(([k]) => k);
+  if (kids.length || qs.length) return `还有没了的事：${[kids.length && `下级 ${kids.join('、')} 没关闭`, qs.length && `问题 ${qs.join('、')} 没答`].filter(Boolean).join('；')}`;
+  try { cutRoute(fs.readFileSync(path.join(dir, 'PROJECT.md')), id); } catch (e) { return e.message; }
+  return null;
+}
+
+function cutRoute(raw, id) {
+  const md = raw.toString('utf8');
+  if (!Buffer.from(md).equals(raw)) throw new Error('PROJECT.md 里有不是 UTF-8 的内容，不能保证原样移');
+  try { return cutSection(md, (h) => h.match(ROUTE_RE)?.[1] === id); } catch (e) { throw new Error(`PROJECT.md“路线 ${id}”：${e.message}`); }
+}
+
+const routesFile = (dir) => path.join(dir, 'history', 'routes.md');
+
+// 整节原样移走：先写进 history/routes.md 并读回，和剩下的拼起来要与原来的项目页逐字节相同，才换项目页；中途出错两边都还原
+function archiveRoute(dir, id) {
+  const page = fs.realpathSync(path.join(dir, 'PROJECT.md'));
+  const hist = routesFile(dir);
+  fs.mkdirSync(path.dirname(hist), { recursive: true });
+  return withLock(`${hist}.lock`, () => {
+    const raw = fs.readFileSync(page);
+    const { before, section, after } = cutRoute(raw, id);
+    const had = fs.existsSync(hist) ? fs.statSync(hist).size : null;
+    const mark = `${had === null ? '# 已结束的路线\n\n<!-- crew close --archive 从项目页原样移来，只追加。现状看 PROJECT.md，结论看 results/INDEX.md。 -->\n' : ''}\n<!-- ${localTime()} 移自 PROJECT.md -->\n`;
+    const tmp = `${page}.${process.pid}.tmp`;
+    try {
+      fs.appendFileSync(hist, `${mark}${section}${section.endsWith('\n') ? '' : '\n'}`);
+      const at = (had || 0) + Buffer.byteLength(mark);
+      const moved = fs.readFileSync(hist).subarray(at, at + Buffer.byteLength(section));
+      fs.writeFileSync(tmp, before + after);
+      fs.chmodSync(tmp, fs.statSync(page).mode);
+      const rest = fs.readFileSync(tmp);
+      const cut = Buffer.byteLength(before);
+      if (!Buffer.concat([rest.subarray(0, cut), moved, rest.subarray(cut)]).equals(raw)) throw new Error('移完和原来的对不上');
+      if (!fs.readFileSync(page).equals(raw)) throw new Error('项目页刚被别的会话改过，再运行一次');
+      fs.renameSync(tmp, page);
+    } catch (e) {
+      fs.rmSync(tmp, { force: true });
+      if (had === null) fs.rmSync(hist, { force: true }); else fs.truncateSync(hist, had);
+      throw e;
+    }
+    log(dir, { type: 'archive', id, file: hist });
+    return `项目页“${section.split('\n')[0].slice(2).trim()}”一节（${[...section].length} 字）已原样移到 ${hist}`;
+  });
+}
+
 function cmdClose(argv) {
-  const { pos, opt } = parse(argv, ['keep-window']);
+  const { pos, opt } = parse(argv, ['keep-window', 'archive']);
   const id = checkId(pos[0]);
   const dir = crewDir();
   const st = readState(dir);
@@ -1089,13 +1146,18 @@ function cmdClose(argv) {
   const ok = who === 'coord' || owner === who || (owner ? canManage(st, who, owner) : canManage(st, who, id));
   if (!ok) die(isLead(st, who) ? `只能关闭你的下级（${who}-…）和你或下级发起的讨论` : '执行会话只能关闭自己发起的讨论');
   if (d) {
+    if (opt.archive) die('--archive 只用于路线负责人：讨论在项目页没有自己的一节');
     if (d.phase === 'closed') die(`讨论 ${id} 已经关闭了`);
     console.log(closeDiscussion(dir, id, opt['keep-window']));
     return;
   }
   const prevT = task(st, id);
+  const why = opt.archive ? archiveBlock(dir, st, id) : null;
+  if (why) die(`没有归档，也没有关闭：${why}`);
   if (prevT.state === 'closed') {
+    if (opt.archive) console.log(archiveRoute(dir, id));
     if (!opt['keep-window'] && paneAlive(prevT.pane)) { tmux('kill-window', '-t', prevT.window); console.log(`${id} 早已关闭，已关掉它留下的窗口。`); return; }
+    if (opt.archive) return;
     die(`${id} 已经关闭了。恢复对话：${prevT.resume}`);
   }
   const own = Object.entries(st.discussions || {}).filter(([, x]) => x.initiator === id && x.phase !== 'closed').map(([g]) => g);
@@ -1117,6 +1179,9 @@ function cmdClose(argv) {
   它的下级 ${kids.join('、')} 还在运行：在 ${id} 重新启动前，它们的提问和交付发给 ${up}` : ''}${reqs.length ? `
   等它批的讨论申请 ${reqs.join('、')} 转给了 ${up}` : ''}`);
   if (!t.group && hasTable(dir)) tableOnClose(dir, id, cardFlag(t));
+  if (opt.archive) {
+    try { console.log(`  ${archiveRoute(dir, id)}`); } catch (e) { die(`${id} 已关闭，但项目页那一节没有移：${e.message}。处理后再运行 crew close ${id} --archive`); }
+  }
 }
 
 // 关闭实验时更新总表。任务已经关掉了，这里出错只提示，不影响关闭
@@ -1741,6 +1806,8 @@ function cmdDone(argv) {
     `${firstLine(rep['结论'])}｜报告 ${t.report}${codeNote}`
     + (changed.length ? `｜注意：开工后 ${changed.join('、')} 改过，子会话未被告知，审查按新版本核对` : '')
     + `｜审查后 crew close ${id}，或 crew reopen ${id} "原因"`);
+  const long = [...rep['结论']].length;
+  if (long > CONCL_LIMIT) console.log(`提醒：“结论”一节有 ${long} 字（建议 5 行以内、不超过 ${CONCL_LIMIT} 字）。这次已照常交付；现在就把细节挪到“证据”，第一行别动，不用重新交付`);
 }
 
 // ---------- 命令：双方 ----------

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseFrontmatter } from '../lib/skills.mjs';
-import { inputText, hasDialog, isBusy, pickOption, sections, findSection, stripAnsi } from '../lib/text.mjs';
+import { inputText, hasDialog, isBusy, pickOption, sections, findSection, cutSection, stripAnsi } from '../lib/text.mjs';
 
 // 以下截屏片段取自 2026-12-02 实测（tmux capture-pane -e）
 const E = '\x1b';
@@ -83,4 +83,16 @@ test('技能 frontmatter：去引号，取单行 name/description', () => {
   assert.deepEqual(fm, { name: 'paper-navigator', description: 'Find papers' });
   assert.deepEqual(parseFrontmatter('---\nname: a\ndescription: >\n  Search papers\n  on arXiv.\nlicense: x\n---\n'), { name: 'a', description: 'Search papers on arXiv.' });
   assert.deepEqual(parseFrontmatter('no frontmatter'), {});
+});
+
+test('切出一节：拼回去等于原文；边界拿不准就报错', () => {
+  const md = '# 页\n\n## 路线 T5：甲\n### 小节\n```\n# 命令\n```\n\n## 路线 T50：乙\n内容\n# 附录\n尾';
+  const t = (id) => (h) => h.match(/^路线 (\w+)/)?.[1] === id;
+  const r = cutSection(md, t('T50'));
+  assert.equal(r.section, '## 路线 T50：乙\n内容\n');
+  assert.equal(r.before + r.section + r.after, md);
+  assert.throws(() => cutSection(md, t('T5')), /拿不准/); // 代码块里的 # 会被当成标题
+  assert.throws(() => cutSection(md, t('T9')), /没有这一节/);
+  assert.throws(() => cutSection(`${md}\n## 路线 T50：又一个`, t('T50')), /2 个/);
+  assert.throws(() => cutSection('<!--\n## 路线 T1：注释里的\n-->\n', t('T1')), /拿不准/);
 });

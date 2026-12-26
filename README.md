@@ -116,7 +116,7 @@ crew help
 | `crew lead <ID> [--off]` | 把任务升为路线负责人，或撤销（下级转回协调会话） |
 | `crew rebrief <ID>` * | 按当前规则重写运行中任务的开工包，并通知它重读 |
 | `crew reopen <ID> <原因>` * | 打回，把原因发回原窗口 |
-| `crew close <ID> [--keep-window]` * | 收尾，关窗口、记下恢复命令，结论记进 `results/INDEX.md` |
+| `crew close <ID> [--keep-window] [--archive]` * | 收尾，关窗口、记下恢复命令，结论记进 `results/INDEX.md`；`--archive`：路线结束了，把项目页它那一节原样移到 `history/routes.md`（已关闭的也能用） |
 | `crew discuss <ID> --members 平台[:模型[/effort]],… [--rounds 2]` | 开讨论组 |
 | `crew discuss <ID> --approve` / `--reject <原因>` / `--escalate <原因>` * | 批准、驳回下级的讨论申请，或转给自己的上级定 |
 | `crew discuss <ID> --more <这一轮要讲清什么>` | 发起者给讨论加一轮（总共最多 5 轮）；已经写了总结的，加的轮结束后重写 |
@@ -181,6 +181,7 @@ crew discuss D1 --members codex:gpt-6.3-astra/max,claude:opus/high,agy:gemini-4-
   tasks/T1.md          任务卡（上级写）
   tasks/T1.brief.md    开工包（spawn 生成）
   results/INDEX.md     结论索引（crew close 追加）
+  history/routes.md    已结束路线的项目页小节（crew close --archive 移来）
   results/T1.md        交付报告；T1.progress.md 进度快照；T1.r1.md 打回前的上一轮报告
   EXPERIMENTS.md       实验总表的总览（可选，建了才启用）；分页在 experiments/<问题组>.md
   worktrees/T1/        任务 worktree（分支 crew/T1）
