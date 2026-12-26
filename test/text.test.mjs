@@ -86,13 +86,18 @@ test('技能 frontmatter：去引号，取单行 name/description', () => {
 });
 
 test('切出一节：拼回去等于原文；边界拿不准就报错', () => {
-  const md = '# 页\n\n## 路线 T5：甲\n### 小节\n```\n# 命令\n```\n\n## 路线 T50：乙\n内容\n# 附录\n尾';
   const t = (id) => (h) => h.match(/^路线 (\w+)/)?.[1] === id;
-  const r = cutSection(md, t('T50'));
-  assert.equal(r.section, '## 路线 T50：乙\n内容\n');
+  const md = '# 页\n\n## 路线 T5：甲\n### 小节\n```\nls\n```\n\n## \u3000协作约定\n留着\n##\u00a0又一节\n尾';
+  const r = cutSection(md, t('T5'));
+  assert.equal(r.section, '## 路线 T5：甲\n### 小节\n```\nls\n```\n\n'); // 井号后是全角或不换行空格的标题也算下一节
   assert.equal(r.before + r.section + r.after, md);
-  assert.throws(() => cutSection(md, t('T5')), /拿不准/); // 代码块里的 # 会被当成标题
   assert.throws(() => cutSection(md, t('T9')), /没有这一节/);
-  assert.throws(() => cutSection(`${md}\n## 路线 T50：又一个`, t('T50')), /2 个/);
-  assert.throws(() => cutSection('<!--\n## 路线 T1：注释里的\n-->\n', t('T1')), /拿不准/);
+  assert.throws(() => cutSection(`${md}\n## 路线 T5：又一个`, t('T5')), /2 个/);
+  const doubt = (body, before = '') => assert.throws(() => cutSection(`${before}## 路线 T1：甲\n${body}\n## 尾\n留`, t('T1')), /拿不准/, body);
+  doubt('```\n# 命令\n```');
+  doubt('```\n## 不是标题\n```');
+  doubt('# 附录\n留');
+  doubt('  ## 缩进的标题\n留');
+  doubt('<!-- 注释 -->## 协作约定\n留');
+  doubt('内容\n-->', '<!--\n');
 });

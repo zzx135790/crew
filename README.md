@@ -221,7 +221,7 @@ crew discuss D1 --members codex:gpt-6.3-astra/max,claude:opus/high,agy:gemini-4-
 
 `npm test` 包括三部分，后两部分由 `test/run.sh` 分段并行跑，约 1 分钟：
 - 截屏解析和实验总表生成的单元测试；
-- 机制自测 `test/mechanics.sh`：用 `cat` 代替 agent，覆盖 spawn、done 检查、依据变更提醒、打回存档、接续、GPU 提醒、讨论组（协调会话发起和子会话发起）、路线负责人层级（升降、派下级、上报）、决定账本和原话核对、编号和授权、结论索引。单独运行时可以只跑一段：`test/mechanics.sh basic|discuss|subdiscuss|levels|numbers|grants`；
+- 机制自测 `test/mechanics.sh`：用 `cat` 代替 agent，覆盖 spawn、done 检查、依据变更提醒、打回存档、接续、GPU 提醒、讨论组（协调会话发起和子会话发起）、路线负责人层级（升降、派下级、上报）、决定账本和原话核对、编号和授权、结论索引、归档已结束的路线、长消息上限。单独运行时可以只跑一段：`test/mechanics.sh basic|discuss|subdiscuss|levels|numbers|grants|archive`；
 - 实验总表故障自测 `test/table-faults.sh`：写表时有人在改、关闭或写表中断、缺项混过去、取代关系矛盾；
 - 实验总表自测 `test/table.sh`：不启用时什么都不加、缺项不让交付、关闭写表、旧行标取代、重复生成逐字节相同、程序块损坏不影响关闭。
 

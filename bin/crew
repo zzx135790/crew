@@ -27,8 +27,8 @@ const STARTUP_ANSWERS = [/Yes, I trust/i, /Trust and continue/i, /Yes, I accept/
 const UNSET_ENV = ['CLAUDE_CODE_SESSION_ID', 'CLAUDE_PID', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT',
   'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'CODEX_THREAD_ID', 'CREW_TASK'];
 // 直接打进窗口的一整行（含开头的 [crew …]）最多多少字，超过就存成文件、窗口里给路径和开头。2026-12-27 在真窗口里逐字核过：
-// Claude 超过 800 字会把整条包成“粘贴的内容”，不再以 [crew 开头，对方可能只当材料看；Codex 1019 字仍原样。别的平台没验过
-const INLINE_LIMIT = { claude: 800, codex: 1000 };
+// Claude 超过 800 字会把整条包成“粘贴的内容”，不再以 [crew 开头，对方可能只当材料看；Codex 1019 字仍原样，也用 800，换平台时不会出错。别的平台没验过
+const INLINE_LIMIT = { claude: 800, codex: 800 };
 const INLINE_DEFAULT = 500;
 const INLINE_HEAD = 300;
 const CONCL_LIMIT = 600; // 报告“结论”一节的字数，超了 done 只提醒
@@ -572,7 +572,7 @@ function post(dir, to, header, body) {
     fs.mkdirSync(mdir, { recursive: true });
     const f = path.join(mdir, `${Date.now()}-${header.replace(/[^A-Za-z0-9_-]+/g, '_')}.md`);
     fs.writeFileSync(f, body + '\n');
-    text = `${header} 消息较长，全文见 ${f} 。开头：${oneLine.slice(0, INLINE_HEAD)}…`;
+    text = `${header} 消息较长，全文见 ${f} 。开头：${[...oneLine].slice(0, INLINE_HEAD).join('')}…`;
   } else text = `${header} ${oneLine}`;
   const box = outbox(dir, to);
   fs.mkdirSync(box, { recursive: true });
@@ -1122,16 +1122,32 @@ function archiveRoute(dir, id) {
       const rest = fs.readFileSync(tmp);
       const cut = Buffer.byteLength(before);
       if (!Buffer.concat([rest.subarray(0, cut), moved, rest.subarray(cut)]).equals(raw)) throw new Error('移完和原来的对不上');
-      if (!fs.readFileSync(page).equals(raw)) throw new Error('项目页刚被别的会话改过，再运行一次');
-      fs.renameSync(tmp, page);
+      swapPage(page, tmp, raw);
     } catch (e) {
       fs.rmSync(tmp, { force: true });
       if (had === null) fs.rmSync(hist, { force: true }); else fs.truncateSync(hist, had);
       throw e;
     }
-    log(dir, { type: 'archive', id, file: hist });
-    return `项目页“${section.split('\n')[0].slice(2).trim()}”一节（${[...section].length} 字）已原样移到 ${hist}`;
+    fs.rmSync(tmp, { force: true });
+    let note = '';
+    try { log(dir, { type: 'archive', id, file: hist }); } catch (e) { note = `（只是 log.jsonl 没记上：${e.message}）`; }
+    return `项目页“${section.split('\n')[0].slice(2).trim()}”一节（${[...section].length} 字）已原样移到 ${hist}${note}`;
   });
+}
+
+// 别的会话直接改项目页、不拿锁，所以先把当时那份挪开再核对：没人改过才放上新的，改过就放回去。
+// 放的时候用 link，已经有人写了新的一份就不会盖掉，两份都留着
+function swapPage(page, tmp, raw) {
+  const old = `${page}.${process.pid}.old`;
+  fs.renameSync(page, old);
+  let same = false;
+  try { same = fs.readFileSync(old).equals(raw); fs.linkSync(same ? tmp : old, page); } catch (e) {
+    if (fs.existsSync(page)) throw new Error(`项目页刚被别的会话写了一份新的，没有动它；原来那份在 ${old}，核对后再运行一次`);
+    fs.renameSync(old, page);
+    throw e;
+  }
+  fs.rmSync(old, { force: true });
+  if (!same) throw new Error('项目页刚被别的会话改过，再运行一次');
 }
 
 function cmdClose(argv) {
@@ -1155,9 +1171,9 @@ function cmdClose(argv) {
   const why = opt.archive ? archiveBlock(dir, st, id) : null;
   if (why) die(`没有归档，也没有关闭：${why}`);
   if (prevT.state === 'closed') {
-    if (opt.archive) console.log(archiveRoute(dir, id));
+    // 不碰窗口：tmux 重启过的话，旧编号可能已经是别的任务的窗口
+    if (opt.archive) { console.log(archiveRoute(dir, id)); return; }
     if (!opt['keep-window'] && paneAlive(prevT.pane)) { tmux('kill-window', '-t', prevT.window); console.log(`${id} 早已关闭，已关掉它留下的窗口。`); return; }
-    if (opt.archive) return;
     die(`${id} 已经关闭了。恢复对话：${prevT.resume}`);
   }
   const own = Object.entries(st.discussions || {}).filter(([, x]) => x.initiator === id && x.phase !== 'closed').map(([g]) => g);
@@ -1807,7 +1823,7 @@ function cmdDone(argv) {
     + (changed.length ? `｜注意：开工后 ${changed.join('、')} 改过，子会话未被告知，审查按新版本核对` : '')
     + `｜审查后 crew close ${id}，或 crew reopen ${id} "原因"`);
   const long = [...rep['结论']].length;
-  if (long > CONCL_LIMIT) console.log(`提醒：“结论”一节有 ${long} 字（建议 5 行以内、不超过 ${CONCL_LIMIT} 字）。这次已照常交付；现在就把细节挪到“证据”，第一行别动，不用重新交付`);
+  if (long > CONCL_LIMIT) console.log(`提醒：“结论”一节有 ${long} 字（建议 5 行以内、不超过 ${CONCL_LIMIT} 字）。这次已照常交付，不用改；下次把细节放“证据”`);
 }
 
 // ---------- 命令：双方 ----------

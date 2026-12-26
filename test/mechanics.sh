@@ -606,26 +606,42 @@ grep -q '没有这一节' <<<"$out" || fail "应说没有这一节: $out"
 # 中途出错：换不上、刚被别人改过，两边都还原；任务已关时说清楚，之后能补做
 cp "$PJ" "$T/p1"; cp "$H" "$T/h1"
 cat > "$T/swap.cjs" <<'JS'
-const fs = require('fs'); const real = fs.renameSync;
-fs.renameSync = (a, b) => { if (String(b).endsWith('/PROJECT.md')) throw new Error('ENOSPC 模拟'); return real(a, b); };
+const fs = require('fs'); fs.linkSync = () => { throw new Error('ENOSPC 模拟'); };
 JS
 out=$(NODE_OPTIONS="--require $T/swap.cjs" "$CREW" close T51 --archive 2>&1) && fail "换不上应报错"
 grep -q 'T51 已关闭，但项目页那一节没有移：ENOSPC 模拟' <<<"$out" || fail "应说清已关闭、没移: $out"
 same "$T/p1" 换不上; cmp -s "$H" "$T/h1" || fail "换不上时归档文件应还原"
 cat > "$T/edit.cjs" <<'JS'
-const fs = require('fs'); const real = fs.chmodSync;
-fs.chmodSync = (p, m) => { if (String(p).includes('/PROJECT.md.')) fs.appendFileSync(process.env.PJ, '别人刚写的'); return real(p, m); };
+const fs = require('fs'); const real = fs.renameSync;   // 换页前最后一刻有人写
+fs.renameSync = (a, b) => { if (a === process.env.PJ) fs.appendFileSync(a, '别人刚写的'); return real(a, b); };
 JS
 out=$(PJ=$PJ NODE_OPTIONS="--require $T/edit.cjs" "$CREW" close T51 --archive 2>&1) && fail "刚被改过应报错"
 grep -q '刚被别的会话改过' <<<"$out" || fail "应说刚被改过: $out"
 printf '别人刚写的' >> "$T/p1"; same "$T/p1" 刚被改过; cmp -s "$H" "$T/h1" || fail "刚被改过时归档文件应还原"
-"$CREW" close T51 --archive | grep -q 已原样移到 || fail "已关闭的也能归档"
+# 旧的挪开、新的还没放上时有人写了一份：不盖掉它，原来那份也留着
+cat > "$T/gap.cjs" <<'JS'
+const fs = require('fs'); const real = fs.linkSync;
+fs.linkSync = (a, b) => { fs.writeFileSync(process.env.PJ, '新的一份'); return real(a, b); };
+JS
+out=$(PJ=$PJ NODE_OPTIONS="--require $T/gap.cjs" "$CREW" close T51 --archive 2>&1) && fail "有人写了新的一份应报错"
+kept=$(ls "$PJ".*.old); grep -qF "原来那份在 $kept" <<<"$out" || fail "应指出原来那份在哪: $out"
+[[ $(cat "$PJ") == 新的一份 ]] && cmp -s "$kept" "$T/p1" && cmp -s "$H" "$T/h1" || fail "两份都应留着"
+mv "$kept" "$PJ"
+# 已关闭的补归档：不碰窗口（旧编号可能已经是别的任务的）；日志写不进去也算移好了
+W51=$(dec "tasks.T5.window" | tr -d '"'); P51=$(dec "tasks.T5.pane" | tr -d '"')
+node -e 'const fs=require("fs"),p=process.argv[1],s=JSON.parse(fs.readFileSync(p)); Object.assign(s.tasks.T51,{window:process.argv[2],pane:process.argv[3]}); fs.writeFileSync(p,JSON.stringify(s))' "$CREW_DIR/crew.json" "$W51" "$P51"
+cat > "$T/log.cjs" <<'JS'
+const fs = require('fs'); const real = fs.appendFileSync;
+fs.appendFileSync = (p, ...r) => { if (String(p).endsWith('/log.jsonl')) throw new Error('ENOSPC 模拟'); return real(p, ...r); };
+JS
+NODE_OPTIONS="--require $T/log.cjs" "$CREW" close T51 --archive | grep -q '已原样移到.*log.jsonl 没记上' || fail "已关闭的也能归档"
+tmux display -p -t "$P51" '#{pane_id}' | grep -q "$P51" || fail "补归档不应关窗口"
 grep -q '^## 路线 T5：另一条$' "$PJ" && grep -q '^## 页尾$' "$PJ" || fail "别的节应留着"
 [[ $(grep -c '^## 路线' "$H") -eq 2 && $(grep -c '^# 已结束的路线' "$H") -eq 1 ]] || fail "归档文件应只追加"
 printf '\n## 路线 T52：没配对\n```\n## 不是标题\n' >> "$PJ"; cp "$PJ" "$T/p2"
 out=$("$CREW" close T52 --archive 2>&1) && fail "边界拿不准应拒绝"
-grep -q '拿不准到哪里结束' <<<"$out" && [[ $(dec "tasks.T52.state") == '"running"' ]] || fail "拿不准时应不关闭: $out"; same "$T/p2" 拿不准
-ls "$CREW_DIR" "$CREW_DIR/history" | grep -E '\.(tmp|lock)$' && fail "不应留下临时文件"
+grep -q 拿不准这一节到哪里结束 <<<"$out" && [[ $(dec "tasks.T52.state") == '"running"' ]] || fail "拿不准时应不关闭: $out"; same "$T/p2" 拿不准
+ls "$CREW_DIR" "$CREW_DIR/history" | grep -E '\.(tmp|lock|old)$' && fail "不应留下临时文件"
 # “结论”一节太长只提醒，照常交付
 fill_report T5 "$(printf '长%.0s' {1..601})"; CREW_TASK=T5 "$CREW" done > "$T/o" || fail "太长也应能交付"
 grep -q '“结论”一节有 601 字' "$T/o" && [[ $(dec "tasks.T5.state") == '"done"' ]] || fail "应提醒并交付"
@@ -634,15 +650,15 @@ import sys; p = sys.argv[1]; s = open(p).read(); open(p, 'w').write(s.replace('�
 PY
 CREW_TASK=T5 "$CREW" done | grep -q '“结论”一节有' && fail "600 字不应提醒"
 # 长消息：一整行（含开头）到上限仍直接送，多一个字就存成文件、给前 300 字；上限按平台
-for a in claude:800 codex:1000 agy:500; do
+for a in claude:800 codex:800 agy:500; do
   t=M${a%:*}; h="[crew coord→$t] "; n=$((${a#*:} - ${#h})); card $t; "$CREW" spawn $t ${a%:*} --readonly >/dev/null
-  b=$(printf '字%.0s' $(seq $n)); "$CREW" send $t "$b" >/dev/null; "$CREW" send $t "多$b" >/dev/null
-  python3 - "$CREW_DIR/log.jsonl" $t "$h$b" "$h" "多$b" <<'PY' || fail "$t 的长消息"
+  b=$(printf '字%.0s' $(seq $n)); "$CREW" send $t "$b" >/dev/null; "$CREW" send $t "多😀$b" >/dev/null
+  python3 - "$CREW_DIR/log.jsonl" $t "$h$b" "$h" "多😀$b" <<'PY' || fail "$t 的长消息"
 import json, re, sys
 p, t, full, h, body = sys.argv[1:]
 x = [e['text'] for e in map(json.loads, open(p)) if e['type'] == 'queued' and e['to'] == t]
 m = re.fullmatch(re.escape(h) + r'消息较长，全文见 (\S+) 。开头：(.*)…', x[1])
-sys.exit(0 if x[0] == full and m and m[2] == body[:300] and open(m[1]).read() == body + '\n' else 1)
+sys.exit(0 if x[0] == full and m and m[2] == body[:300] and '\ufffd' not in x[1] and open(m[1]).read() == body + '\n' else 1)
 PY
 done
 fi
