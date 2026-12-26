@@ -605,43 +605,40 @@ grep -q '没有这一节' <<<"$out" || fail "应说没有这一节: $out"
 "$CREW" close T50 >/dev/null
 # 中途出错：换不上、刚被别人改过，两边都还原；任务已关时说清楚，之后能补做
 cp "$PJ" "$T/p1"; cp "$H" "$T/h1"
-cat > "$T/swap.cjs" <<'JS'
-const fs = require('fs'); fs.linkSync = () => { throw new Error('ENOSPC 模拟'); };
-JS
-out=$(NODE_OPTIONS="--require $T/swap.cjs" "$CREW" close T51 --archive 2>&1) && fail "换不上应报错"
+hook() { printf 'const fs = require("fs"), { linkSync: link, renameSync: ren, appendFileSync: add, readFileSync: rd } = fs, PJ = %s;\n%s\n' "'$PJ'" "$1" > "$T/hook.cjs"; }
+hooked() { NODE_OPTIONS="--require $T/hook.cjs" "$CREW" "$@" 2>&1; }
+hook 'fs.renameSync = (a, b) => { if (b === PJ) throw new Error("ENOSPC 模拟"); return ren(a, b); };'
+out=$(hooked close T51 --archive) && fail "换不上应报错"
 grep -q 'T51 已关闭，但项目页那一节没有移：ENOSPC 模拟' <<<"$out" || fail "应说清已关闭、没移: $out"
-same "$T/p1" 换不上; cmp -s "$H" "$T/h1" || fail "换不上时归档文件应还原"
-cat > "$T/edit.cjs" <<'JS'
-const fs = require('fs'); const real = fs.renameSync;   // 换页前最后一刻有人写
-fs.renameSync = (a, b) => { if (a === process.env.PJ) fs.appendFileSync(a, '别人刚写的'); return real(a, b); };
-JS
-out=$(PJ=$PJ NODE_OPTIONS="--require $T/edit.cjs" "$CREW" close T51 --archive 2>&1) && fail "刚被改过应报错"
+clean() { same "$T/p1" "$1"; cmp -s "$H" "$T/h1" || fail "$1：归档文件应还原"; [[ $(ls "$CREW_DIR/history" | wc -l) -eq $K ]] || fail "$1：不应多留文件"; }
+K=$(ls "$CREW_DIR/history" | wc -l); [[ $K -eq 2 ]] || fail "应只有归档文件和 T50 移之前的整页"
+clean 换不上
+hook 'fs.linkSync = (a, b) => { add(PJ, "别人刚写的"); return link(a, b); };'
+out=$(hooked close T51 --archive) && fail "核对前被改过应报错"
 grep -q '刚被别的会话改过' <<<"$out" || fail "应说刚被改过: $out"
-printf '别人刚写的' >> "$T/p1"; same "$T/p1" 刚被改过; cmp -s "$H" "$T/h1" || fail "刚被改过时归档文件应还原"
-# 旧的挪开、新的还没放上时有人写了一份：不盖掉它，原来那份也留着
-cat > "$T/gap.cjs" <<'JS'
-const fs = require('fs'); const real = fs.linkSync;
-fs.linkSync = (a, b) => { fs.writeFileSync(process.env.PJ, '新的一份'); return real(a, b); };
-JS
-out=$(PJ=$PJ NODE_OPTIONS="--require $T/gap.cjs" "$CREW" close T51 --archive 2>&1) && fail "有人写了新的一份应报错"
-kept=$(ls "$PJ".*.old); grep -qF "原来那份在 $kept" <<<"$out" || fail "应指出原来那份在哪: $out"
-[[ $(cat "$PJ") == 新的一份 ]] && cmp -s "$kept" "$T/p1" && cmp -s "$H" "$T/h1" || fail "两份都应留着"
-mv "$kept" "$PJ"
+printf '别人刚写的' >> "$T/p1"; clean 核对前被改过
+hook 'fs.linkSync = (a, b) => { link(a, b); fs.writeFileSync(PJ + ".x", rd(PJ)); ren(PJ + ".x", PJ); };'
+out=$(hooked close T51 --archive) && fail "被整体替换过应报错"
+clean 被整体替换过
+# 换上前最后一刻、换上之后还有人往原来打开的那份里写：不丢，并且提醒
+hook 'fs.renameSync = (a, b) => { if (b !== PJ) return ren(a, b); if (!fs.existsSync(PJ)) throw new Error("缺页"); add(PJ, "甲刚写的"); const f = fs.openSync(PJ, "a"); ren(a, b); fs.writeSync(f, "乙刚写的"); };'
+out=$(hooked close T51 --archive) || fail "应移好: $out"
+grep -q '注意：换页时别的会话正好在写' <<<"$out" || fail "应提醒有人在写: $out"
+kept=$(sed -n 's/.*移之前的整页留在 \(.*\.md\)$/\1/p' <<<"$out")
+[[ $(cat "$kept") == "$(cat "$T/p1")甲刚写的乙刚写的" ]] || fail "写进原来那份的内容应留着"
+cp "$T/p1" "$PJ"; cp "$T/h1" "$H"
 # 已关闭的补归档：不碰窗口（旧编号可能已经是别的任务的）；日志写不进去也算移好了
 W51=$(dec "tasks.T5.window" | tr -d '"'); P51=$(dec "tasks.T5.pane" | tr -d '"')
 node -e 'const fs=require("fs"),p=process.argv[1],s=JSON.parse(fs.readFileSync(p)); Object.assign(s.tasks.T51,{window:process.argv[2],pane:process.argv[3]}); fs.writeFileSync(p,JSON.stringify(s))' "$CREW_DIR/crew.json" "$W51" "$P51"
-cat > "$T/log.cjs" <<'JS'
-const fs = require('fs'); const real = fs.appendFileSync;
-fs.appendFileSync = (p, ...r) => { if (String(p).endsWith('/log.jsonl')) throw new Error('ENOSPC 模拟'); return real(p, ...r); };
-JS
-NODE_OPTIONS="--require $T/log.cjs" "$CREW" close T51 --archive | grep -q '已原样移到.*log.jsonl 没记上' || fail "已关闭的也能归档"
+hook 'fs.appendFileSync = (p, ...r) => { if (String(p).endsWith("/log.jsonl")) throw new Error("ENOSPC 模拟"); return add(p, ...r); };'
+hooked close T51 --archive | grep -q '已经移好，只是.*ENOSPC 模拟' || fail "已关闭的也能归档；换上之后出错只提醒"
 tmux display -p -t "$P51" '#{pane_id}' | grep -q "$P51" || fail "补归档不应关窗口"
 grep -q '^## 路线 T5：另一条$' "$PJ" && grep -q '^## 页尾$' "$PJ" || fail "别的节应留着"
 [[ $(grep -c '^## 路线' "$H") -eq 2 && $(grep -c '^# 已结束的路线' "$H") -eq 1 ]] || fail "归档文件应只追加"
 printf '\n## 路线 T52：没配对\n```\n## 不是标题\n' >> "$PJ"; cp "$PJ" "$T/p2"
 out=$("$CREW" close T52 --archive 2>&1) && fail "边界拿不准应拒绝"
 grep -q 拿不准这一节到哪里结束 <<<"$out" && [[ $(dec "tasks.T52.state") == '"running"' ]] || fail "拿不准时应不关闭: $out"; same "$T/p2" 拿不准
-ls "$CREW_DIR" "$CREW_DIR/history" | grep -E '\.(tmp|lock|old)$' && fail "不应留下临时文件"
+ls "$CREW_DIR" "$CREW_DIR/history" | grep -E '\.(tmp|lock|x)$' && fail "不应留下临时文件"
 # “结论”一节太长只提醒，照常交付
 fill_report T5 "$(printf '长%.0s' {1..601})"; CREW_TASK=T5 "$CREW" done > "$T/o" || fail "太长也应能交付"
 grep -q '“结论”一节有 601 字' "$T/o" && [[ $(dec "tasks.T5.state") == '"done"' ]] || fail "应提醒并交付"

@@ -181,7 +181,7 @@ crew discuss D1 --members codex:gpt-6.3-astra/max,claude:opus/high,agy:gemini-4-
   tasks/T1.md          任务卡（上级写）
   tasks/T1.brief.md    开工包（spawn 生成）
   results/INDEX.md     结论索引（crew close 追加）
-  history/routes.md    已结束路线的项目页小节（crew close --archive 移来）
+  history/routes.md    已结束路线的项目页小节（crew close --archive 移来；移之前的整页也留在 history/）
   results/T1.md        交付报告；T1.progress.md 进度快照；T1.r1.md 打回前的上一轮报告
   EXPERIMENTS.md       实验总表的总览（可选，建了才启用）；分页在 experiments/<问题组>.md
   worktrees/T1/        任务 worktree（分支 crew/T1）

@@ -1102,7 +1102,9 @@ function cutRoute(raw, id) {
 
 const routesFile = (dir) => path.join(dir, 'history', 'routes.md');
 
-// 整节原样移走：先写进 history/routes.md 并读回，和剩下的拼起来要与原来的项目页逐字节相同，才换项目页；中途出错两边都还原
+// 整节原样移走：先写进 history/routes.md 并读回，和剩下的拼起来要与原来的项目页逐字节相同，才换项目页。
+// 别的会话直接改项目页、不拿锁：项目页一直在（整体换上，不先挪开）；换下的那份永久留在 history/，已经打开着它写的内容也在里面。
+// 没换上之前出错就两边还原，换上之后只提醒、不再撤。剩下的空子：核对完到换上之间（两次系统调用），恰好有人也用整体替换的方式写了一份
 function archiveRoute(dir, id) {
   const page = fs.realpathSync(path.join(dir, 'PROJECT.md'));
   const hist = routesFile(dir);
@@ -1112,7 +1114,9 @@ function archiveRoute(dir, id) {
     const { before, section, after } = cutRoute(raw, id);
     const had = fs.existsSync(hist) ? fs.statSync(hist).size : null;
     const mark = `${had === null ? '# 已结束的路线\n\n<!-- crew close --archive 从项目页原样移来，只追加。现状看 PROJECT.md，结论看 results/INDEX.md。 -->\n' : ''}\n<!-- ${localTime()} 移自 PROJECT.md -->\n`;
-    const tmp = `${page}.${process.pid}.tmp`;
+    const tag = randomBytes(3).toString('hex');
+    const tmp = `${page}.${tag}.tmp`;
+    const kept = path.join(dir, 'history', `PROJECT.${localTime().slice(0, 10)}.before-${id}.${tag}.md`);
     try {
       fs.appendFileSync(hist, `${mark}${section}${section.endsWith('\n') ? '' : '\n'}`);
       const at = (had || 0) + Buffer.byteLength(mark);
@@ -1122,32 +1126,21 @@ function archiveRoute(dir, id) {
       const rest = fs.readFileSync(tmp);
       const cut = Buffer.byteLength(before);
       if (!Buffer.concat([rest.subarray(0, cut), moved, rest.subarray(cut)]).equals(raw)) throw new Error('移完和原来的对不上');
-      swapPage(page, tmp, raw);
+      fs.linkSync(page, kept);
+      if (!fs.readFileSync(page).equals(raw) || fs.statSync(page).ino !== fs.statSync(kept).ino) throw new Error('项目页刚被别的会话改过，再运行一次');
+      fs.renameSync(tmp, page);
     } catch (e) {
-      fs.rmSync(tmp, { force: true });
       if (had === null) fs.rmSync(hist, { force: true }); else fs.truncateSync(hist, had);
+      for (const f of [tmp, kept]) fs.rmSync(f, { force: true });
       throw e;
     }
-    fs.rmSync(tmp, { force: true });
     let note = '';
-    try { log(dir, { type: 'archive', id, file: hist }); } catch (e) { note = `（只是 log.jsonl 没记上：${e.message}）`; }
-    return `项目页“${section.split('\n')[0].slice(2).trim()}”一节（${[...section].length} 字）已原样移到 ${hist}${note}`;
+    try {
+      if (!fs.readFileSync(kept).equals(raw)) note += '\n  注意：换页时别的会话正好在写，它写的只在上面那份整页里，请补进 PROJECT.md';
+      log(dir, { type: 'archive', id, file: hist, kept });
+    } catch (e) { note += `\n  提醒：已经移好，只是最后的核对或 log.jsonl 没做成：${e.message}`; }
+    return `项目页“${section.split('\n')[0].slice(2).trim()}”一节（${[...section].length} 字）已原样移到 ${hist}；移之前的整页留在 ${kept}${note}`;
   });
-}
-
-// 别的会话直接改项目页、不拿锁，所以先把当时那份挪开再核对：没人改过才放上新的，改过就放回去。
-// 放的时候用 link，已经有人写了新的一份就不会盖掉，两份都留着
-function swapPage(page, tmp, raw) {
-  const old = `${page}.${process.pid}.old`;
-  fs.renameSync(page, old);
-  let same = false;
-  try { same = fs.readFileSync(old).equals(raw); fs.linkSync(same ? tmp : old, page); } catch (e) {
-    if (fs.existsSync(page)) throw new Error(`项目页刚被别的会话写了一份新的，没有动它；原来那份在 ${old}，核对后再运行一次`);
-    fs.renameSync(old, page);
-    throw e;
-  }
-  fs.rmSync(old, { force: true });
-  if (!same) throw new Error('项目页刚被别的会话改过，再运行一次');
 }
 
 function cmdClose(argv) {
