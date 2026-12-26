@@ -42,7 +42,7 @@ const USAGE = `用法: crew <命令>
   spawn <ID> <claude|codex|agy> [--readonly | --dir 目录] [--gpu 0,1] [--allow U1,U2]
         [--model 模型] [--effort 级别] [--lead]
                                   检查任务卡 → 准备 worktree → 新 tmux 窗口启动子会话；
-                                  --allow 引用决定账本编号；--lead 作为路线负责人启动
+                                  --allow 引用决定账本编号（用 decide --card 记的那条会自动带上）；--lead 作为路线负责人启动
   lead <ID> [--off]               把一个任务设为路线负责人，或撤销（重写开工包并通知它；撤销时下级转给协调会话）
   rebrief <ID>                    按当前规则重写开工包，通知会话重读（长期会话用）
   reopen <ID> <原因>              打回：把原因发回原窗口，状态改回 running
@@ -67,8 +67,11 @@ const USAGE = `用法: crew <命令>
   done <ID>-D<n>                  交讨论总结；close <ID>-D<n> 关闭自己发起的讨论
 
 都能用：
-  decide <用户原话> --scope <决定或授权了什么> [--for Q<n>]
-                                  把用户在你窗口里说的决定逐字记进决定账本 DECISIONS.md（编号 U<n>）
+  decide <用户原话> --scope <决定或授权了什么> [--for Q<n>,…] [--no] [--card <ID>]
+                                  把用户在你窗口里说的决定逐字记进决定账本 DECISIONS.md（编号 U<n>）；
+                                  --for 回答登记过的问题，可以一次几个；--no 用户没有同意（不同意或暂缓）；
+                                  --card 把还没启动的任务卡里的 U? 换成这个编号，spawn 它时自动带上这条授权
+  decide --for Q<n>,… --as U<n>   问题早已在 U<n> 里答过：补挂上去，不新记一条（只有协调会话能用）
   send <coord|up|ID> <消息>       往对方窗口输入一行（up = 自己的上级；对方忙或在打字时排队重试；ID 是讨论组时发给全体成员）
   status                          待用户决定的问题、任务、窗口、积压消息一览
   table                           从已关闭实验的交付报告重新生成实验总表里的程序块（协作目录里有 EXPERIMENTS.md 才有用；
@@ -205,6 +208,8 @@ function routeOf(st, id, depth = 0) {
 const whoName = (id) => (id === 'coord' ? '协调会话（coord）' : `路线负责人 ${id}`);
 
 // ---------- 项目页与依据 ----------
+
+const HARD = '用户硬约束'; // 开头是这几个字的一节，spawn 会原样抄进开工包
 // 和某条路线有关的节：公共各节 + 自己路线那一节；不在路线里的任务看“当前范围”。别的路线那几节与它无关
 function projectFor(dir, route) {
   const projPath = path.join(dir, 'PROJECT.md');
@@ -244,10 +249,23 @@ function projectWarnings(dir) {
 // 用户原话逐字记在 DECISIONS.md（编号 U<n>），状态里存一份方便查。「」括起来的只能是用户原话
 const ledgerPath = (dir) => path.join(dir, 'DECISIONS.md');
 const localTime = () => new Date().toLocaleString('sv-SE').slice(0, 16);
+// 任务卡里等着填的决定编号（全角问号也认）；注释不算
+const BLANK_U = /(?<![A-Za-z0-9_-])U[?？]/g;
+const uncomment = (md) => md.replace(/<!--[\s\S]*?-->/g, '');
+const fillBlankU = (md, uid) => md.split(/(<!--[\s\S]*?-->)/).map((x, i) => (i % 2 ? x : x.replace(BLANK_U, uid))).join('');
+function checkCardNumbers(st, id, cardPath) {
+  const text = uncomment(read(cardPath));
+  if (text.match(BLANK_U)) die(`任务卡里还有没填的编号 U?（${cardPath}）：先 crew decide "原话" --scope "…" --card ${id}`);
+  const bad = [...new Set(text.match(/(?<![A-Za-z0-9_-])U\d+(?![A-Za-z0-9_])/g) || [])].filter((u) => !st.decisions?.[u]);
+  if (bad.length) die(`任务卡写了 ${bad.join('、')}，决定账本里没有（${cardPath}）。编号不要预写：写 U?，再 crew decide … --card ${id}；不是决定编号就换个写法`);
+}
+const idList = (spec) => [...new Set(String(spec || '').split(/[,，\s]+/).filter(Boolean))];
 function allowText(st, spec) {
-  const ids = String(spec).split(/[,，\s]+/).filter(Boolean);
+  const ids = idList(spec);
   const bad = ids.filter((u) => !st.decisions?.[u]);
   if (!ids.length || bad.length) die(`--allow 要写决定账本编号（U1,U2…）${bad.length ? `，${bad.join('、')} 不在账本里` : ''}。用户的授权先由听到的会话 crew decide "原话" --scope "…" 记账`);
+  const no = ids.filter((u) => st.decisions[u].no);
+  if (no.length) die(`${no.join('、')} 记的是用户没有同意，不能当授权`);
   return ids.map((u) => `${u}「${st.decisions[u].quote}」（范围：${st.decisions[u].scope}）`).join('；');
 }
 // 报告里「」括起来、但在账本（和 init --ledger 登记的项目决定记录）里找不到的话
@@ -625,7 +643,7 @@ function checkModel(agent, model, effort) {
 function projectBasics(dir) {
   const projPath = path.join(dir, 'PROJECT.md');
   const proj = fs.existsSync(projPath) ? sections(read(projPath)) : {};
-  const hard = findSection(proj, '用户硬约束');
+  const hard = findSection(proj, HARD);
   const obsolete = findSection(proj, '已作废');
   if (!hard || !obsolete) die(`${projPath} 的“用户硬约束与已否定方案”和“已作废”两节必须填写（没有就写“无”）`);
   return { projPath, hard };
@@ -704,12 +722,14 @@ function cmdSpawn(argv) {
     checkChildId(who, id);
     if (prev && prev.parent !== who) die(`${id} 不是你的下级`);
     if (opt.lead) die('路线负责人只能由协调会话设定');
-    if (opt.gpu && !opt.allow) die('给下级分配 GPU 要有用户授权：先 crew decide 记账，再加 --allow U…（范围要包括用 GPU）');
+    if (opt.gpu && !opt.allow && !st.cardAllow?.[id]?.length) die('给下级分配 GPU 要有用户授权：先 crew decide 记账，再加 --allow U…（范围要包括用 GPU），或记账时用 --card');
   }
   const parent = prev?.parent || (who === 'coord' ? 'coord' : who);
   const role = opt.lead || prev?.role === 'lead' ? 'lead' : null;
   if (role && parent !== 'coord') die('路线负责人只能直属协调会话');
-  const allow = opt.allow || prev?.allow || null;
+  // 写了 --allow 就只用它；没写就用上次的，加上 decide --card 为这张卡记的。卡里提到的其他编号不算授权
+  const forCard = st.cardAllow?.[id] || [];
+  const allow = opt.allow || idList([prev?.allow || '', ...forCard].join(',')).join(',') || null;
   if (allow) allowText(st, allow);
 
   // 1. 前置检查
@@ -720,6 +740,7 @@ function cmdSpawn(argv) {
   const missing = [...CARD_REQUIRED.filter((h) => !card[h]), ...(flag === '' ? ['是不是实验'] : [])];
   if (missing.length) die(`任务卡还没写：${missing.join('、')}（${cardPath}）`);
   if (flag === 'bad') die(`任务卡“是不是实验”一节以“是”或“不是”开头（${cardPath}）`);
+  checkCardNumbers(st, id, cardPath);
   projectBasics(dir);
 
   // 2. 工作目录
@@ -786,16 +807,22 @@ function cmdSpawn(argv) {
       card: cardPath, brief, report, progress, spawnedAt: nowIso(), parent, ...(role ? { role } : {}), allow,
       rounds: prev?.rounds || 0, starts, basis: basisOf(dir, route, cardPath, !!role), history,
     };
+    if (s.cardAllow) delete s.cardAllow[id];
   });
   log(dir, { type: 'spawn', id, agent, pane, workdir, branch, parent, role, by: who });
   const note = startupNote(pane);
   const warn = projectWarnings(dir);
+  const given = idList(allow);
+  const left = forCard.filter((u) => !given.includes(u));
+  const how = (u) => (idList(opt.allow).includes(u) ? '--allow' : forCard.includes(u) ? '为这张卡记的' : '沿用上次');
+  const grants = given.map((u) => `\n  授权  ${u}（${how(u)}，${st.decisions[u].by} 记）：${st.decisions[u].scope.replace(/\s+/g, ' ').slice(0, 40)}`).join('')
+    + (left.length ? `\n  提醒：${left.join('、')} 是为这张卡记的，但这次写了 --allow，没有带上` : '');
   console.log(`${id}：${note}${prev ? `（第 ${starts} 次启动，接续原${branch ? `分支 ${branch}` : '任务'}）` : ''}${role ? '，路线负责人' : ''}${parent !== 'coord' ? `，上级 ${parent}` : ''}${gpuClash.length ? `
   提醒：GPU 与未关闭的任务重叠：${gpuClash.join('、')}` : ''}${warn.map((w) => `\n  提醒：${w}`).join('')}${role && !projectFor(dir, id).keys.some((k) => ROUTE_RE.test(k)) ? `
   提醒：项目页还没有“## 路线 ${id}：名称”一节；加上之后由 ${id} 维护` : ''}${flag === null ? `
   提醒：任务卡没有“## 是不是实验”一节，按不是处理，不会写进实验总表；是实验就补上这一节写“是”，再 crew rebrief ${id}` : ''}
   窗口  ${st.session}:${winName}（看它：Ctrl-b w 选择，或 tmux select-window -t ${q(`${st.session}:${winName}`)}）
-  目录  ${workdir}${branch ? `（分支 ${branch}）` : ''}
+  目录  ${workdir}${branch ? `（分支 ${branch}）` : ''}${grants}
   开工包 ${brief}
   子会话读完文件后会发理解回执到本窗口；交付时会收到 “[crew ${id} 交付] …”。`);
 }
@@ -833,7 +860,7 @@ function writeBrief(dir, st, id, info) {
     ID: id, AGENT: agent, WORKDIR: workdir, CREW_DIR: dir, CREW: crew, PARENT: whoName(parent),
     WORKDIR_NOTE: { worktree: `独立 git worktree，分支 ${branch}（基线 ${base}）`, readonly: '项目主仓库，只读', dir: `${whoName(parent)}指定的目录` }[mode],
     GPU_NOTE: gpu ? `允许使用 GPU ${gpu}（已设置 CUDA_VISIBLE_DEVICES=${gpu}）` : '未分配（CUDA_VISIBLE_DEVICES 已设为空）',
-    PROJECT: projPath, PROJECT_SECTIONS: keys.map((k) => `“${k}”`).join('、'), CARD: info.card, MODELS: models, LEDGER: ledgerPath(dir),
+    PROJECT: projPath, PROJECT_SECTIONS: keys.filter((k) => !k.startsWith(HARD)).map((k) => `“${k}”`).join('、'), CARD: info.card, DISCUSS: path.join(PKG, 'references', 'discuss.md'), LEDGER: ledgerPath(dir),
     EXTRA_READS: extra.map((f, i) => `${i + 3}. ${f}`).join('\n') + (extra.length ? '\n' : '') + tableNote(dir),
     EXPERIMENT_NOTE: hasTable(dir) && experimentFlag(card) === true
       ? `   - 本任务是实验：报告开头要有“${EXP_SECTION}”一节，${FIELDS.join('、')}逐项填。缺项 crew done 不让交付；crew close 会把它写进实验总表（换行并成一行，半角竖线换成全角，其余不改），旧结论被你取代的，旧行会标出来；\n` : '',
@@ -1460,37 +1487,109 @@ function askUser(dir, st, id, text, consent) {
   console.log(`已登记 ${qid}，${up} 会转给用户。回答会以 [crew ${qid} 用户已回答] 出现在你的输入里；在那之前停在这一步，或者做不依赖它的部分。`);
 }
 
+// 光回一个“同意”（或把同意句原样说一遍）才算同意了整句；带条件、只同意一部分、暂缓都不算
+const bare = (t) => t.replace(/[\s，,、。.！!：:；;“”"「」]/g, '');
+const plainYes = (quote, consent) => /^(我|都|全部)*(同意|可以|允许|批准|好|好的|行|ok|yes)$/i.test(bare(quote)) || bare(quote) === bare(consent);
+
+function openQuestions(st, spec) {
+  const ids = idList(spec);
+  if (!ids.length) die('--for 要写问题编号（Q1,Q2…）');
+  for (const k of ids) {
+    const x = st.questions?.[k];
+    if (!x) die(`没有登记过的问题 ${k}（crew status 看待回答的问题）`);
+    if (x.state !== 'open') die(`${k} 已经回答过（${x.answer}）。用户改了主意就不带 --for 另记一条，--scope 里写明更正哪条`);
+  }
+  return ids;
+}
+
+// 问题早就在别的决定里答过，只是当时没挂上：补挂，不新记一条
+function linkAnswer(dir, st, who, opt) {
+  if (who !== 'coord') die('--as 只有协调会话能用');
+  if (!st.decisions?.[opt.as]) die(`决定账本里没有 ${opt.as}`);
+  const qs = openQuestions(st, opt.for);
+  const ok = updateState(dir, (s) => {
+    if (qs.some((k) => s.questions[k].state !== 'open')) return false;
+    for (const k of qs) Object.assign(s.questions[k], { state: 'answered', answer: opt.as, answeredAt: nowIso(), linked: `补挂：${opt.as} 早已回答，${localTime()} 由 ${who} 挂上` });
+    return true;
+  });
+  if (!ok) die('刚才有别的会话答了其中的问题，什么都没改；看 crew status 再来');
+  log(dir, { type: 'decide-link', id: opt.as, by: who, for: qs.join(',') });
+  for (const k of qs) {
+    const from = st.questions[k].from;
+    if (from !== who && st.tasks[from] && st.tasks[from].state !== 'closed') post(dir, from, `[crew ${k} 用户已回答]`, `补挂到 ${opt.as}：「${st.decisions[opt.as].quote}」｜范围：${st.decisions[opt.as].scope}｜照此继续；引用时写 ${opt.as}`);
+  }
+  console.log(`${qs.join('、')} 已补挂到 ${opt.as}，没有新记决定。`);
+}
+
 // 用户的决定逐字记账。只记自己窗口里亲耳听到的；转述的话不记，让听到的会话记
 function cmdDecide(argv) {
-  const { pos, opt } = parseKnown(argv, [], ['scope', 'for']);
+  const { pos, opt } = parseKnown(argv, ['no'], ['scope', 'for', 'as', 'card']);
   const quote = pos.join(' ').trim();
-  if (!quote) die('用法: crew decide "用户原话（逐字）" --scope "决定或授权了什么" [--for Q<n>]');
   const dir = crewDir();
   const who = me();
   const st = readState(dir);
   if (st.tasks[who]?.group) die('讨论组成员不记录用户决定；把用户的话告诉发起讨论的会话');
-  const qn = opt.for ? st.questions?.[opt.for] : null;
-  if (opt.for && !qn) die(`没有登记过的问题 ${opt.for}（crew status 看待回答的问题）`);
-  if (qn && qn.state !== 'open') die(`${opt.for} 已经回答过（${qn.answer}）。用户改了主意就不带 --for 另记一条，--scope 里写明更正哪条`);
-  const scope = (opt.scope || '').trim() || (qn ? (qn.consent ? `回答 ${opt.for}；同意句：${qn.consent}` : `回答 ${opt.for}：${qn.text}`) : '');
+  if (opt.as !== undefined) {
+    if (!opt.for || quote || opt.scope || opt.no || opt.card) die('用法: crew decide --for Q1,Q2 --as U3（只补挂，不带原话和别的选项）');
+    return linkAnswer(dir, st, who, opt);
+  }
+  if (!quote) die('用法: crew decide "用户原话（逐字）" --scope "决定或授权了什么" [--for Q<n>,…] [--no] [--card <ID>]');
+  const qs = opt.for === undefined ? [] : openQuestions(st, opt.for);
+  if (opt.no && !qs.length) die('--no 用来回答登记过的问题，要和 --for 一起写');
+  if (opt.no && opt.card) die('--no 是没有同意，不能当成授权填进任务卡');
+  const cardPath = opt.card === undefined ? null : cardToFill(dir, st, who, checkId(opt.card));
+
+  let scope = (opt.scope || '').trim();
+  if (opt.no) scope = `回答 ${qs.join('、')}：没有同意（不同意或暂缓），问题和同意句里提出的事都没有授权${scope ? `。${scope}` : ''}`;
+  else if (!scope && qs.length) {
+    const unsure = qs.filter((k) => st.questions[k].consent && !plainYes(quote, st.questions[k].consent));
+    if (unsure.length) die(`这句话不是光说“同意”，不能照抄 ${unsure.join('、')} 的同意句当范围，还没有记账。同意了全部或一部分：加 --scope 写清同意了什么；不同意或暂缓：加 --no`
+      + unsure.map((k) => `\n  ${k} 的同意句：${st.questions[k].consent}`).join(''));
+    scope = qs.map((k) => (st.questions[k].consent ? `回答 ${k}；同意句：${st.questions[k].consent}` : `回答 ${k}：${st.questions[k].text}`)).join('；');
+  }
   if (!scope) die('--scope 写这句话决定或授权了什么（回答登记过的问题时用 --for Q编号，范围自动取那个问题）');
   const at = localTime();
   const uid = updateState(dir, (s) => {
+    if (qs.some((k) => s.questions[k].state !== 'open')) return null;
     s.seq ||= {}; s.decisions ||= {};
     const k = `U${(s.seq.U || 0) + 1}`;
     s.seq.U = (s.seq.U || 0) + 1;
-    s.decisions[k] = { quote, scope, by: who, for: opt.for || null, at };
-    if (qn) Object.assign(s.questions[opt.for], { state: 'answered', answer: k, answeredAt: nowIso() });
+    s.decisions[k] = { quote, scope, by: who, for: qs.join(',') || null, at, ...(opt.no ? { no: true } : {}), ...(cardPath ? { card: opt.card } : {}) };
+    for (const x of qs) Object.assign(s.questions[x], { state: 'answered', answer: k, answeredAt: nowIso() });
+    if (cardPath) ((s.cardAllow ||= {})[opt.card] ||= []).push(k);
     return k;
   });
+  if (!uid) die('刚才有别的会话答了其中的问题，没有记账；看 crew status 再来');
   if (!fs.existsSync(ledgerPath(dir))) fs.writeFileSync(ledgerPath(dir), tpl('DECISIONS.md', {}));
   fs.appendFileSync(ledgerPath(dir), `\n## ${uid} · ${at} · 记录：${who}\n${quote.split('\n').map((l) => `> ${l}`).join('\n')}\n- 范围：${scope}\n`
-    + (qn ? `- 回答：${opt.for}（${qn.from} 问：${qn.text}）\n` : ''));
-  log(dir, { type: 'decide', id: uid, by: who, for: opt.for || null });
-  if (qn && qn.from !== who) post(dir, qn.from, `[crew ${opt.for} 用户已回答]`, `${uid}：「${quote}」｜范围：${scope}｜照此继续；引用时写 ${uid}`);
+    + qs.map((k) => `- 回答：${k}（${st.questions[k].from} 问：${st.questions[k].text}）\n`).join('')
+    + (cardPath ? `- 任务卡：${opt.card}\n` : ''));
+  if (cardPath) fs.writeFileSync(cardPath, fillBlankU(read(cardPath), uid));
+  log(dir, { type: 'decide', id: uid, by: who, for: qs.join(',') || null, ...(cardPath ? { card: opt.card } : {}) });
+  const askers = [...new Set(qs.map((k) => st.questions[k].from))].filter((x) => x !== who);
+  for (const to of askers) {
+    post(dir, to, `[crew ${qs.filter((k) => st.questions[k].from === to).join('、')} 用户已回答]`, `${uid}：「${quote}」｜范围：${scope}｜照此继续；引用时写 ${uid}`);
+  }
   // 普通任务记的决定告诉上级一声：编造的“原话”能被及时看到
-  else if (who !== 'coord' && !isLead(st, who)) post(dir, parentOf(st, who), `[crew ${who} 记录用户决定]`, `${uid}：「${quote}」｜范围：${scope}｜只是告知`);
-  console.log(`已记入 ${ledgerPath(dir)}：${uid}。之后引用这条决定写 ${uid}；派任务时用 --allow ${uid} 放开它授权的事。`);
+  if (!askers.length && who !== 'coord' && !isLead(st, who)) post(dir, parentOf(st, who), `[crew ${who} 记录用户决定]`, `${uid}：「${quote}」｜范围：${scope}｜只是告知`);
+  console.log(`已记入 ${ledgerPath(dir)}：${uid}。之后引用这条决定写 ${uid}${opt.no ? '。' : cardPath
+    ? `。已填进 ${cardPath}；crew spawn ${opt.card} 会自动带上这条授权，不用写 --allow。`
+    : `；派任务时用 --allow ${uid} 放开它授权的事。`}`);
+}
+
+// decide --card：记账之前先确认这张卡能填，免得占了编号又填不进去
+function cardToFill(dir, st, who, id) {
+  if (who !== 'coord') {
+    if (!isLead(st, who)) die('--card 只有协调会话和任务的负责人能用');
+    checkChildId(who, id);
+    if (st.tasks[id] && st.tasks[id].parent !== who) die(`${id} 不是你的下级`);
+  }
+  const t = st.tasks[id];
+  if (t && t.state !== 'closed') die(`${id} 已经在跑，改卡不等于通知它：记账时不带 --card，再 crew send ${id} 说明编号、原话和范围`);
+  const f = path.join(dir, 'tasks', `${id}.md`);
+  if (!fs.existsSync(f)) die(`没有任务卡 ${f}`);
+  if (!uncomment(read(f)).match(BLANK_U)) die(`任务卡里没有 U?，不知道编号填在哪（${f}）：在要引用这条决定的地方写 U?，或者不带 --card，spawn 时用 --allow`);
+  return f;
 }
 
 // 实验报告的登记缺什么；不是实验、或齐了，返回空串

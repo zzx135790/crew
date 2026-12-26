@@ -41,7 +41,7 @@ tmux 会话 myproj
 - `ask`、`done`、`send up` 自动发给当前上级，上级换了命令不用改。
 
 **用户的决定和项目记录**
-- 用户的决定逐字记在 `DECISIONS.md`（`crew decide`，编号 U1、U2…）。派任务时 `--allow U3` 只接受账本编号，开工包里写出原话和范围。
+- 用户的决定逐字记在 `DECISIONS.md`（`crew decide`，编号 U1、U2…）。派任务时 `--allow U3` 只接受账本编号，开工包里写出原话和范围。任务卡里先写 `U?`，`crew decide … --card T3` 记账时填上真编号，派出时自动带上这条授权。
 - 子会话要你决定的事用 `crew ask --user` 登记，可以附一句写全范围的同意句；`crew status` 最上面列出所有待你决定的问题，回答后 crew 通知提问的会话。
 - 交付报告里用「」括起来的“用户原话”，`crew done` 会到账本里核对，找不到就拒绝交付。
 - `PROJECT.md` 只写现状：公共各节加每条路线一节，超过 30 行会提醒。任务只读和自己有关的几节，别的路线改了不会打扰它。
@@ -112,7 +112,7 @@ crew help
 |---|---|
 | `crew init <协作目录> [--repo 仓库] [--base 分支] [--ledger 文件,…]` | 在当前 tmux 窗口登记为协调会话；`--ledger` 登记项目已有的决定记录，核对原话时一起查 |
 | `crew new <ID> <标题> [--discuss]` * | 按模板新建任务卡（`--discuss`：讨论组议题卡）；负责人的下级编号是 `<负责人>-1`… |
-| `crew spawn <ID> <claude\|codex\|agy> [--readonly \| --dir 目录] [--gpu 0,1] [--allow U3,…] [--model 模型] [--effort 级别] [--lead]` * | 检查任务卡，准备 worktree，在新窗口启动子会话；`--allow` 只接受账本编号；`--lead` 按路线负责人启动 |
+| `crew spawn <ID> <claude\|codex\|agy> [--readonly \| --dir 目录] [--gpu 0,1] [--allow U3,…] [--model 模型] [--effort 级别] [--lead]` * | 检查任务卡，准备 worktree，在新窗口启动子会话；`--allow` 只接受账本编号，用 `decide --card` 为这张卡记的会自动带上；`--lead` 按路线负责人启动 |
 | `crew lead <ID> [--off]` | 把任务升为路线负责人，或撤销（下级转回协调会话） |
 | `crew rebrief <ID>` * | 按当前规则重写运行中任务的开工包，并通知它重读 |
 | `crew reopen <ID> <原因>` * | 打回，把原因发回原窗口 |
@@ -135,7 +135,8 @@ crew help
 | 命令 | 作用 |
 |---|---|
 | `crew ask --user <问题> [--consent <同意句>]` | 登记一个要用户决定的问题（Q1…），`crew status` 置顶 |
-| `crew decide <用户原话> --scope <决定了什么> [--for Q1]` | 把用户在自己窗口里说的决定逐字记进 `DECISIONS.md`（U1…）；回答登记过的问题时通知提问者 |
+| `crew decide <用户原话> --scope <决定了什么> [--for Q1,…] [--no] [--card <ID>]` | 把用户在自己窗口里说的决定逐字记进 `DECISIONS.md`（U1…）；回答登记过的问题时通知提问者；`--no` 表示没有同意（不同意或暂缓）；`--card` 把任务卡里的 `U?` 填成这个编号 |
+| `crew decide --for Q1,… --as U3` | 问题早已在 U3 里答过：补挂上去，不新记一条（只有协调会话能用） |
 | `crew send <coord\|up\|ID> <消息>` | 往对方窗口输入一行；`up` 是自己的上级；ID 是讨论组时发给全体成员 |
 | `crew status` | 待用户决定的问题、项目页提醒、任务和讨论组、窗口、积压消息一览 |
 | `crew table` | 从已关闭实验的交付报告重新生成实验总表里的程序块；没有总表的项目会提示怎么启用 |
