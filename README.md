@@ -112,7 +112,7 @@ crew help
 |---|---|
 | `crew init <协作目录> [--repo 仓库] [--base 分支] [--ledger 文件,…]` | 在当前 tmux 窗口登记为协调会话；`--ledger` 登记项目已有的决定记录，核对原话时一起查 |
 | `crew new <ID> <标题> [--discuss]` * | 按模板新建任务卡（`--discuss`：讨论组议题卡）；负责人的下级编号是 `<负责人>-1`… |
-| `crew spawn <ID> <claude\|codex\|agy> [--readonly \| --dir 目录] [--gpu 0,1] [--allow U3,…] [--model 模型] [--effort 级别] [--lead]` * | 检查任务卡，准备 worktree，在新窗口启动子会话；`--allow` 只接受账本编号，写了就只带写的；没写时自动带 `decide --card` 为这张卡记的；`--lead` 按路线负责人启动 |
+| `crew spawn <ID> <claude\|codex\|agy> [--readonly \| --dir 目录] [--gpu 0,1] [--allow U3,…] [--model 模型] [--effort 级别] [--lead]` * | 检查任务卡，准备 worktree，在新窗口启动子会话；`--allow` 只接受账本编号，写了就只带写的；没写时自动带 `decide --card` 为这张卡记的（负责人给下级 GPU 一定要写）；`--lead` 按路线负责人启动 |
 | `crew lead <ID> [--off]` | 把任务升为路线负责人，或撤销（下级转回协调会话） |
 | `crew rebrief <ID>` * | 按当前规则重写运行中任务的开工包，并通知它重读 |
 | `crew reopen <ID> <原因>` * | 打回，把原因发回原窗口 |

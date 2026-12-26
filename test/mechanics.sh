@@ -44,6 +44,8 @@ for l in open(sys.argv[1], encoding="utf-8"):
     print(l + (" " + open(m.group(1), encoding="utf-8").read().replace("\n", " ") if m and os.path.exists(m.group(1)) else ""))' "$CREW_DIR/log.jsonl" > "$T/log.x"
   echo "$T/log.x"
 }
+# 从 decide 的输出里取编号（不能直接找 U：临时目录名里也可能有）
+uid() { sed -n 's/^已记入 .*：\(U[0-9][0-9]*\)。之后.*/\1/p'; }
 # 读状态里的一项
 dec() { node -e 'const s=require(process.argv[1]); console.log(JSON.stringify(eval("s."+process.argv[2])??null))' "$CREW_DIR/crew.json" "$1"; }
 logq() { grep -c "$1" "$(logx)" || true; }
@@ -394,10 +396,10 @@ for x in T35 T36 T37; do card $x; done
 CREW_TASK=T35 "$CREW" new T35-1 子任务 >/dev/null
 sed -i 's/^## \(目标\|主线对应\|只做\|不做\|完成标准\|停下来问\)$/&\nx/' "$CREW_DIR/tasks/T35-1.md"
 CREW_TASK=T35 "$CREW" spawn T35-1 claude --readonly >/dev/null
-BG=$("$CREW" decide 背景 --scope 背景 | grep -o 'U[0-9]*' | head -1)   # 只供引用的一条
+BG=$("$CREW" decide 背景 --scope 背景 | uid)   # 只供引用的一条
 askq() { CREW_TASK=T35-1 "$CREW" ask --user "$1" --consent "同意：$1" | grep -o 'Q[0-9]*' | head -1; }
 Qa=$(askq 下载甲); Qb=$(askq 下载乙); Qc=$(askq 下载丙); Qd=$(askq 下载丁); Qe=$(askq 下载戊)
-U=$("$CREW" decide 先放着 --for "$Qa" --no | grep -o 'U[0-9]*' | head -1)
+U=$("$CREW" decide 先放着 --for "$Qa" --no | uid)
 dec "decisions.$U.scope" | grep -q '没有同意' || fail "--no 应写明没有同意"
 awk -v u="## $U " 'index($0,u)==1{p=1;next} /^## /{p=0} p' "$CREW_DIR/DECISIONS.md" > "$T/entry"
 grep -q '同意：下载甲' "$T/entry" && fail "--no 不应抄同意句: $(cat "$T/entry")"
@@ -407,7 +409,7 @@ out=$("$CREW" spawn T32 claude --readonly --allow "$BG,$U" 2>&1) && fail "没有
 grep -q "$U 记的是用户没有同意" <<<"$out" || fail "应因为没有同意被拒绝: $out"
 out=$("$CREW" spawn T32 claude --readonly --allow "$BG," "$U" 2>&1) && fail "--allow 被空格拆开应拒绝"
 out=$("$CREW" decide 不要 --no 2>&1) && fail "--no 要和 --for 一起用"
-U=$("$CREW" decide 都同意。 --for "$Qb,$Qc" | grep -o 'U[0-9]*' | head -1)
+U=$("$CREW" decide 都同意。 --for "$Qb,$Qc" | uid)
 dec "decisions.$U.scope" | grep -q '同意：下载乙.*同意：下载丙' || fail "光说同意应抄两个问题的同意句"
 [[ $(dec "questions.$Qb.answer")$(dec "questions.$Qc.answer") == "\"$U\"\"$U\"" ]] || fail "一次回答两个问题"
 n=$(grep -c '^## U' "$CREW_DIR/DECISIONS.md")
@@ -464,7 +466,7 @@ if part grants; then
 # 12. 派出时带哪几条授权：为别的卡记的不能用、接续换授权不叠加；记账、填卡一起成或一起不成
 card T40
 "$CREW" spawn T40 claude --readonly --lead >/dev/null
-BG=$("$CREW" decide 背景 --scope 背景 | grep -o 'U[0-9]*' | head -1)
+BG=$("$CREW" decide 背景 --scope 背景 | uid)
 CREW_TASK=T40 "$CREW" new T40-3 要卡 >/dev/null
 sed -i 's/^## \(目标\|主线对应\|只做\|不做\|完成标准\|停下来问\)$/&\nU?/' "$CREW_DIR/tasks/T40-3.md"
 out=$(CREW_TASK=T40 "$CREW" spawn T40-3 claude --readonly --gpu 3 2>&1) && fail "负责人给下级 GPU 要有授权"
@@ -505,7 +507,27 @@ grep -q -- "--allow $B,$C" <<<"$out" || fail "应给出两种写法: $out"
 sed -i "s/^依据 $B，再加 $C\$/只读/" "$CREW_DIR/tasks/T42.md"
 out=$("$CREW" spawn T42 claude --readonly)
 grep -q '授权  ' <<<"$out" && fail "卡里已经删掉的授权不应再带: $out"
-grep -q "没有带上 $C（为这张卡记的，卡里已经没有它）" <<<"$out" || fail "应提醒没带: $out"
+grep -q "没有带上 $C（为这张卡记的，卡里没有它）" <<<"$out" || fail "应提醒没带: $out"
+# 首次启动前连记两条、都还在卡里：要写明带哪条
+card T44
+sed -i '0,/^x$/s//依据 U?/' "$CREW_DIR/tasks/T44.md"
+"$CREW" decide 可以 --scope "8 小时" --card T44 >/dev/null; A=$(dec "cardAllow.T44[0]" | tr -d '"')
+sed -i "s/^依据 $A\$/旧授权 $A 已废止，改为 U?/" "$CREW_DIR/tasks/T44.md"
+"$CREW" decide 改成一小时 --scope "1 小时" --card T44 >/dev/null; B=$(dec "cardAllow.T44[1]" | tr -d '"')
+out=$("$CREW" spawn T44 claude --readonly 2>&1) && fail "卡里有两条待带的授权，应停下来问"
+grep -q -- "--allow $A,$B" <<<"$out" || fail "应列出两条: $out"
+# 上次用 --allow 带的：卡没变就沿用；卡改过、卡里没有它就不带
+"$CREW" spawn T44 claude --readonly --allow "$BG" >/dev/null; "$CREW" close T44 >/dev/null
+"$CREW" spawn T44 claude --readonly | grep -q "授权  $BG（沿用上次" || fail "卡没变应沿用上次的 --allow"
+echo "- 本轮只读" >> "$CREW_DIR/tasks/T44.md"; "$CREW" reopen T44 只读 >/dev/null; "$CREW" close T44 >/dev/null
+out=$("$CREW" spawn T44 claude --readonly)
+[[ $(dec "tasks.T44.allow") == null ]] || fail "卡改过、卡里没有的旧授权不应再带: $out"
+grep -q "没有带上 $BG（上次带过，卡里没有它）" <<<"$out" || fail "应提醒没带: $out"
+# 上级换了：记给原负责人的授权不再适用，不带但能接续
+sed -i "0,/^x\$/s//路线授权 $L/" "$CREW_DIR/tasks/T40-4.md"
+"$CREW" close T40-4 >/dev/null; "$CREW" lead T40 --off >/dev/null
+out=$("$CREW" spawn T40-4 claude --readonly) || fail "上级换了也应能接续"
+grep -q "没有带上 $L（上次带过，是为 T40 记的）" <<<"$out" || fail "应提醒原负责人的授权没带: $out"
 # 没同意的话不能填进卡；编号区间右边那个也要查
 card T43
 sed -i '0,/^x$/s//依据 U?/' "$CREW_DIR/tasks/T43.md"
@@ -523,12 +545,20 @@ if [[ $(id -u) -ne 0 ]]; then
     [[ $(cat "$CREW_DIR/crew.json" "$CREW_DIR/DECISIONS.md" "$CREW_DIR/tasks/T43.md" | sha256sum) == "$before" ]] || fail "$f 写不进去时，状态、账本、卡都不应变"
   done
 fi
+# 最后一步换状态文件失败：卡和账本都要还原
+cat > "$T/boom.cjs" <<'JS'
+const fs = require('fs'); const real = fs.renameSync;
+fs.renameSync = (a, b) => { if (String(b).endsWith('/crew.json')) throw new Error('ENOSPC 模拟'); return real(a, b); };
+JS
+out=$(NODE_OPTIONS="--require $T/boom.cjs" "$CREW" decide 可以 --for "$Qi" --scope 甲 --card T43 2>&1) && fail "状态换不上应报错"
+grep -q 'ENOSPC 模拟' <<<"$out" || fail "应是模拟的那个错: $out"
+[[ $(cat "$CREW_DIR/crew.json" "$CREW_DIR/DECISIONS.md" "$CREW_DIR/tasks/T43.md" | sha256sum) == "$before" ]] || fail "状态换不上时，账本和卡应还原"
 mkdir "$CREW_DIR/.state.lock"   # 先占住锁，让两个窗口都查完卡再一起往下走
 ("$CREW" decide 可以 --scope 甲 --card T43 >/dev/null 2>&1 && echo 成 >> "$T/won" || true) &
 ("$CREW" decide 可以 --scope 乙 --card T43 >/dev/null 2>&1 && echo 成 >> "$T/won" || true) &
 sleep 1.5; rmdir "$CREW_DIR/.state.lock"; wait
 [[ $(wc -l < "$T/won") -eq 1 && $(dec "cardAllow.T43.length") == 1 && $(grep -c '^## U' "$CREW_DIR/DECISIONS.md") -eq $((n + 1)) ]] || fail "同一处 U? 只能填一次"
-ls "$CREW_DIR" "$CREW_DIR/tasks" | grep '\.tmp$' && fail "不应留下临时文件"
+ls "$CREW_DIR" "$CREW_DIR/tasks" | grep -E '\.(tmp|old)$' && fail "不应留下临时文件"
 out=$("$CREW" spawn T43 claude --readonly 2>&1) && fail "编号区间右边那个不在账本里应拒绝"
 grep -q U999 <<<"$out" || fail "应指出 U999: $out"
 fi

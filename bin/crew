@@ -42,7 +42,8 @@ const USAGE = `用法: crew <命令>
   spawn <ID> <claude|codex|agy> [--readonly | --dir 目录] [--gpu 0,1] [--allow U1,U2]
         [--model 模型] [--effort 级别] [--lead]
                                   检查任务卡 → 准备 worktree → 新 tmux 窗口启动子会话；
-                                  --allow 引用决定账本编号，写了就只带写的；没写时自动带 decide --card 为这张卡记的；--lead 作为路线负责人启动
+                                  --allow 引用决定账本编号，写了就只带写的；没写时自动带 decide --card 为这张卡记的
+                                  （负责人给下级 GPU 一定要写）；--lead 作为路线负责人启动
   lead <ID> [--off]               把一个任务设为路线负责人，或撤销（重写开工包并通知它；撤销时下级转给协调会话）
   rebrief <ID>                    按当前规则重写开工包，通知会话重读（长期会话用）
   reopen <ID> <原因>              打回：把原因发回原窗口，状态改回 running
@@ -187,22 +188,25 @@ function withLock(lock, fn) {
   try { return fn(); } finally { try { fs.rmdirSync(lock); } catch {} }
 }
 
-// fn 里还要写别的文件时用 tx：undo 放撤回的办法，commit 放状态备好之后才换上的文件。中途出错就全部撤回，状态不变
+// fn 里还要写别的文件时用 tx：undo 放撤回的办法，commit 放状态备好之后才换上的文件，done 放成功后的清理。中途出错就全部撤回，状态不变
 function updateState(dir, fn) {
   return withLock(path.join(dir, '.state.lock'), () => {
     const s = readState(dir);
-    const tx = { undo: [], commit: [] };
+    const tx = { undo: [], commit: [], done: [] };
     const tmp = `${statePath(dir)}.${process.pid}.tmp`;
+    const each = (list) => { for (const f of list) { try { f(); } catch {} } };
+    let r;
     try {
-      const r = fn(s, tx);
+      r = fn(s, tx);
       fs.writeFileSync(tmp, JSON.stringify(s, null, 2) + '\n');
       for (const f of tx.commit) f();
       fs.renameSync(tmp, statePath(dir));
-      return r;
     } catch (e) {
-      for (const f of [() => fs.rmSync(tmp, { force: true }), ...tx.undo.reverse()]) { try { f(); } catch {} }
+      each([() => fs.rmSync(tmp, { force: true }), ...tx.undo.reverse()]);
       throw e;
     }
+    each(tx.done);
+    return r;
   });
 }
 
@@ -299,30 +303,35 @@ function allowText(st, spec) {
   if (no.length) die(`${no.join('、')} 记的是用户没有同意，不能当授权`);
   return ids.map((u) => `${u}「${st.decisions[u].quote}」（范围：${st.decisions[u].scope}）`).join('；');
 }
-// 这次启动带哪几条授权。写了 --allow 就只用它；没写时，decide --card 为这张卡记的，只有卡里还写着才带。
-// 卡里提到的其他编号不算授权。接续时又新记了，旧的还算不算说不清就停下来问，不把新旧叠在一起
-function grantsFor(st, { id, prev, spec, parent, cardText }) {
+// 这次启动带哪几条授权。写了 --allow 就只用它；没写时，decide --card 为这张卡记的，只有卡里还写着才带；
+// 接续时沿用上次的，但卡改过而卡里没有它、或者它是为别的任务记的（比如上级换了），就不带，只提醒。
+// 卡里提到的其他编号不算授权。可能有效的不止一条、其中有新记的，就停下来问，不猜哪条作废
+function grantsFor(st, { id, prev, spec, parent, cardPath }) {
   const D = st.decisions || {};
-  const onCard = cardNumbers(cardText);
+  const onCard = cardNumbers(read(cardPath));
+  const sameCard = (prev?.cardAtSpawn ?? prev?.basis?.card) === fingerprint(cardPath);
   const mine = (u) => D[u]?.card === id;
+  // 为一张卡记的只能给这张卡；记给负责人的，负责人可以分给自己的下级
+  const fits = (u) => !D[u]?.card || [id, parent].includes(D[u].card);
   const last = idList(prev?.allow);
   const pending = st.cardAllow?.[id] || [];
   const fresh = pending.filter((u) => onCard.has(u));
   let given;
-  if (spec !== undefined) given = idList(spec);
-  else if (fresh.length) {
-    const unclear = last.filter((u) => !fresh.includes(u) && (!mine(u) || onCard.has(u)));
-    if (unclear.length) die(`${id} 上次带着 ${unclear.join('、')}，这次又为它记了 ${fresh.join('、')}，说不准旧的还算不算：写 --allow 列出这次要带的（都要就 --allow ${[...unclear, ...fresh].join(',')}，只要新的就 --allow ${fresh.join(',')}）`);
-    given = fresh;
-  } else given = last.filter((u) => !mine(u) || onCard.has(u));
-  if (given.length || spec !== undefined) allowText(st, given.join(','));
-  // 为一张卡记的只能给这张卡；记给负责人的，负责人可以分给自己的下级
-  const other = given.filter((u) => D[u].card && ![id, parent].includes(D[u].card));
-  if (other.length) die(`${other.map((u) => `${u} 是为 ${D[u].card} 记的`).join('，')}，不能给 ${id} 用。用户那句话确实也包括 ${id}，就为它再记一条：crew decide "同一句原话" --scope "…" --card ${id}`);
+  if (spec !== undefined) {
+    given = idList(spec);
+    allowText(st, spec);
+    const other = given.filter((u) => !fits(u));
+    if (other.length) die(`${other.map((u) => `${u} 是为 ${D[u].card} 记的`).join('，')}，不能给 ${id} 用。用户那句话确实也包括 ${id}，就为它再记一条：crew decide "同一句原话" --scope "…" --card ${id}`);
+  } else {
+    given = [...new Set([...last.filter((u) => fits(u) && (onCard.has(u) || (sameCard && !mine(u)))), ...fresh])];
+    if (fresh.length && given.length > 1) die(`${id} 的卡里现在有 ${given.join('、')} 几条授权，说不准是不是都还算：写 --allow 列出这次要带的（都要就 --allow ${given.join(',')}，只要最后记的就 --allow ${given.at(-1)}）`);
+    if (given.length) allowText(st, given.join(','));
+  }
   const left = [...new Set([...last, ...pending, ...Object.keys(D).filter((u) => mine(u) && !D[u].no && onCard.has(u))])].filter((u) => !given.includes(u));
   const how = (u) => (spec !== undefined ? '--allow' : fresh.includes(u) ? '为这张卡记的' : '沿用上次');
+  const why = (u) => [mine(u) ? '为这张卡记的' : '上次带过', !fits(u) ? `是为 ${D[u].card} 记的` : !onCard.has(u) && '卡里没有它'].filter(Boolean).join('，');
   const note = given.map((u) => `\n  授权  ${u}（${how(u)}，${D[u].by} 记）：${D[u].scope.replace(/\s+/g, ' ').slice(0, 40)}`).join('')
-    + (left.length ? `\n  提醒：没有带上 ${left.map((u) => `${u}（${mine(u) ? `为这张卡记的${onCard.has(u) ? '' : '，卡里已经没有它'}` : '上次带过'}）`).join('、')}。还要的话，关掉后用 --allow 列全再启动` : '');
+    + (left.length ? `\n  提醒：没有带上 ${left.map((u) => `${u}（${why(u)}）`).join('、')}。还要的话，关掉后用 --allow 列全再启动` : '');
   return { allow: given.join(',') || null, note };
 }
 // 报告里「」括起来、但在账本（和 init --ledger 登记的项目决定记录）里找不到的话
@@ -796,7 +805,7 @@ function cmdSpawn(argv) {
   if (missing.length) die(`任务卡还没写：${missing.join('、')}（${cardPath}）`);
   if (flag === 'bad') die(`任务卡“是不是实验”一节以“是”或“不是”开头（${cardPath}）`);
   checkCardNumbers(st, id, cardPath);
-  const { allow, note: grants } = grantsFor(st, { id, prev, spec: opt.allow, parent, cardText: read(cardPath) });
+  const { allow, note: grants } = grantsFor(st, { id, prev, spec: opt.allow, parent, cardPath });
   projectBasics(dir);
 
   // 2. 工作目录
@@ -861,7 +870,7 @@ function cmdSpawn(argv) {
       agent, state: 'running', pane, window, mode, workdir, branch, base: st.base,
       gpu: opt.gpu || null, model: opt.model || null, effort: opt.effort || null, sessionId: sid,
       card: cardPath, brief, report, progress, spawnedAt: nowIso(), parent, ...(role ? { role } : {}), allow,
-      rounds: prev?.rounds || 0, starts, basis: basisOf(dir, route, cardPath, !!role), history,
+      rounds: prev?.rounds || 0, starts, basis: basisOf(dir, route, cardPath, !!role), cardAtSpawn: fingerprint(cardPath), history,
     };
     if (s.cardAllow) delete s.cardAllow[id];
   });
@@ -1625,10 +1634,14 @@ function cmdDecide(argv) {
       + qs.map((x) => `- 回答：${x}（${s.questions[x].from} 问：${s.questions[x].text}）\n`).join('')
       + (cardPath ? `- 任务卡：${opt.card}\n` : ''));
     if (cardPath) {
-      const real = fs.realpathSync(cardPath); const tmp = `${real}.${process.pid}.tmp`;
-      tx.undo.push(() => fs.rmSync(tmp, { force: true }));
+      const real = fs.realpathSync(cardPath); const tmp = `${real}.${process.pid}.tmp`; const old = `${real}.${process.pid}.old`;
+      const clean = () => { fs.rmSync(tmp, { force: true }); fs.rmSync(old, { force: true }); };
+      let swapped = false;
+      tx.undo.push(clean, () => { if (swapped) fs.renameSync(old, real); });   // 倒着执行：先还原卡，再清理
+      tx.done.push(clean);
+      fs.copyFileSync(real, old);
       fs.writeFileSync(tmp, fillBlankU(read(real), k), { mode: fs.statSync(real).mode });
-      tx.commit.push(() => fs.renameSync(tmp, real));
+      tx.commit.push(() => { fs.renameSync(tmp, real); swapped = true; });
     }
     return k;
   });
