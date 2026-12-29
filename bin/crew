@@ -527,16 +527,17 @@ function typeLine(pane, agent, text) {
 
 // 终端记的尺寸和窗格对不上时（2026-12-30 实见：终端 56 行，窗格 51 行），对方程序把输入框画到屏幕外。屏幕上要是有一行
 // 旧消息 “❯ …”，看起来像有人在打字，消息一直送不出去；要是没有，就当成没有草稿，消息会拼进用户没发出的字里发出去
+// 返回 true 对不上，false 一致，null 读不到
 function sizeOff(pane) {
   const [tty, h, w] = tmux('display', '-p', '-t', pane, '#{pane_tty} #{pane_height} #{pane_width}').split(' ');
   const r = spawnSync('sh', ['-c', 'stty size < "$0"', tty], { encoding: 'utf8' });
-  return r.status === 0 && r.stdout.trim() !== `${h} ${w}`;
+  return r.status === 0 ? r.stdout.trim() !== `${h} ${w}` : null;
 }
 // 把终端尺寸改回和窗格一致，中间窄一列，让对方一定重画。不发按键。一直拿着原来那个终端：窗口关了，它的编号也不会给别的窗口用
 const REDRAW_SH = `
 size() { tmux display -p -t "$CREW_PANE" '#{pane_tty} #{pane_height} #{pane_width}'; }
 set -- $(size); t=$1 h=$2 w=$3
-[ -c "$t" ] && [ "$w" -gt 20 ] && exec 3<>"$t" && [ "$(size)" = "$t $h $w" ] || exit 1
+[ -c "$t" ] && [ "$w" -gt 1 ] && exec 3<>"$t" && [ "$(size)" = "$t $h $w" ] || exit 1
 stty rows "$h" cols $((w - 1)) <&3 || exit 1
 sleep 0.4
 for i in 1 2 3; do
@@ -573,7 +574,11 @@ function flush(dir, to) {
     let sent = 0;
     for (const f of files) {
       let why = blocked(pane, agent, last > 0);
-      if (canRedraw && why !== 'dead' && why !== 'shell' && sizeOff(pane)) why = 'size'; // 屏幕不可信，马上改
+      if (canRedraw && why !== 'dead' && why !== 'shell') {
+        const off = sizeOff(pane);
+        if (off) why = 'size'; // 屏幕不可信，马上改
+        else if (off === null) why = blocked(pane, agent, true); // 不知道可不可信，看清是空的才投
+      }
       if (why) {
         fs.writeFileSync(`${box}.status`, `${why} ${nowIso()}\n`);
         const now = Date.now();

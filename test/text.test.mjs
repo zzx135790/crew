@@ -33,8 +33,8 @@ const box = (body) => `❯ 旧消息\n${bar}\n${body}\n${bar}\n  ⏵⏵ bypass p
 test('重画之后：看清整个输入框是空的才算空', () => {
   for (const s of [`${E}[38;5;248m❯ ${E}[39m`, `${E}[1m${E}[39m›${E}[0m${E}[39m${E}[49m ${E}[2mAsk Codex to do anything${E}[0m${E}[39m`]) assert.ok(boxEmpty(box(s)));
   assert.ok(boxEmpty(`${bar.replace('─'.repeat(5), '─ x ─')}\n正文\n${box(`${E}[39m❯ `)}`));
-  // 第一行空、第二行有字；彩色的字；草稿里自带提示符；光有一行字
-  for (const s of ['❯ \n  第二行', `❯ ${E}[38;5;153m/compact${E}[39m`, '❯ abc\n  ❯ ', '❯ abc']) assert.ok(!boxEmpty(box(s)), s);
+  // 第一行空、第二行有字；彩色的字；草稿里自带提示符；光有一行字；粘贴来的横线和提示符
+  for (const s of ['❯ \n  第二行', `❯ ${E}[38;5;153m/compact${E}[39m`, '❯ abc\n  ❯ ', '❯ abc', `❯ 复制的输出\n  ${'─'.repeat(14)}\n  ❯ `]) assert.ok(!boxEmpty(box(s)), s);
   assert.equal(inputText(box('❯ \n  第二行')), ''); // 平常的判断看不出来，所以重画之后要用严的
   // 框没画全、画到屏幕外、清了屏、提问框
   for (const s of [`${bar}\n❯ `, `❯ 旧消息\n正文\n  ⏵⏵ bypass permissions on`, '', box(' Ask  Q1\n  ❯ 1. A')]) assert.ok(!boxEmpty(s), s);
