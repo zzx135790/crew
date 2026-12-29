@@ -56,11 +56,13 @@ const USAGE = `用法: crew <命令>
                                   收尾：关窗口，记下恢复命令，结论追加到 results/INDEX.md（ID 是讨论组时关闭全部成员）；
                                   --archive：路线结束了，把项目页“路线 <ID>”一节原样移到 history/routes.md（已关闭的也能用）
   discuss <ID> --members 平台[:模型[/effort]],… [--rounds 2]
-                                  讨论组：每个成员一个只读窗口，按轮次讨论议题卡；发言结束后由你派子 agent 写总结
+                                  讨论组：每个成员一个只读窗口，按轮次讨论议题卡；发言结束后由你派子 agent 写总结；
+                                  议题卡“先定问法”写“是”的，第 1 轮只交问题，交齐后停下等审查者（用户，或项目指定的 AI）定问法
   discuss <ID> --approve | --reject <原因> | --escalate <原因>
                                   批准、驳回下级的讨论申请，或转给自己的上级定
   discuss <ID> --more <这一轮要讲清什么>
-                                  发起者加一轮（总共最多 5 轮）：发言中就把总轮数加一；已在总结或已完成就重开一轮，之后重写总结
+                                  发起者加一轮（总共最多 5 轮）：发言中就把总轮数加一；已在总结或已完成就重开一轮，之后重写总结；
+                                  先定问法的讨论，第 1 轮后用它把定下的问法发给成员，再走 2 轮
 
 路线负责人：对自己的下级（编号 <自己>-…）可以用 new、spawn、rebrief、reopen、close，批准它们的讨论申请。
 
@@ -1277,6 +1279,15 @@ function parseMember(spec) {
 const describe = (x) => `${x.agent}${x.model ? ` ${x.model}` : ''}${x.effort ? `/${x.effort}` : ''}`;
 const MAX_ROUNDS = 5;
 const SUMMARY_TPL = path.join(PKG, 'templates', 'discuss-summary.md');
+// 议题卡“先定问法”写“是”：第 1 轮只交问题，交齐后停下等审查者定问法；发起者用 --more 把定下的问法发给成员，再走 2 轮
+const QUESTION_ROUNDS = 2;
+const atQuestion = (d) => !!d.askFirst && d.round === 1 && ['summary', 'done'].includes(d.phase);
+function askFirstOf(card, cardPath) {
+  const v = firstLine(findSection(card, '先定问法'));
+  if (!v || /^(不是|否)/.test(v)) return false;
+  if (!/^是(?!不是|否)/.test(v)) die(`议题卡“先定问法”一节写“是”，或者留空（${cardPath}）`);
+  return true;
+}
 const liveMembers = (s, d) => d.members.filter((m) => s.tasks[m].state !== 'closed');
 
 function cmdDiscuss(argv) {
@@ -1290,7 +1301,7 @@ function cmdDiscuss(argv) {
   if (opt.summary) die('总结由发起讨论的会话派子 agent 写，不再指定成员，去掉 --summary');
   const specs = opt.members.split(',').filter((x) => x.trim()).map(parseMember);
   if (specs.length < 2 || specs.length > LETTERS.length) die(`成员要 2–${LETTERS.length} 个`);
-  const rounds = Number(opt.rounds || 2);
+  let rounds = Number(opt.rounds || 2);
   if (!Number.isInteger(rounds) || rounds < 1 || rounds > MAX_ROUNDS) die(`--rounds 取 1–${MAX_ROUNDS}`);
   const dir = crewDir();
   const st = readState(dir);
@@ -1308,10 +1319,16 @@ function cmdDiscuss(argv) {
   const card = sections(read(cardPath));
   const missing = DISCUSS_REQUIRED.filter((h) => !findSection(card, h));
   if (missing.length) die(`议题卡还没写：${missing.join('、')}（${cardPath}）`);
+  const askFirst = askFirstOf(card, cardPath);
+  if (askFirst) {
+    if (opt.rounds !== undefined && rounds !== 1) die('议题卡写了先定问法：第 1 轮交齐后要停下定问法，去掉 --rounds；问法定了用 --more 接着走');
+    rounds = 1;
+  }
   if (init !== 'coord') {
-    if (!prev) return requestDiscussion(dir, g, init, opt.members, rounds, card, cardPath);
+    if (!prev) return requestDiscussion(dir, g, init, opt.members, rounds, card, cardPath, askFirst);
     if (prev.phase === 'requested') die(`讨论 ${g} 还在等 ${prev.approver || 'coord'} 批准；结果会以 [crew ${g} …] 出现在你的输入里，不用再运行`);
     if (opt.members !== prev.spec || rounds !== prev.rounds) die(`和批准的不一致：批准的是 --members ${prev.spec} --rounds ${prev.rounds}。要改就 crew close ${g} 撤销，再重新申请`);
+    if (askFirst !== !!prev.askFirst) die(`和批准的不一致：议题卡“先定问法”一节在批准后改过。要改就 crew close ${g} 撤销，再重新申请`);
   }
   const { projPath, hard } = projectBasics(dir);
 
@@ -1339,8 +1356,11 @@ function cmdDiscuss(argv) {
       '不修改全局配置（~/.claude、~/.codex、~/.gemini、~/.agents、shell 配置等）',
     ];
     fs.writeFileSync(brief, tpl('discuss-brief.md', {
+      OPENING: tpl(askFirst ? 'discuss-open-question.md' : 'discuss-open.md', { GROUP: g, LETTER: letters[i], DDIR: ddir }),
+      REPLY_ROUND: askFirst ? 3 : 2, COND_ROUND: askFirst ? 2 : 1,
+      REPLY_LAST: askFirst ? '## 改后的想法\n只写一个，300 字以内，大白话；第一句仍写它回答项目目标的哪一部分。' : '## 新的方法（可选）',
       GROUP: g, LETTER: letters[i], AGENT: specs[i].agent, OTHERS: letters.filter((l) => l !== letters[i]).join('、'),
-      CREW: `CREW_DIR=${q(dir)} CREW_TASK=${id} crew`, WORKDIR: workdir, DDIR: ddir, ROUNDS: rounds,
+      CREW: `CREW_DIR=${q(dir)} CREW_TASK=${id} crew`, WORKDIR: workdir, DDIR: ddir, ROUNDS: askFirst ? `共 ${1 + QUESTION_ROUNDS} 轮，第 1 轮交齐后停下等审查者定问法` : `共 ${rounds} 轮`,
       PROJECT: projPath, CARD: cardPath, EXTRA_READS: extra.map((f, k) => `${k + 3}. ${f}`).join('\n') + (extra.length ? '\n' : '') + tableNote(dir),
       CONSTRAINTS: hard, FORBID: forbid.map((l) => `- ${l}`).join('\n'),
     }));
@@ -1351,7 +1371,7 @@ function cmdDiscuss(argv) {
     s.discussions ||= {};
     s.discussions[g] = {
       title: firstLine(findSection(card, '议题')), card: cardPath, ddir, rounds, round: 1, phase: 'discuss',
-      members: ids, summarizer, initiator: init, submitted: [], createdAt: nowIso(),
+      members: ids, summarizer, initiator: init, submitted: [], createdAt: nowIso(), ...(askFirst ? { askFirst } : {}),
     };
     launched.forEach((L, i) => {
       s.tasks[L.id] = {
@@ -1362,31 +1382,31 @@ function cmdDiscuss(argv) {
       };
     });
   });
-  log(dir, { type: 'discuss', id: g, members: launched.map((L, i) => `${L.id}=${describe(specs[i])}`), rounds, summarizer });
+  log(dir, { type: 'discuss', id: g, members: launched.map((L, i) => `${L.id}=${describe(specs[i])}`), rounds, summarizer, ...(askFirst ? { askFirst } : {}) });
   const notes = launched.map((L, i) => `  ${L.id}（${describe(specs[i])}）：${startupNote(L.pane)}；窗口 ${st.session}:${L.winName}`);
   const who = launched.map((L, i) => `${letters[i]}=${describe(specs[i])}`).join('，');
-  console.log(`讨论 ${g} 已开始：${rounds} 轮，发言结束后由你派子 agent 写总结。
+  console.log(`讨论 ${g} 已开始：${askFirst ? `先定问法。第 1 轮每人只交问题，交齐后你会收到 “[crew ${g} 问法]”，拿给审查者挑；问法定了再走 ${QUESTION_ROUNDS} 轮` : `${rounds} 轮`}，发言结束后由你派子 agent 写总结。
 ${notes.join('\n')}
   记录目录 ${ddir}
-  每轮全员交齐后 crew 自动开下一轮；发言结束后你会收到 “[crew ${g} 总结]”，按消息派子 agent 写总结。在那之前可以继续做别的事。
+  ${askFirst ? '问法定下之后，' : ''}每轮全员交齐后 crew 自动开下一轮；发言结束后你会收到 “[crew ${g} 总结]”，按消息派子 agent 写总结。在那之前可以继续做别的事。
   用户可以去任一成员窗口插话；crew send ${g} "…" 发给全体成员。`);
 }
 
 // 执行会话开讨论要先经上级批准（直属协调会话的找协调会话，路线下的找负责人）；
 // 批准后由它自己再运行一次 discuss 启动，之后推进、总结、收尾都由它负责
-function requestDiscussion(dir, g, init, spec, rounds, card, cardPath) {
+function requestDiscussion(dir, g, init, spec, rounds, card, cardPath, askFirst) {
   const title = firstLine(findSection(card, '议题'));
   const approver = parentOf(readState(dir), init);
   updateState(dir, (s) => {
     s.discussions ||= {};
-    s.discussions[g] = { title, card: cardPath, phase: 'requested', initiator: init, approver, spec, rounds, members: [], requestedAt: nowIso() };
+    s.discussions[g] = { title, card: cardPath, phase: 'requested', initiator: init, approver, spec, rounds, members: [], requestedAt: nowIso(), ...(askFirst ? { askFirst } : {}) };
   });
   log(dir, { type: 'discuss-request', id: g, by: init, to: approver, members: spec, rounds });
   post(dir, approver, `[crew ${init} 申请开讨论]`, requestLine(readState(dir).discussions[g], g));
   console.log(`已向上级 ${approver} 申请开讨论 ${g}，成员还没启动。结果会以 [crew ${g} 已批准] 或 [crew ${g} 不批准] 出现在你的输入里，不要轮询；在那之前继续做不依赖讨论结论的部分。`);
 }
 function requestLine(d, g) {
-  return `${g}：${d.title}｜成员 ${d.spec}｜${d.rounds} 轮｜议题卡 ${d.card}`
+  return `${g}：${d.title}｜成员 ${d.spec}｜${d.askFirst ? `先定问法：1 轮，定了再 ${QUESTION_ROUNDS} 轮` : `${d.rounds} 轮`}｜议题卡 ${d.card}`
     + (d.escalated ? `｜${d.escalated.by} 转上来的，理由：${d.escalated.reason}` : '')
     + `｜同意：crew discuss ${g} --approve；不同意：crew discuss ${g} --reject "原因"`
     + (d.approver && d.approver !== 'coord' ? `；涉及全局路线、要上级定：crew discuss ${g} --escalate "原因"` : '');
@@ -1446,13 +1466,14 @@ function advance(dir, g) {
       return { kind: 'next', finished, round: d.round, last: d.round === d.rounds, live, letterOf, ddir: d.ddir };
     }
     d.phase = 'summary';
-    return { kind: 'summary', finished, live, letterOf, sum: d.summarizer, ddir: d.ddir,
+    return { kind: 'summary', question: atQuestion(d), finished, live, letterOf, sum: d.summarizer, ddir: d.ddir,
       member: d.members.includes(d.summarizer), brief: s.tasks[d.members[0]].brief };
   });
   if (!act) return false;
   log(dir, { type: 'discuss-advance', id: g, ...(act.kind === 'next' ? { round: act.round } : { summary: act.sum }) });
   const cmdNote = '写完运行 crew done（照开工包写法带前缀）';
   if (act.kind === 'next') postRound(dir, g, act);
+  else if (act.question) postQuestion(dir, g, act);
   else {
     const n = fs.readdirSync(act.ddir).filter((f) => /^r\d+-[A-Z]\.md$/.test(f)).length;
     const sumFile = path.join(act.ddir, 'summary.md');
@@ -1469,6 +1490,16 @@ function advance(dir, g) {
   return true;
 }
 
+// 先定问法的讨论，第 1 轮交齐：停下，请发起者拿问法给审查者（用户，或用户不在时项目指定的 AI）挑
+function postQuestion(dir, g, act) {
+  const files = act.live.map((m) => `r1-${act.letterOf[m]}.md`).join(' ');
+  post(dir, act.sum, `[crew ${g} 问法]`, `每人的问法交齐了：${files}（在 ${act.ddir}）。先停在这里，不写总结。自己读这几份，核对它们引用的事实，`
+    + `挑 2–3 句，每句附一行“答出来推进什么”，交审查者挑一句或改一句，不要自己定。用户在就给用户，定了先 crew decide 记原话；用户不在就给项目指定的 AI 审查者，标明“AI 代看”；两样都没有就 crew ask --user 登记，先做别的事。`
+    + `问法定了运行 crew discuss ${g} --more "定下的问法"，成员会按它找论文、提想法（再走 ${QUESTION_ROUNDS} 轮），之后才写总结。都不要就 crew close ${g}。`
+    + `角色怎么分见 ${path.join(PKG, 'references', 'ideas.md')}。${act.sum === 'coord' ? '' : '命令照你开工包的写法带前缀。'}`);
+  for (const m of act.live) post(dir, m, `[crew ${g}]`, `问法交齐了，等审查者定。定下后你会收到 [crew ${g} 第 2 轮]；现在不用做什么，不要退出。`);
+}
+
 // 发下一轮的消息：列出其他成员上一轮的文件；发起者加轮时带上这一轮要讲清什么
 function postRound(dir, g, act) {
   const d = readState(dir).discussions[g];
@@ -1477,11 +1508,11 @@ function postRound(dir, g, act) {
     const mine = act.letterOf[m];
     const others = Object.values(act.letterOf).filter((l) => l !== mine)
       .map((l) => `r${act.finished}-${l}.md`).filter((f) => fs.existsSync(path.join(act.ddir, f)));
-    const lead = act.reopen ? `发起讨论的会话追加了第 ${act.round} 轮（现在共 ${d.rounds} 轮）。${m === act.holdSummary ? '总结先不写，这一轮结束后会再通知你。' : ''}`
+    const lead = act.question ? `问法定了：${focus}。之后共 ${d.rounds} 轮。` : act.reopen ? `发起讨论的会话追加了第 ${act.round} 轮（现在共 ${d.rounds} 轮）。${m === act.holdSummary ? '总结先不写，这一轮结束后会再通知你。' : ''}`
       : `第 ${act.finished} 轮全员交齐。`;
     post(dir, m, `[crew ${g} 第 ${act.round} 轮]`, `${lead}先读其他成员第 ${act.finished} 轮的发言 ${others.join(' ')}（在 ${act.ddir}），`
       + `再按开工包第 4 节写 r${act.round}-${mine}.md，写完运行 crew done（照开工包写法带前缀）。`
-      + `${focus ? `发起讨论的会话希望这一轮讲清：${focus}。` : ''}${act.round === d.rounds ? '这是最后一轮。' : ''}`);
+      + `${focus && !act.question ? `发起讨论的会话希望这一轮讲清：${focus}。` : ''}${act.round === d.rounds ? '这是最后一轮。' : ''}`);
   }
 }
 
@@ -1496,17 +1527,19 @@ function moreRound(g, focus) {
   if (d0.phase === 'closed') die(`讨论 ${g} 已关闭，成员窗口已经关了；要继续就开新的讨论`);
   if (['requested', 'approved'].includes(d0.phase)) die(`讨论 ${g} 还没启动`);
   if (d0.rounds >= MAX_ROUNDS) die(`讨论 ${g} 已经 ${d0.rounds} 轮，最多 ${MAX_ROUNDS} 轮`);
+  if (d0.askFirst && d0.round === 1 && d0.phase === 'discuss') die(`讨论 ${g} 的问法还没交齐；交齐后你会收到 [crew ${g} 问法]，定了再加轮`);
   const act = updateState(dir, (s) => {
     const d = s.discussions[g];
     const live = liveMembers(s, d);
+    const question = atQuestion(d);
     if (live.length < 2) return { err: `讨论 ${g} 只剩 ${live.length} 个成员在线，不能再开一轮` };
-    d.rounds++; d.focus ||= {};
+    d.rounds += question ? QUESTION_ROUNDS : 1; d.focus ||= {};
     if (d.phase === 'discuss') { d.focus[d.rounds] = focus.trim(); return { kind: 'extend', round: d.round, live }; }
     const was = d.phase;
     const finished = d.round;
     d.round++; d.submitted = []; d.phase = 'discuss'; d.focus[d.round] = focus.trim();
     if (was === 'done') d.reopened = true;
-    return { kind: 'next', reopen: true, was, finished, round: d.round, live, ddir: d.ddir,
+    return { kind: 'next', reopen: true, question, was, finished, round: d.round, live, ddir: d.ddir,
       letterOf: Object.fromEntries(d.members.map((m) => [m, s.tasks[m].letter])),
       holdSummary: was === 'summary' ? d.summarizer : null };
   });
@@ -1522,7 +1555,7 @@ function moreRound(g, focus) {
   let kept = '';
   if (fs.existsSync(sum)) { kept = path.join(act.ddir, `summary.before-r${act.round}.md`); fs.renameSync(sum, kept); }
   postRound(dir, g, act);
-  console.log(`讨论 ${g} 追加第 ${act.round} 轮（共 ${total} 轮），已通知成员。${kept ? `旧总结另存为 ${kept}，` : ''}这一轮结束后会重新请人写总结。`);
+  console.log(`${act.question ? `问法已发给讨论 ${g} 的成员，开始第 ${act.round} 轮（共 ${total} 轮）。` : `讨论 ${g} 追加第 ${act.round} 轮（共 ${total} 轮），已通知成员。`}${kept ? `旧总结另存为 ${kept}，` : ''}这一轮结束后会重新请人写总结。`);
 }
 
 function memberDone(dir, id, t) {
@@ -1867,7 +1900,7 @@ function cmdStatus() {
     if (d.phase === 'closed') continue;
     const waiting = d.phase === 'discuss' ? d.members.filter((m) => st.tasks[m].state !== 'closed' && !d.submitted.includes(m)) : [];
     const approver = d.approver || 'coord';
-    const where = { discuss: `第 ${d.round}/${d.rounds} 轮，还差 ${waiting.join(' ') || '无'}`, summary: `总结中（${d.summarizer}）`, done: '已完成，待 crew close',
+    const where = { discuss: `第 ${d.round}/${d.rounds} 轮，还差 ${waiting.join(' ') || '无'}`, summary: atQuestion(d) ? `问法交齐，等审查者定（${d.summarizer} 去问）` : `总结中（${d.summarizer}）`, done: '已完成，待 crew close',
       requested: `等${approver === 'coord' ? '你' : ` ${approver} `}批准（crew discuss ${g} --approve 或 --reject "原因"）`, approved: `已批准，等 ${d.initiator} 启动` }[d.phase];
     console.log(`讨论 ${g}${d.initiator && d.initiator !== 'coord' ? `（${d.initiator} 发起）` : ''}：${where}｜${d.ddir || d.card}`);
   }

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # crew 机制自测：用 cat 代替真实 agent（CREW_TEST_CLI=1），不消耗任何模型额度。
 # 覆盖：spawn / done / 依据变更提醒 / reopen 保留上一轮报告 / close / 接续 spawn / GPU 重叠提醒 / 讨论组（协调会话发起、执行会话发起）/ 路线负责人层级 / 决定账本与原话核对 / 结论索引。
-# 用法：test/mechanics.sh [basic|discuss|subdiscuss|levels|numbers|grants|archive]；不带参数按顺序全跑。各段互不依赖，npm test 用 test/run.sh 并行跑。
+# 用法：test/mechanics.sh [basic|discuss|question|subdiscuss|levels|numbers|grants|archive]；不带参数按顺序全跑。各段互不依赖，npm test 用 test/run.sh 并行跑。
 set -euo pipefail
 ONLY=${1:-}
-case $ONLY in ''|basic|discuss|subdiscuss|levels|numbers|grants|archive) ;; *) echo "没有这一段: $ONLY"; exit 2;; esac
+case $ONLY in ''|basic|discuss|question|subdiscuss|levels|numbers|grants|archive) ;; *) echo "没有这一段: $ONLY"; exit 2;; esac
 part() { [[ -z $ONLY || $ONLY == "$1" ]]; }
 CREW="$(cd "$(dirname "$0")/.." && pwd)/bin/crew"
 T=$(mktemp -d "${TMPDIR:-/tmp}/crew-mech.XXXXXX")
@@ -189,6 +189,61 @@ out=$("$CREW" discuss D1 --more 六 2>&1) && fail "超过 5 轮应拒绝"
 "$CREW" close D1 | grep -q '讨论 D1 已关闭' || fail "关闭讨论"
 node -e 'const s=require(process.argv[1]); if(s.discussions.D1.phase!=="closed"||s.tasks["D1-A"].state!=="closed") process.exit(1)' "$CREW_DIR/crew.json" || fail "讨论和成员都应关闭"
 out=$("$CREW" spawn D1 claude 2>&1) && fail "讨论编号不能再当任务号"
+
+fi
+if part question; then
+# 8b. 先定问法的讨论：第 1 轮只交问题，交齐后停下；定了问法再走 2 轮；执行会话申请、批准后改卡要拒绝
+[[ -e $CREW_DIR/tasks/T1.md ]] || { card T1; "$CREW" spawn T1 codex >/dev/null; }
+fill() { sed -i 's/^## \(议题\|主线对应\|要产出\)$/&\nx/' "$CREW_DIR/tasks/$1.md"; }
+ask() { sed -i "s/^## 先定问法（可选）\$/&\n$2/" "$CREW_DIR/tasks/$1.md"; }
+"$CREW" new D5 找新想法 --discuss >/dev/null; fill D5; ask D5 随便
+out=$("$CREW" discuss D5 --members claude,codex 2>&1) && fail "先定问法认不出应拒绝"
+grep -q '先定问法”一节写“是”' <<<"$out" || fail "先定问法提示: $out"
+sed -i 's/^随便$/是/' "$CREW_DIR/tasks/D5.md"
+out=$("$CREW" discuss D5 --members claude,codex --rounds 2 2>&1) && fail "先定问法不能写 --rounds 2"
+out=$("$CREW" discuss D5 --members claude,codex)
+grep -q '先定问法。第 1 轮每人只交问题' <<<"$out" || fail "启动提示: $out"
+B=$CREW_DIR/tasks/D5-A.brief.md
+grep -q '第 1 轮：只交问题，不交方案' "$B" || fail "开工包应只要问题"
+grep -q '第 1 轮：独立思考' "$B" && fail "开工包不应再要方案"
+grep -q '第 3 轮起' "$B" && grep -q '你第 2 轮的哪条推翻条件' "$B" && grep -q '## 改后的想法' "$B" || fail "后面几轮的格式"
+grep -q '共 3 轮，第 1 轮交齐后停下' "$B" || fail "开工包轮数"
+grep -q '{{' "$B" && fail "开工包有没填的占位: $(grep '{{' "$B")"
+D5=$CREW_DIR/discussions/D5
+echo 问A > "$D5/r1-A.md"; CREW_TASK=D5-A "$CREW" done >/dev/null
+out=$("$CREW" discuss D5 --more 抢跑 2>&1) && fail "问法没交齐不能加轮"
+grep -q '问法还没交齐' <<<"$out" || fail "抢跑提示: $out"
+echo 问B > "$D5/r1-B.md"; CREW_TASK=D5-B "$CREW" done >/dev/null
+grep '"to":"coord"' "$(logx)" | grep -q 'crew D5 问法\].*r1-A.md r1-B.md' || fail "应请发起者去定问法"
+grep '"to":"coord"' "$(logx)" | grep -q 'crew D5 总结\]' && fail "定问法前不应请人写总结"
+grep -q 'crew D5 第 2 轮\] ' "$(logx)" && fail "定问法前不应开第 2 轮"
+"$CREW" status | grep -q '讨论 D5：问法交齐，等审查者定' || fail "status 应显示等定问法"
+"$CREW" discuss D5 --more 怎么逼它去算 | grep -q '问法已发给讨论 D5 的成员，开始第 2 轮（共 3 轮）' || fail "发问法"
+grep '"to":"D5-A".*D5 第 2 轮\]' "$(logx)" | grep -q '问法定了：怎么逼它去算.*r1-B.md' || fail "第 2 轮消息应带问法"
+grep '"to":"D5-A".*D5 第 2 轮\]' "$(logx)" | grep -q '这是最后一轮' && fail "第 2 轮不是最后一轮"
+for r in 2 3; do for L in A B; do echo "r$r$L" > "$D5/r$r-$L.md"; CREW_TASK=D5-$L "$CREW" done >/dev/null; done; done
+grep '"to":"D5-B".*D5 第 3 轮\]' "$(logx)" | grep -q '这是最后一轮' || fail "第 3 轮应自动开"
+grep '"to":"coord"' "$(logx)" | grep -q 'crew D5 总结\].*全部 3 轮' || fail "第 3 轮后应请人总结"
+"$CREW" status | grep -q '讨论 D5：总结中' || fail "status 应回到总结中"
+"$CREW" discuss D5 --more 再讲清代价 | grep -q '追加第 4 轮（共 4 轮）' || fail "之后加轮只加一轮"
+"$CREW" close D5 >/dev/null
+# 写“不是”或留空都按平常的讨论
+"$CREW" new D6 取舍 --discuss >/dev/null; fill D6; ask D6 不是
+"$CREW" discuss D6 --members claude,codex | grep -q '已开始：2 轮，' || fail "写不是应照常 2 轮"
+grep -q '第 1 轮：独立思考' "$CREW_DIR/tasks/D6-A.brief.md" || fail "平常讨论的开工包"
+"$CREW" close D6 >/dev/null
+# 执行会话申请
+card T8; "$CREW" spawn T8 claude --readonly >/dev/null
+CREW_TASK=T8 "$CREW" new T8-D1 找想法 --discuss >/dev/null; fill T8-D1; ask T8-D1 是
+CREW_TASK=T8 "$CREW" discuss T8-D1 --members codex,claude >/dev/null
+grep '"to":"coord"' "$(logx)" | grep -q 'T8 申请开讨论\] T8-D1.*先定问法：1 轮，定了再 2 轮' || fail "申请应写明先定问法"
+"$CREW" discuss T8-D1 --approve >/dev/null
+sed -i 's/^是$//' "$CREW_DIR/tasks/T8-D1.md"
+out=$(CREW_TASK=T8 "$CREW" discuss T8-D1 --members codex,claude --rounds 1 2>&1) && fail "批准后改了先定问法应拒绝"
+grep -q '批准后改过' <<<"$out" || fail "改卡提示: $out"
+ask T8-D1 是
+CREW_TASK=T8 "$CREW" discuss T8-D1 --members codex,claude --rounds 1 | grep -q '先定问法' || fail "照批准消息里的命令启动"
+"$CREW" close T8 >/dev/null
 
 fi
 if part subdiscuss; then
