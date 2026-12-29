@@ -495,7 +495,9 @@ card T32
 out=$("$CREW" spawn T32 claude --readonly --allow "$BG,$U" 2>&1) && fail "没有同意的条目不能当授权"
 grep -q "$U 记的是用户没有同意" <<<"$out" || fail "应因为没有同意被拒绝: $out"
 out=$("$CREW" spawn T32 claude --readonly --allow "$BG," "$U" 2>&1) && fail "--allow 被空格拆开应拒绝"
-out=$("$CREW" decide 不要 --no 2>&1) && fail "--no 要和 --for 一起用"
+out=$("$CREW" decide 不要 --no 2>&1) && fail "--no 要写清没同意什么"
+U=$("$CREW" decide 不要下载己 --no --scope 下载己 | uid); [[ $(dec "decisions.$U.no") == true ]] && dec "decisions.$U.scope" | grep -q '没有同意.*下载己' || fail "没登记过的问题也能记成没有同意"
+out=$("$CREW" spawn T32 claude --readonly --allow "$U" 2>&1) && fail "直接说不要的不能当授权"
 U=$("$CREW" decide 都同意。 --for "$Qb,$Qc" | uid)
 dec "decisions.$U.scope" | grep -q '同意：下载乙.*同意：下载丙' || fail "光说同意应抄两个问题的同意句"
 [[ $(dec "questions.$Qb.answer")$(dec "questions.$Qc.answer") == "\"$U\"\"$U\"" ]] || fail "一次回答两个问题"
@@ -966,6 +968,7 @@ U1=$(say 现在开始); U2=$(say 改主意了); "$CREW" direction "$A" --start -
 "$CREW" direction "$A" --pause --by "$(say 停一下)" >/dev/null
 no '是代批' direction "$A" --start --by "$(say '【协调会话代批，非用户原话】可以')"
 "$CREW" direction "$A" --start --by "$(say 我同意开始，后续训练不要代批)" >/dev/null || fail "话里提到代批的不应拒绝"
+no '没有同意' direction "$A" --start --by "$("$CREW" decide 不同意启动 --scope "开始 $A" --no | uid)"
 "$CREW" direction "$A" --start --by "$(say 别停，换个猜测继续做)" >/dev/null || fail "“别停”是要接着做"
 go "$A" A8 A9; finish A8 没答案 没动 >/dev/null; finish A9 没答案 没动 >/dev/null; Q=$(ask "$A" | tee "$T/o" | grep -o 'Q[0-9]*' | head -1); grep -q '选放一放也是答复，不加 --no' "$T/o" || fail "提问时应说清怎么记"
 U=$(say 换猜测吧); "$CREW" decide --for "$Q" --as "$U" >/dev/null; "$CREW" direction "$A" --start --by "$U" >/dev/null || fail "补挂的答复应能用"
@@ -1003,6 +1006,17 @@ A=$(mk 戊); G=$(mk 己); go "$A" H1 H2 H3
 for i in H1 H2; do sed -i "s/^- 方向：$A/- 方向：$G/" "$CREW_DIR/tasks/$i.md"; done
 if held "s.directions.$G.stuck={ids:['x'],u:0}" "$CREW" rebrief H1; then fail "等锁时方向卡住了，改挂应拒绝"; fi; grep -q '连着 2 次没答案' "$T/o" || fail "改挂: $(cat "$T/o")"
 if held '' "$CREW" reopen H2 换方向; then fail "方向卡住了，打回时改挂应拒绝"; fi
+# 打回：返修到一半的草稿不能盖掉存过的上一轮；没成时存档、开工包、归属都不变
+R=$CREW_DIR/results; for i in 1 2; do sed -i "s/^- 方向：$G/- 方向：$A/" "$CREW_DIR/tasks/H$i.md"; done
+fill_report H2 第一版; sed -i 's/^- 看到的是：$/&没答案/; s/^- 那个数：$/&没动/' "$R/H2.md"; CREW_TASK=H2 "$CREW" done >/dev/null; cp "$R/H2.md" "$T/first"
+sed -i "s/^- 方向：$A/- 方向：$G/" "$CREW_DIR/tasks/H2.md"; no '不能让在跑的换猜测' reopen H2 改挂; [[ ! -e $R/H2.r1.md ]] || fail "拒绝时不应存档"
+sed -i "s/^- 方向：$G/- 方向：$A/" "$CREW_DIR/tasks/H2.md"; "$CREW" reopen H2 补一处 >/dev/null; echo 草稿 >> "$R/H2.md"; "$CREW" reopen H2 再补一处 >/dev/null
+cmp -s "$R/H2.r1.md" "$T/first" || fail "草稿盖掉了上一轮的存档"
+A2=$(mk 庚); sed -i "s/^- 方向：$A/- 方向：$A2/" "$CREW_DIR"/tasks/H[12].md; cp "$CREW_DIR/tasks/H1.brief.md" "$T/b1"; cp "$CREW_DIR/tasks/H2.brief.md" "$T/b2"
+echo 'const fs=require("fs"),r=fs.renameSync;fs.renameSync=(a,b)=>{if(String(b).endsWith("/crew.json"))throw new Error("写不进状态");return r(a,b)}' > "$T/norename.cjs"
+for c in 'rebrief H1' 'reopen H2 改挂'; do out=$(NODE_OPTIONS="--require $T/norename.cjs" "$CREW" $c 2>&1) && fail "写不进状态应报错：$c"; grep -q 写不进状态 <<<"$out" || fail "$c: $out"; done
+cmp -s "$CREW_DIR/tasks/H1.brief.md" "$T/b1" && cmp -s "$CREW_DIR/tasks/H2.brief.md" "$T/b2" || fail "状态没写成，开工包应退回原样"
+"$CREW" direction "$A2" --stop --by "$(say 停掉庚)" >/dev/null
 [[ $(dec tasks.H1.way.dir) == "\"$A\"" && $(dec tasks.H2.way.dir) == "\"$A\"" ]] || fail "拒绝后归属不应变"
 fill_report H3 结论; sed -i 's/^- 看到的是：$/&没答案/; s/^- 那个数：$/&没动/' "$CREW_DIR/results/H3.md"
 if held "s.tasks.H3.way.dir='$G';s.tasks.H3.way.ids=['$G']" env CREW_TASK=H3 "$CREW" done; then fail "核对报告时改挂了，应请它重交"; fi

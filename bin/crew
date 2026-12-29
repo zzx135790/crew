@@ -82,7 +82,7 @@ const USAGE = `用法: crew <命令>
 都能用：
   decide <用户原话> --scope <决定或授权了什么> [--for Q<n>,…] [--no] [--card <ID>]
                                   把用户在你窗口里说的决定逐字记进决定账本 DECISIONS.md（编号 U<n>）；
-                                  --for 回答登记过的问题，可以一次几个；--no 用户没有同意（不同意或暂缓），要和 --for 一起用；
+                                  --for 回答登记过的问题，可以一次几个；--no 用户没有同意（不同意或暂缓），没有编号的用 --scope 写没同意什么；
                                   --card 把没在跑的任务卡里的 U? 换成这个编号，spawn 它时自动带上这条授权
                                   （只有协调会话和这张卡的负责人能用）；原话要用引号括成一个参数
          --case "[F<n> ]<继续|退回|换问法>：<当时交上来的是什么>"
@@ -897,7 +897,7 @@ function cmdSpawn(argv) {
     if ((now && now.state !== 'closed') || now?.starts !== prev?.starts) throw new Error(`${id} 刚被另一处启动了，这次没有启动（看 crew status）`);
     const late = oldCard ? '' : wayIssue(dir, s, id, way, marked);
     if (late) throw new Error(`${late}（${cardPath}）`);
-    const brief = writeBrief(dir, s, id, info);
+    const brief = writeBrief(dir, s, id, info, tx);
     const first = `[crew 开工] 你是 crew 任务 ${id} 的${role ? '路线负责人' : '执行会话'}。先完整读取 ${brief} ，然后严格按其中的步骤执行。（这一行是 crew 发的，不是用户说的话）`;
     const win = launch(s, { dir, id, agent, model: opt.model, effort: opt.effort, workdir, first, gpu: opt.gpu });
     const { pane, window, sid } = win;
@@ -939,7 +939,7 @@ function skillsFor(card, agent, workdir) {
 }
 
 // 生成开工包；spawn、rebrief、lead 共用。info 是任务的固定信息（平台、目录、上级、角色、特许…）
-function writeBrief(dir, st, id, info) {
+function writeBrief(dir, st, id, info, tx) {
   const { agent, mode, workdir, branch, base, gpu, allow, role, parent, route, report, progress } = info;
   const card = sections(read(info.card));
   const { projPath, hard, hardKey } = projectBasics(dir);
@@ -961,6 +961,8 @@ function writeBrief(dir, st, id, info) {
   const way = wayOf(info);
   const models = path.join(PKG, 'references', 'models.md');
   const brief = path.join(dir, 'tasks', `${id}.brief.md`);
+  const old = fs.existsSync(brief) ? read(brief) : null;
+  tx.undo.push(() => (old === null ? fs.rmSync(brief, { force: true }) : fs.writeFileSync(brief, old)));   // 状态没写成，开工包也退回去
   fs.writeFileSync(brief, tpl('brief.md', {
     ID: id, AGENT: agent, WORKDIR: workdir, CREW_DIR: dir, CREW: crew, PARENT: whoName(parent),
     WORKDIR_NOTE: { worktree: `独立 git worktree，分支 ${branch}（基线 ${base}）`, readonly: '项目主仓库，只读', dir: `${whoName(parent)}指定的目录` }[mode],
@@ -991,17 +993,17 @@ function tableNote(dir) {
 
 // 按当前规则重写一个运行中任务的开工包，并刷新依据（会话会被要求重读）
 const rebrief = (dir, id, over = {}) => {
-  const brief = updateState(dir, (s) => { Object.assign(s.tasks[id], over); return briefAgain(dir, s, id); });
+  const brief = updateState(dir, (s, tx) => { Object.assign(s.tasks[id], over); return briefAgain(dir, s, id, tx); });
   log(dir, { type: 'rebrief', id });
   return brief;
 };
 // 在状态锁里用：s.tasks[id] 已经是要写进开工包的样子
-function briefAgain(dir, s, id) {
+function briefAgain(dir, s, id, tx) {
   const t = s.tasks[id];
   const route = t.role === 'lead' ? id : routeOf(s, id);
   // 旧版 spawn --allow 写的是自由文字，没存进状态：从旧开工包里原样搬过来
   const legacyAllow = !t.allow && fs.existsSync(t.brief) ? (read(t.brief).match(/^本任务特许（协调会话已获用户同意.*$/m) || [])[0] : null;
-  writeBrief(dir, s, id, { ...t, parent: t.parent || 'coord', route, resume: '', legacyAllow });
+  writeBrief(dir, s, id, { ...t, parent: t.parent || 'coord', route, resume: '', legacyAllow }, tx);
   t.basis = basisOf(dir, route, t.card, wayOf(t), t.role === 'lead');
   return t.brief;
 }
@@ -1028,13 +1030,13 @@ function cmdRebrief(argv) {
   if (!canManage(st, me(), id)) die(`只有协调会话或 ${id} 的上级能重写它的开工包`);
   if (t.group) die('讨论组成员的开工包不重写');
   // 归属的核对和改写在同一把锁里：和交付、关闭、方向卡住撞在一起时，以先写进状态的为准
-  const brief = updateState(dir, (s) => {
+  const brief = updateState(dir, (s, tx) => {
     const x = s.tasks[id];
     if (x.state === 'closed') throw new Error(`${id} 已关闭；下次 spawn 会按当前规则生成开工包`);
     if (x.state === 'done' && x.way && !sameWay(cardWay(x), x.way)) throw new Error(`${id} 已经交付，结果是按“${wayName(x.way)}”交的。要改挂方向就 crew reopen ${id} "原因"，会一起重写开工包`);
     const way = newWay(dir, s, id);
     if (way) x.way = way;
-    return briefAgain(dir, s, id);
+    return briefAgain(dir, s, id, tx);
   });
   log(dir, { type: 'rebrief', id });
   post(dir, id, '[crew 开工包更新]', `已按当前规则重写 ${brief} 。完整重读一遍（包括第 1 节列的项目页各节）；任务和手上的对话不变，和之前的说明冲突时以新开工包为准。不用回复这条`);
@@ -1092,22 +1094,22 @@ function cmdReopen(argv) {
   if (t.group) die(`${id} 是讨论组 ${t.group} 的成员，不用 reopen；有意见用 crew send ${id} "…" 或 crew send ${t.group} "…"`);
   if (!canManage(st, me(), id)) die(`只有协调会话或 ${id} 的上级能打回它`);
   if (t.state === 'closed') die(`${id} 已关闭；要继续请重新 spawn`);
-  newWay(dir, st, id); // 不行就先停在这里，什么都不动
-  let kept = '';
-  if (t.rounds > 0 && fs.existsSync(t.report)) {
-    kept = path.join(path.dirname(t.report), `${id}.r${t.rounds}.md`);
-    fs.copyFileSync(t.report, kept);
-  }
-  const changed = basisChanged(dir, st, id);
-  const moved = updateState(dir, (s) => {
+  // 核对、存档、改写都在同一把锁里：拒绝时什么都不动
+  const { moved, kept, changed } = updateState(dir, (s, tx) => {
     const x = s.tasks[id];
     if (x.state === 'closed') throw new Error(`${id} 已关闭；要继续请重新 spawn`);
     const way = newWay(dir, s, id);
+    const changed = basisChanged(dir, s, id);
+    // 只存刚交付的那一版；返修到一半又打回的，存过的不能被草稿盖掉
+    const old = path.join(path.dirname(x.report), `${id}.r${x.rounds}.md`);
+    const had = fs.existsSync(old);
+    const save = x.rounds > 0 && fs.existsSync(x.report) && (x.state === 'done' || !had);
+    if (save) swapIn(tx, old, read(x.report));
     const other = way !== x.way;
     x.state = 'running'; delete x.delivered;
-    if (other) { x.way = way; briefAgain(dir, s, id); }
+    if (other) { x.way = way; briefAgain(dir, s, id, tx); }
     x.basis = basisOf(dir, routeOf(s, id), x.card, wayOf(x), x.role === 'lead');
-    return other;
+    return { moved: other, kept: save || had ? old : '', changed };
   });
   log(dir, { type: 'reopen', id, reason, kept, changed });
   post(dir, id, '[crew 打回]', `${reason}。`
@@ -1825,16 +1827,17 @@ function cmdDecide(argv) {
   if (!quote) die('用法: crew decide "用户原话（逐字）" --scope "决定或授权了什么" [--for Q<n>,…] [--no] [--card <ID>] [--case "F1 退回：当时交上来的是什么"]');
   const judged = opt.case === undefined ? null : caseOf(dir, st, opt.case);
   const qs = opt.for === undefined ? [] : openQuestions(st, opt.for);
-  if (opt.no && !qs.length) die('--no 用来回答登记过的问题，要和 --for 一起写');
+  if (opt.no && !qs.length && !(opt.scope || '').trim()) die('--no 要写清没同意什么：回答登记过的问题加 --for Q编号；用户直接说的，加 --scope "没同意什么"');
   if (opt.no && opt.card) die('--no 是没有同意，不能当成授权填进任务卡');
   if (opt.card !== undefined) {
     cardOwner(st, who, checkId(opt.card));
     cardToFill(dir, st, opt.card);
-    if ([quote, opt.scope || ''].some((x) => NEGATIVE.test(bare(x)))) die('这句话或范围看着像没有同意，填进任务卡就成了授权，还没有记账。没有同意：用 --for Q编号 --no，不带 --card；确实是同意：不带 --card 记账，把编号写进卡里，spawn 时用 --allow');
+    if ([quote, opt.scope || ''].some((x) => NEGATIVE.test(bare(x)))) die('这句话或范围看着像没有同意，填进任务卡就成了授权，还没有记账。没有同意：加 --no，不带 --card；确实是同意：不带 --card 记账，把编号写进卡里，spawn 时用 --allow');
   }
 
   let scope = (opt.scope || '').trim();
-  if (opt.no) scope = `回答 ${qs.join('、')}：没有同意（不同意或暂缓），问题和同意句里提出的事都没有授权${scope ? `。${scope}` : ''}`;
+  if (opt.no && !qs.length) scope = `没有同意（不同意或暂缓），不能当授权：${scope}`;
+  else if (opt.no) scope = `回答 ${qs.join('、')}：没有同意（不同意或暂缓），问题和同意句里提出的事都没有授权${scope ? `。${scope}` : ''}`;
   else if (!scope && qs.length) {
     const unsure = qs.filter((k) => st.questions[k].consent && !plainYes(quote, st.questions[k].consent));
     if (unsure.length) die(`这句话不是光说“同意”，不能照抄 ${unsure.join('、')} 的同意句当范围，还没有记账。同意了全部或一部分：加 --scope 写清同意了什么；不同意或暂缓：加 --no`
