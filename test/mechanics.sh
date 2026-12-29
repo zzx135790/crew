@@ -218,8 +218,16 @@ grep '"to":"coord"' "$(logx)" | grep -q 'crew D5 问法\].*r1-A.md r1-B.md' || f
 grep '"to":"coord"' "$(logx)" | grep -q 'crew D5 总结\]' && fail "定问法前不应请人写总结"
 grep -q 'crew D5 第 2 轮\] ' "$(logx)" && fail "定问法前不应开第 2 轮"
 "$CREW" status | grep -q '讨论 D5：问法交齐，等审查者定' || fail "status 应显示等定问法"
-"$CREW" discuss D5 --more 怎么逼它去算 | grep -q '问法已发给讨论 D5 的成员，开始第 2 轮（共 3 轮）' || fail "发问法"
-grep '"to":"D5-A".*D5 第 2 轮\]' "$(logx)" | grep -q '问法定了：怎么逼它去算.*r1-B.md' || fail "第 2 轮消息应带问法"
+SUM='## 结论\n早交的草稿\n## 共识\n无\n## 立场变化审计\n无\n## 分歧\n无\n## 提出的方法\n无\n## 需要用户决定的问题\n无\n'
+printf "$SUM" > "$D5/summary.md"
+out=$("$CREW" done D5 2>&1) && fail "等定问法时不应收总结"
+grep -q '还在等审查者定问法.*--more' <<<"$out" || fail "误交总结的提示: $out"
+rm "$D5/summary.md"
+out=$(CREW_TASK=D5-A "$CREW" done 2>&1) && fail "等定问法时成员 done 应拒绝"
+grep -q '问法已经交了' <<<"$out" || fail "成员重复 done 的提示: $out"
+out=$("$CREW" discuss D5 --more 怎么逼它去算)
+grep -q '问法已发给讨论 D5 的成员，开始第 2/3 轮。第 3 轮交齐后会请你派人写总结' <<<"$out" || fail "发问法: $out"
+grep '"to":"D5-A".*D5 第 2 轮\]' "$(logx)" | grep -q '问法定了：怎么逼它去算。现在是第 2/3 轮.*r1-B.md' || fail "第 2 轮消息应带问法"
 grep '"to":"D5-A".*D5 第 2 轮\]' "$(logx)" | grep -q '这是最后一轮' && fail "第 2 轮不是最后一轮"
 for r in 2 3; do for L in A B; do echo "r$r$L" > "$D5/r$r-$L.md"; CREW_TASK=D5-$L "$CREW" done >/dev/null; done; done
 grep '"to":"D5-B".*D5 第 3 轮\]' "$(logx)" | grep -q '这是最后一轮' || fail "第 3 轮应自动开"
@@ -227,6 +235,24 @@ grep '"to":"coord"' "$(logx)" | grep -q 'crew D5 总结\].*全部 3 轮' || fail
 "$CREW" status | grep -q '讨论 D5：总结中' || fail "status 应回到总结中"
 "$CREW" discuss D5 --more 再讲清代价 | grep -q '追加第 4 轮（共 4 轮）' || fail "之后加轮只加一轮"
 "$CREW" close D5 >/dev/null
+# 问法没定时只剩一人：交齐前少一人、交齐后少一人，都告诉发起者收尾；关掉整组，草稿不进索引
+for g in D7 D8; do
+  "$CREW" new $g 找新想法 --discuss >/dev/null; fill $g; ask $g 是
+  "$CREW" discuss $g --members claude,codex >/dev/null
+  echo 问A > "$CREW_DIR/discussions/$g/r1-A.md"; CREW_TASK=$g-A "$CREW" done >/dev/null
+  if [[ $g == D8 ]]; then echo 问B > "$CREW_DIR/discussions/$g/r1-B.md"; CREW_TASK=$g-B "$CREW" done >/dev/null; fi
+  "$CREW" close $g-B >/dev/null
+  grep '"to":"coord"' "$(logx)" | grep "crew $g 问法\]" | grep -q "只剩 1 个成员.*crew close $g" || fail "$g 只剩一人应请发起者收尾"
+  grep "\"to\":\"$g-A\"" "$(logx)" | grep -q '这一组到此为止' || fail "$g 应告诉剩下的成员不用等"
+  "$CREW" status | grep -q "讨论 $g：问法没定，成员不到两人" || fail "$g 的 status"
+  out=$("$CREW" discuss $g --more 接着走 2>&1) && fail "$g 只剩一人不能接着走"
+  grep -q "crew close $g" <<<"$out" || fail "$g 接着走的提示: $out"
+  printf "$SUM" > "$CREW_DIR/discussions/$g/summary.md"
+  "$CREW" close $g | grep -q '问法没定就关了，没有总结' || fail "$g 关闭提示"
+  grep -q "$g" "$CREW_DIR/results/INDEX.md" 2>/dev/null && fail "$g 的草稿不应进结论索引"
+  [[ -f $CREW_DIR/discussions/$g/summary.md ]] || fail "$g 的草稿应保留"
+done
+grep '"to":"D7-A"' "$(logx)" | grep -q '等审查者定' && fail "D7 只剩一人时不应让成员等"
 # 写“不是”或留空都按平常的讨论
 "$CREW" new D6 取舍 --discuss >/dev/null; fill D6; ask D6 不是
 "$CREW" discuss D6 --members claude,codex | grep -q '已开始：2 轮，' || fail "写不是应照常 2 轮"

@@ -20,7 +20,8 @@
 {{FORBID}}
 
 ## 4. 每一轮怎么做（{{ROUNDS}}）
-{{OPENING}}**第 {{REPLY_ROUND}} 轮起：** 消息里会列出其他成员上一轮的文件。先读，再写 `{{DDIR}}/r<轮次>-{{LETTER}}.md`：
+{{OPENING}}
+**第 {{REPLY_ROUND}} 轮起：** 消息里会列出其他成员上一轮的文件。先读，再写 `{{DDIR}}/r<轮次>-{{LETTER}}.md`：
 
 ```
 ## 回应
