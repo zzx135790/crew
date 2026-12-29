@@ -240,8 +240,12 @@ for g in D7 D8; do
   "$CREW" new $g 找新想法 --discuss >/dev/null; fill $g; ask $g 是
   "$CREW" discuss $g --members claude,codex >/dev/null
   echo 问A > "$CREW_DIR/discussions/$g/r1-A.md"; CREW_TASK=$g-A "$CREW" done >/dev/null
-  if [[ $g == D8 ]]; then echo 问B > "$CREW_DIR/discussions/$g/r1-B.md"; CREW_TASK=$g-B "$CREW" done >/dev/null; fi
+  echo 问B > "$CREW_DIR/discussions/$g/r1-B.md"; files=r1-A.md   # D7 的 B 写了没交，不算交上来的
+  if [[ $g == D8 ]]; then CREW_TASK=$g-B "$CREW" done >/dev/null; files='r1-A.md r1-B.md'; fi
   "$CREW" close $g-B >/dev/null
+  grep '"to":"coord"' "$(logx)" | grep -q "crew $g 问法\].*交上来的问法：$files（在" || fail "$g 交上来的文件清单"
+  out=$(CREW_TASK=$g-A "$CREW" done 2>&1) && fail "$g 只剩一人时成员 done 应拒绝"
+  grep -q '这一组到此为止' <<<"$out" || fail "$g 成员重复 done 的提示: $out"
   grep '"to":"coord"' "$(logx)" | grep "crew $g 问法\]" | grep -q "只剩 1 个成员.*crew close $g" || fail "$g 只剩一人应请发起者收尾"
   grep "\"to\":\"$g-A\"" "$(logx)" | grep -q '这一组到此为止' || fail "$g 应告诉剩下的成员不用等"
   "$CREW" status | grep -q "讨论 $g：问法没定，成员不到两人" || fail "$g 的 status"

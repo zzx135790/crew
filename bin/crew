@@ -1511,7 +1511,7 @@ function questionShort(dir, g) {
   const d = st.discussions?.[g];
   const live = d && atQuestion(d) ? liveMembers(st, d) : [];
   if (live.length !== 1) return;
-  const files = fs.readdirSync(d.ddir).filter((f) => /^r1-[A-Z]\.md$/.test(f)).join(' ');
+  const files = d.members.filter((m) => d.submitted.includes(m)).map((m) => `r1-${st.tasks[m].letter}.md`).join(' ');
   post(dir, d.summarizer, `[crew ${g} 问法]`, `交上来的问法：${files}（在 ${d.ddir}）。${questionNext(st, d, g)}。`);
   post(dir, live[0], `[crew ${g}]`, '其他成员都关了，这一组到此为止，不会有第 2 轮；现在不用做什么，不要退出，用户可能来追问。');
 }
@@ -1601,7 +1601,7 @@ function summaryDone(dir, g, id) {
   if (['requested', 'approved'].includes(d.phase)) die(`讨论 ${g} 还没启动`);
   if (d.phase === 'discuss') die(`讨论 ${g} 还在第 ${d.round} 轮，发言结束后才写总结`);
   if (atQuestion(d)) {
-    die(id !== d.summarizer ? '问法已经交了，等审查者定，现在不用做什么；有补充直接告诉用户'
+    die(id !== d.summarizer ? (liveMembers(st, d).length < 2 ? '其他成员都关了，这一组到此为止，现在不用做什么' : '问法已经交了，等审查者定，现在不用做什么；有补充直接告诉用户')
       : `讨论 ${g} 还在等审查者定问法，现在不收总结。${questionNext(st, d, g)}`);
   }
   {
