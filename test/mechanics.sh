@@ -346,6 +346,8 @@ out=$(CREW_TASK=T5 "$CREW" new T5-1 子任务 2>&1) && fail "普通任务不能�
 out=$(CREW_TASK=T5 "$CREW" lead T6 2>&1) && fail "只有协调会话能设负责人"
 "$CREW" lead T5 | grep -q 'T5 现在是路线负责人，已重写开工包' || fail "设负责人"
 grep -q '^## 8\. 你是路线 T5 的负责人' "$CREW_DIR/tasks/T5.brief.md" || fail "负责人开工包应有第 8 节"
+doc=$(grep -o '卡的“必读”写 [^，]*ideas.md' "$CREW_DIR/tasks/T5.brief.md" | sed 's/.*写 //'); [ -f "$doc" ] || fail "负责人开工包应写明想法流程的路径: $doc"
+grep -q '先问总 idea 者，它定了再动' "$CREW_DIR/tasks/T5.brief.md" || fail "负责人开工包应写想法上的事问谁"
 grep -q '下级和自己讨论的卡' "$CREW_DIR/tasks/T5.brief.md" || fail "负责人禁止事项应允许写下级的卡"
 grep -q '只写 .*T5.md' "$CREW_DIR/tasks/T5.brief.md" && fail "负责人禁止事项不应只许写自己的报告"
 grep '"to":"T5"' "$(logx)" | grep -q '角色变更\] 你现在是路线 T5 的负责人' || fail "应通知新负责人"
