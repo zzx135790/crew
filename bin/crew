@@ -1100,10 +1100,10 @@ function cmdReopen(argv) {
     if (x.state === 'closed') throw new Error(`${id} 已关闭；要继续请重新 spawn`);
     const way = newWay(dir, s, id);
     const changed = basisChanged(dir, s, id);
-    // 只存刚交付的那一版；返修到一半又打回的，存过的不能被草稿盖掉
+    // 只存刚交付的那一版；返修或接续到一半又打回的，报告已经是草稿，不当上一轮存
     const old = path.join(path.dirname(x.report), `${id}.r${x.rounds}.md`);
     const had = fs.existsSync(old);
-    const save = x.rounds > 0 && fs.existsSync(x.report) && (x.state === 'done' || !had);
+    const save = x.state === 'done' && fs.existsSync(x.report);
     if (save) swapIn(tx, old, read(x.report));
     const other = way !== x.way;
     x.state = 'running'; delete x.delivered;

@@ -1012,6 +1012,8 @@ fill_report H2 第一版; sed -i 's/^- 看到的是：$/&没答案/; s/^- 那个
 sed -i "s/^- 方向：$A/- 方向：$G/" "$CREW_DIR/tasks/H2.md"; no '不能让在跑的换猜测' reopen H2 改挂; [[ ! -e $R/H2.r1.md ]] || fail "拒绝时不应存档"
 sed -i "s/^- 方向：$G/- 方向：$A/" "$CREW_DIR/tasks/H2.md"; "$CREW" reopen H2 补一处 >/dev/null; echo 草稿 >> "$R/H2.md"; "$CREW" reopen H2 再补一处 >/dev/null
 cmp -s "$R/H2.r1.md" "$T/first" || fail "草稿盖掉了上一轮的存档"
+"$CREW" close H2 >/dev/null; rspawn H2 >/dev/null; rm "$R/H2.r1.md"; echo 又一稿 >> "$R/H2.md"; "$CREW" reopen H2 接续时打回 >/dev/null
+[[ ! -e $R/H2.r1.md ]] || fail "接续到一半的草稿不能当上一轮存"
 A2=$(mk 庚); sed -i "s/^- 方向：$A/- 方向：$A2/" "$CREW_DIR"/tasks/H[12].md; cp "$CREW_DIR/tasks/H1.brief.md" "$T/b1"; cp "$CREW_DIR/tasks/H2.brief.md" "$T/b2"
 echo 'const fs=require("fs"),r=fs.renameSync;fs.renameSync=(a,b)=>{if(String(b).endsWith("/crew.json"))throw new Error("写不进状态");return r(a,b)}' > "$T/norename.cjs"
 for c in 'rebrief H1' 'reopen H2 改挂'; do out=$(NODE_OPTIONS="--require $T/norename.cjs" "$CREW" $c 2>&1) && fail "写不进状态应报错：$c"; grep -q 写不进状态 <<<"$out" || fail "$c: $out"; done
