@@ -8,7 +8,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import {
-  stripAnsi, inputText, hasDialog, dialogClosableByEsc, isBusy, pickOption,
+  stripAnsi, inputText, boxEmpty, hasDialog, dialogClosableByEsc, isBusy, pickOption,
   sections, findSection, firstLine, cutSection,
 } from '../lib/text.mjs';
 import { listSkills } from '../lib/skills.mjs';
@@ -502,14 +502,14 @@ function liveAgent(pane, agent) {
   return 'other';
 }
 
-// 返回不能投递的原因；null 表示可以投递
-function blocked(pane, agent) {
+// 返回不能投递的原因；null 表示可以投递。sure：要看清整个输入框是空的才算
+function blocked(pane, agent, sure = false) {
   if (!paneAlive(pane)) return 'dead';
   if (shellOnly(pane)) return 'shell';
   if (agent === 'other') return null;
   const esc = capture(pane, true);
   if (hasDialog(stripAnsi(esc))) return 'dialog';
-  if (inputText(esc)) return 'typing';
+  if (inputText(esc) || (sure && !boxEmpty(esc))) return 'typing';
   return null;
 }
 
@@ -525,21 +525,29 @@ function typeLine(pane, agent, text) {
   }
 }
 
-// 花屏时别的字会混进输入行，看起来像有人在打字，消息就一直送不出去（2026-12-30 压过 37 分钟）。
-// 让对方程序把屏幕重画一遍：终端宽度改窄一列再改回来。不发任何按键，所以动不到用户没发出的字
-function redraw(pane) {
-  const info = () => tmux('display', '-p', '-t', pane, '#{pane_tty} #{pane_width}').split(' ');
-  const width = (tty, n) => spawnSync('stty', [process.platform === 'darwin' ? '-f' : '-F', tty, 'cols', String(n)]);
-  try {
-    const [tty, cols] = info();
-    width(tty, cols - 1);
-    sleep(400);
-    let now = cols;
-    try { now = info()[1] || cols; } catch {} // 这会儿窗口可能正好被用户缩放
-    width(tty, now);
-  } catch {} // 窗口刚好关了：下一次重试会看到
-  sleep(1500); // 等它画完再放锁：画到一半时输入行可能还没出来，别的窗口这时来投会把它当成空的
+// 终端记的尺寸和窗格对不上时（2026-12-30 实见：终端 56 行，窗格 51 行），对方程序把输入框画到屏幕外。屏幕上要是有一行
+// 旧消息 “❯ …”，看起来像有人在打字，消息一直送不出去；要是没有，就当成没有草稿，消息会拼进用户没发出的字里发出去
+function sizeOff(pane) {
+  const [tty, h, w] = tmux('display', '-p', '-t', pane, '#{pane_tty} #{pane_height} #{pane_width}').split(' ');
+  const r = spawnSync('sh', ['-c', 'stty size < "$0"', tty], { encoding: 'utf8' });
+  return r.status === 0 && r.stdout.trim() !== `${h} ${w}`;
 }
+// 把终端尺寸改回和窗格一致，中间窄一列，让对方一定重画。不发按键。一直拿着原来那个终端：窗口关了，它的编号也不会给别的窗口用
+const REDRAW_SH = `
+size() { tmux display -p -t "$CREW_PANE" '#{pane_tty} #{pane_height} #{pane_width}'; }
+set -- $(size); t=$1 h=$2 w=$3
+[ -c "$t" ] && [ "$w" -gt 20 ] && exec 3<>"$t" && [ "$(size)" = "$t $h $w" ] || exit 1
+stty rows "$h" cols $((w - 1)) <&3 || exit 1
+sleep 0.4
+for i in 1 2 3; do
+  stty rows "$h" cols "$w" <&3; ok=$?
+  set -- $(size)
+  if [ "$1" = "$t" ] && [ "$2 $3" != "$h $w" ]; then h=$2 w=$3; continue; fi
+  [ $ok = 0 ] && exit 0
+  sleep 0.2
+done
+exit 1`;
+const redraw = (pane) => spawnSync('sh', ['-c', REDRAW_SH], { env: { ...process.env, CREW_PANE: pane }, stdio: 'ignore' }).status === 0;
 
 // ---------- 消息 ----------
 
@@ -550,7 +558,7 @@ function target(st, to) {
 }
 
 const outbox = (dir, to) => path.join(dir, 'outbox', to);
-const REDRAW_MS = 3 * 60 * 1000; // 排了这么久还送不出去就重画一次对方屏幕；之后仍送不出去，隔这么久再画一次
+const REDRAW_MS = 3 * 60 * 1000; // 因为输入框有字排了这么久，就让对方重画一次；重画过还送不出去，隔这么久再画
 
 function flush(dir, to) {
   return withLock(`${outbox(dir, to)}.lock`, () => {
@@ -558,18 +566,20 @@ function flush(dir, to) {
     const agent = liveAgent(pane, recorded);
     const box = outbox(dir, to);
     const files = fs.existsSync(box) ? fs.readdirSync(box).filter((f) => f.endsWith('.txt')).sort() : [];
+    // 重画过的队列，看清整个输入框是空的才投，直到送完：刚画好的屏幕可能露出用户写了几行的草稿，也可能还没画全
+    const canRedraw = agent === 'claude' || agent === 'codex'; // agy 的输入框长得不一样，没试过
+    const mark = `${box}.redraw`;
+    const last = canRedraw && fs.existsSync(mark) ? Number(read(mark)) : 0;
     let sent = 0;
     for (const f of files) {
-      const why = blocked(pane, agent);
+      let why = blocked(pane, agent, last > 0);
+      if (canRedraw && why !== 'dead' && why !== 'shell' && sizeOff(pane)) why = 'size'; // 屏幕不可信，马上改
       if (why) {
         fs.writeFileSync(`${box}.status`, `${why} ${nowIso()}\n`);
-        let last = 0;
-        try { last = Number(read(`${box}.redraw`)); } catch {}
-        // 重画后这一轮不投，下一次重试再看
-        if ((why === 'typing' || why === 'dialog') && Date.now() - Math.max(last, Number(f.split('-')[0])) > REDRAW_MS) {
-          fs.writeFileSync(`${box}.redraw`, String(Date.now()));
-          redraw(pane);
-          log(dir, { type: 'redraw', to, why });
+        const now = Date.now();
+        if (canRedraw && now - last > REDRAW_MS && (why === 'size' || (why === 'typing' && now - Number(f.split('-')[0]) > REDRAW_MS))) {
+          fs.writeFileSync(mark, String(now));
+          log(dir, { type: 'redraw', to, why, ok: redraw(pane) }); // 这一轮不投，下一次重试再看
         }
         return { sent, left: files.length - sent, why };
       }
@@ -601,7 +611,8 @@ function startFlusher(dir, to) {
 const WHY = {
   dead: '目标窗口已不存在，消息留在 outbox 里（crew status 可见）',
   dialog: '对方窗口正显示对话框，已排队，后台每几秒重试',
-  typing: '对方输入框里有没发出的文字（可能是用户在打字），已排队，后台每几秒重试；超过 3 分钟会让对方重画屏幕再看，不动里面的字',
+  typing: '对方输入框里有没发出的文字（可能是用户在打字），已排队，后台每几秒重试；超过 3 分钟会让对方重画屏幕再看',
+  size: '对方屏幕没画对（终端尺寸和窗格对不上），看不清输入框，已让它重画；已排队，后台每几秒重试',
   shell: '对方窗口里只有 shell、没有在跑 agent（打进去会被当成命令执行），已排队；在那个窗口启动 claude/codex/agy 后自动送达',
 };
 
@@ -2065,7 +2076,7 @@ function cmdStatus() {
     if (!n) return '';
     let why = '';
     try { why = read(`${box}.status`).split(' ')[0]; } catch {}
-    return `${n} 条待送${why ? `（${{ dead: '窗口已不存在', dialog: '对话框挡着', typing: '输入框有字', shell: '窗口里没有 agent' }[why] || why}）` : ''}`;
+    return `${n} 条待送${why ? `（${{ dead: '窗口已不存在', dialog: '对话框挡着', typing: '输入框有字', size: '屏幕没画对', shell: '窗口里没有 agent' }[why] || why}）` : ''}`;
   };
   const open = Object.entries(st.questions || {}).filter(([, x]) => x.state === 'open');
   if (open.length) {

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseFrontmatter } from '../lib/skills.mjs';
-import { inputText, hasDialog, isBusy, pickOption, sections, findSection, cutSection, stripAnsi } from '../lib/text.mjs';
+import { inputText, boxEmpty, hasDialog, isBusy, pickOption, sections, findSection, cutSection, stripAnsi } from '../lib/text.mjs';
 
 // 以下截屏片段取自 2026-12-02 实测（tmux capture-pane -e）
 const E = '\x1b';
@@ -25,6 +25,19 @@ test('输入框：占位提示算空，用户打的字能识别', () => {
 test('输入框：取最下面一行，历史里的用户消息不算', () => {
   const s = `${E}[39m❯ [team] 测试消息 #1\n● PING-OK 1\n${claudeIdle}`;
   assert.equal(inputText(s), '');
+});
+
+// 2026-12-30 实测：Claude Code 2.1.358、Codex 0.178.0 的输入框夹在两条横线之间
+const bar = `${E}[38;5;244m${'─'.repeat(40)}${E}[39m`;
+const box = (body) => `❯ 旧消息\n${bar}\n${body}\n${bar}\n  ⏵⏵ bypass permissions on`;
+test('重画之后：看清整个输入框是空的才算空', () => {
+  for (const s of [`${E}[38;5;248m❯ ${E}[39m`, `${E}[1m${E}[39m›${E}[0m${E}[39m${E}[49m ${E}[2mAsk Codex to do anything${E}[0m${E}[39m`]) assert.ok(boxEmpty(box(s)));
+  assert.ok(boxEmpty(`${bar.replace('─'.repeat(5), '─ x ─')}\n正文\n${box(`${E}[39m❯ `)}`));
+  // 第一行空、第二行有字；彩色的字；草稿里自带提示符；光有一行字
+  for (const s of ['❯ \n  第二行', `❯ ${E}[38;5;153m/compact${E}[39m`, '❯ abc\n  ❯ ', '❯ abc']) assert.ok(!boxEmpty(box(s)), s);
+  assert.equal(inputText(box('❯ \n  第二行')), ''); // 平常的判断看不出来，所以重画之后要用严的
+  // 框没画全、画到屏幕外、清了屏、提问框
+  for (const s of [`${bar}\n❯ `, `❯ 旧消息\n正文\n  ⏵⏵ bypass permissions on`, '', box(' Ask  Q1\n  ❯ 1. A')]) assert.ok(!boxEmpty(s), s);
 });
 
 const claudeTrust = ` Do you trust this folder?\n ❯ No, exit\n   Yes, I trust this folder and its repository\n Enter to confirm · Esc to cancel`;
