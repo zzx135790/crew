@@ -133,6 +133,37 @@ sleep 1
 tmux capture-pane -p -t "$SP" | grep -q PWNED && fail "消息不应打进 shell"
 kill "$(cat "$T/crew2/outbox/coord.flusher" 2>/dev/null)" 2>/dev/null || true
 
+# 7b. 花屏：输入行混进别的字，排久了就让对方重画再看；真有没发出的字就继续排队，一个键都不发
+cat > "$T/fake.mjs" <<'EOS'
+import fs from 'node:fs';
+const [got, draft] = process.argv.slice(2);
+const draw = (t) => process.stdout.write(`\x1b[2J\x1b[H正文\r\n❯ ${t}`);
+process.stdin.setRawMode(true);
+process.stdin.on('data', (d) => fs.appendFileSync(got, d));
+process.stdout.on('resize', () => { fs.appendFileSync(`${got}.size`, `${process.stdout.columns}\n`); draw(draft); });
+draw('花屏混进来的字');
+EOS
+for k in a b; do
+  d=''; [[ $k == b ]] && d='用户的草稿'
+  tmux new-window -d -t "$S:" -n "fake$k" "node '$T/fake.mjs' '$T/got$k' '$d'"
+  FP=$(tmux display -p -t "$S:fake$k" '#{pane_id}')
+  for _ in $(seq 50); do tmux capture-pane -p -t "$FP" | grep -q 花屏 && break; sleep 0.1; done
+  "$CREW" init "$T/crew-$k" --pane "$FP" --agent claude >/dev/null
+  out=$(CREW_DIR=$T/crew-$k CREW_TASK=X "$CREW" send coord "消息$k"); grep -q '输入框里有没发出的文字' <<<"$out" || fail "花屏应先排队: $out"
+done
+sleep 5; [[ ! -e $T/gota.size && ! -e $T/gotb.size ]] || fail "没排够时间不应重画"
+for k in a b; do B=$T/crew-$k/outbox/coord; f=$(ls "$B"); mv "$B/$f" "$B/$(( ${f%%-*} - 200000 ))-${f#*-}"; done
+for _ in $(seq 40); do [[ -s $T/gota ]] && ! ls "$T/crew-a/outbox/coord/" | grep -q . && break; sleep 0.5; done
+grep -q '消息a' "$T/gota" || fail "重画后输入框是空的，应送达"
+sleep 5
+[[ ! -e $T/gotb ]] || fail "有没发出的字，不应收到任何按键: $(cat "$T/gotb")"
+ls "$T/crew-b/outbox/coord/" | grep -q . || fail "有没发出的字，消息应继续排队"
+for k in a b; do
+  [[ $(grep -c '"type":"redraw"' "$T/crew-$k/log.jsonl") == 1 ]] || fail "应只重画一次"
+  [[ $(tail -n 1 "$T/got$k.size") == "$(tmux display -p -t "$S:fake$k" '#{pane_width}')" ]] || fail "宽度应改回来"
+done
+kill "$(cat "$T/crew-b/outbox/coord.flusher" 2>/dev/null)" 2>/dev/null || true
+
 fi
 if part discuss; then
 # 8. 讨论组：独立第 1 轮 → 自动开第 2 轮 → 成员关闭也能推进 → 协调会话派子 agent 写总结

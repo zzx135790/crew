@@ -525,6 +525,22 @@ function typeLine(pane, agent, text) {
   }
 }
 
+// 花屏时别的字会混进输入行，看起来像有人在打字，消息就一直送不出去（2026-12-30 压过 37 分钟）。
+// 让对方程序把屏幕重画一遍：终端宽度改窄一列再改回来。不发任何按键，所以动不到用户没发出的字
+function redraw(pane) {
+  const info = () => tmux('display', '-p', '-t', pane, '#{pane_tty} #{pane_width}').split(' ');
+  const width = (tty, n) => spawnSync('stty', [process.platform === 'darwin' ? '-f' : '-F', tty, 'cols', String(n)]);
+  try {
+    const [tty, cols] = info();
+    width(tty, cols - 1);
+    sleep(400);
+    let now = cols;
+    try { now = info()[1] || cols; } catch {} // 这会儿窗口可能正好被用户缩放
+    width(tty, now);
+  } catch {} // 窗口刚好关了：下一次重试会看到
+  sleep(1500); // 等它画完再放锁：画到一半时输入行可能还没出来，别的窗口这时来投会把它当成空的
+}
+
 // ---------- 消息 ----------
 
 function target(st, to) {
@@ -534,6 +550,7 @@ function target(st, to) {
 }
 
 const outbox = (dir, to) => path.join(dir, 'outbox', to);
+const REDRAW_MS = 3 * 60 * 1000; // 排了这么久还送不出去就重画一次对方屏幕；之后仍送不出去，隔这么久再画一次
 
 function flush(dir, to) {
   return withLock(`${outbox(dir, to)}.lock`, () => {
@@ -546,6 +563,14 @@ function flush(dir, to) {
       const why = blocked(pane, agent);
       if (why) {
         fs.writeFileSync(`${box}.status`, `${why} ${nowIso()}\n`);
+        let last = 0;
+        try { last = Number(read(`${box}.redraw`)); } catch {}
+        // 重画后这一轮不投，下一次重试再看
+        if ((why === 'typing' || why === 'dialog') && Date.now() - Math.max(last, Number(f.split('-')[0])) > REDRAW_MS) {
+          fs.writeFileSync(`${box}.redraw`, String(Date.now()));
+          redraw(pane);
+          log(dir, { type: 'redraw', to, why });
+        }
         return { sent, left: files.length - sent, why };
       }
       const text = read(path.join(box, f));
@@ -555,7 +580,7 @@ function flush(dir, to) {
       sent++;
       if (sent < files.length) sleep(1500);
     }
-    try { fs.unlinkSync(`${box}.status`); } catch {}
+    for (const x of ['status', 'redraw']) try { fs.unlinkSync(`${box}.${x}`); } catch {}
     return { sent, left: 0, why: null };
   });
 }
@@ -576,7 +601,7 @@ function startFlusher(dir, to) {
 const WHY = {
   dead: '目标窗口已不存在，消息留在 outbox 里（crew status 可见）',
   dialog: '对方窗口正显示对话框，已排队，后台每几秒重试',
-  typing: '对方输入框里有没发出的文字（可能是用户在打字），已排队，后台每几秒重试',
+  typing: '对方输入框里有没发出的文字（可能是用户在打字），已排队，后台每几秒重试；超过 3 分钟会让对方重画屏幕再看，不动里面的字',
   shell: '对方窗口里只有 shell、没有在跑 agent（打进去会被当成命令执行），已排队；在那个窗口启动 claude/codex/agy 后自动送达',
 };
 
