@@ -131,6 +131,9 @@ crew help
 | `crew discuss <ID> --members 平台[:模型[/effort]],… [--rounds 2]` | 开讨论组 |
 | `crew discuss <ID> --approve` / `--reject <原因>` / `--escalate <原因>` * | 批准、驳回下级的讨论申请，或转给自己的上级定 |
 | `crew discuss <ID> --more <这一轮要讲清什么>` | 发起者给讨论加一轮（总共最多 5 轮）；已经写了总结的，加的轮结束后重写。先定问法的讨论，第一次用是发定下的问法，接着走 2 轮 |
+| `crew direction new <名称>` * | 建一个方向（先排队） |
+| `crew direction F1 --start\|--pause\|--stop --by U3 [--owner <ID>]` * | 开始、放一放、停掉，写明是用户哪句话定的；最多同时做 3 个。`--owner` 换由谁带，可以单独用 |
+| `crew direction F1 --ask <哪里想不通> --good <文件> --bad <文件>` * | 带一次成功和一次失败的录像去问用户 |
 
 子会话用（命令前缀由开工包给出）：
 
@@ -148,9 +151,7 @@ crew help
 | `crew ask --user <问题> [--consent <同意句>]` | 登记一个要用户决定的问题（Q1…），`crew status` 置顶 |
 | `crew decide <用户原话> --scope <决定了什么> [--for Q1,…] [--no] [--card <ID>] [--case "F1 退回：交上来的是什么"]` | 把用户在自己窗口里说的决定逐字记进 `DECISIONS.md`（U1…）；回答登记过的问题时通知提问者；`--case` 把用户的评价连同当时交上来的东西记进那个方向的页；`--no` 表示没有同意（不同意或暂缓），和 `--for` 一起用；原话要用引号括成一个参数；`--card` 把没在跑的任务卡里的 `U?` 填成这个编号，派出时自动带上（只有协调会话和这张卡的负责人能用） |
 | `crew decide --for Q1,… --as U3` | 问题早已在 U3 里答过：补挂上去，不新记一条（只有协调会话能用） |
-| `crew direction`；`crew direction new <名称>` | 方向总表，一个方向一行；建一个方向（先排队） |
-| `crew direction F1 --start\|--pause\|--stop --by U3 [--owner <ID>]` | 开始、放一放、停掉，写明是用户哪句话定的；最多同时做 3 个 |
-| `crew direction F1 --ask <哪里想不通> --good <文件> --bad <文件>` | 带一次成功和一次失败的录像去问用户 |
+| `crew direction` | 方向总表，一个方向一行 |
 | `crew send <coord\|up\|ID> <消息>` | 往对方窗口输入一行；`up` 是自己的上级；ID 是讨论组时发给全体成员 |
 | `crew status` | 待用户决定的问题、项目页提醒、任务和讨论组、窗口、积压消息一览 |
 | `crew table` | 从已关闭实验的交付报告重新生成实验总表里的程序块；没有总表的项目会提示怎么启用 |
@@ -236,7 +237,7 @@ crew discuss D1 --members codex:gpt-6.3-astra/max,claude:opus/high,agy:gemini-4-
 
 `npm test` 包括三部分，后两部分由 `test/run.sh` 分段并行跑，约 1 分钟：
 - 截屏解析和实验总表生成的单元测试；
-- 机制自测 `test/mechanics.sh`：用 `cat` 代替 agent，覆盖 spawn、done 检查、依据变更提醒、打回存档、接续、GPU 提醒、讨论组（协调会话发起和子会话发起）、路线负责人层级（升降、派下级、上报）、决定账本和原话核对、编号和授权、结论索引、归档已结束的路线、长消息上限。单独运行时可以只跑一段：`test/mechanics.sh basic|discuss|question|subdiscuss|levels|numbers|grants|archive`；
+- 机制自测 `test/mechanics.sh`：用 `cat` 代替 agent，覆盖 spawn、done 检查、依据变更提醒、打回存档、接续、GPU 提醒、讨论组（协调会话发起和子会话发起）、路线负责人层级（升降、派下级、上报）、决定账本和原话核对、编号和授权、结论索引、归档已结束的路线、长消息上限、方向。单独运行时可以只跑一段：`test/mechanics.sh basic|discuss|question|subdiscuss|levels|numbers|grants|archive|direction|direction2|direction3`；
 - 实验总表故障自测 `test/table-faults.sh`：写表时有人在改、关闭或写表中断、缺项混过去、取代关系矛盾；
 - 实验总表自测 `test/table.sh`：不启用时什么都不加、缺项不让交付、关闭写表、旧行标取代、重复生成逐字节相同、程序块损坏不影响关闭。
 

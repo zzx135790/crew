@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { sections } from '../lib/text.mjs';
-import { cardDirection, readPage, appendTo, caseLine, readOutcome, stuckOn, directionTable, mentioned } from '../lib/direction.mjs';
+import { cardDirection, readPage, appendTo, caseLine, readOutcome, addTry, directionTable, named, sameWay } from '../lib/direction.mjs';
 
 const card = (body) => cardDirection(sections(`# T1\n\n## 方向\n${body}\n\n## 主线对应\nx\n`));
 const four = '- 方向：F1\n- 猜测：猜2\n- 结果一：学得会 → 搬到真任务\n- 结果二：学不会 → 换教法';
@@ -17,10 +17,14 @@ test('任务卡“方向”一节', () => {
   assert.match(card(four.replace('猜2', '')).issues.join(), /猜测/);
   assert.match(card(four.replace(' → 换教法', '')).issues.join(), /结果二”要写成/);
   assert.match(card(four.replace('换教法', '搬到真任务。')).issues.join(), /都做同一件事/);
+  for (const x of [`${four}\n- 猜测：猜1`, `${four}\n- 方向：不涉及`]) { assert.equal(card(x).state, 'bad'); assert.match(card(x).issues.join(), /写了两次/); }
+  assert.deepEqual(card('不涉及（整理 F1 分数）').ids, []);
+  assert.deepEqual(card('不涉及（给方向 F2 写代码）').ids, ['F2']);
+  assert.ok(sameWay(card(four), card(four.replace('换教法', '换别的教法'))) && !sameWay(card(four), card(four.replace('猜2', '猜1'))));
 });
 
-test('正文里提到的方向：不认别的编号', () => {
-  assert.deepEqual(mentioned('F1 和 F2，不是 T216-F3、F1a、OFT，也不重复 F1'), ['F1', 'F2']);
+test('正文里明说的方向：光写 F1 不算', () => {
+  assert.deepEqual(named('方向 F1、F2 和 F3，方向：F4；不是 F5 分数、方向 F6a，也不重复方向 F1', '方向'), ['F1', 'F2', 'F3', 'F4']);
 });
 
 const page = `# F1：甲
@@ -56,6 +60,7 @@ test('方向页', () => {
   assert.match(readPage(page.replace('- 猜2：看不见盘子', '')).issues.join(), /还没排除的/);
   assert.match(readPage(page.replace('猜2', '猜1')).issues.join(), /编号重复：猜1/);
   assert.match(readPage(page.replace('挪一下就不会', '')).issues.join(), /“怪事”没写/);
+  for (const [t, out] of [['看不见（排除测量误差后复核）', false], ['看不见（排除：T3）还要再查', false], ['看不见（排除：T3（见 r2））', true], ['看不见(排除: T3)', true]]) assert.equal(readPage(page.replace('看不见盘子', t)).guesses[1].out, out, t);
 });
 
 test('加一行：只动那一节', () => {
@@ -75,23 +80,27 @@ test('报告里的方向结果', () => {
   assert.equal(readOutcome('- 看到的是：没答案\n- 那个数：没动').seen, '没答案');
   assert.equal(readOutcome(undefined).issues.length, 2);
   assert.equal(readOutcome('- 看到的是：差不多\n- 那个数：').issues.length, 2);
+  for (const x of ['结果一般', '结果一、结果二、没答案', '结果一，结果二', '结果一 / 没答案', '没答案吧']) assert.equal(readOutcome(`- 看到的是：${x}\n- 那个数：没动`).seen, undefined, x);
+  for (const x of ['没答案（分不清高低）', '结果一。没有出现结果二', '结果一 学得会']) assert.equal(readOutcome(`- 看到的是：${x}\n- 那个数：没动`).issues.length, 0, x);
 });
 
 const tries = (...seen) => seen.map((x, i) => ({ id: `T${i}`, seen: { 一: '结果一', 无: '没答案' }[x], moved: '没动', at: `2026-01-0${i + 1}` }));
-test('卡住：最近两次都没答案，而且都在上次开始之后', () => {
-  const d = (list, since) => stuckOn({ state: 'active', tries: list, since });
-  assert.equal(d([]), null);
-  assert.equal(d(tries('无')), null);
-  assert.deepEqual(d(tries('一', '无', '无')).map((x) => x.id), ['T1', 'T2']);
-  assert.equal(d(tries('无', '一', '无')), null);
-  assert.equal(d(tries('无', '无'), '2026-01-01T12'), null);
-  assert.equal(stuckOn({ state: 'paused', tries: tries('无', '无') }), null);
+test('卡住：上次开始之后头一回连着两次没答案，之后不再变', () => {
+  const run = (list, d = {}) => { const x = { state: 'active', ...d }; const hit = list.map((t, i) => addTry(x, t, i + 10)); return { ...x, hit }; };
+  assert.equal(run(tries('无')).stuck, undefined);
+  const d = run(tries('一', '无', '无', '一', '无', '无'));
+  assert.deepEqual(d.stuck, { ids: ['T1', 'T2'], u: 12 });
+  assert.deepEqual(d.hit, [false, false, true, false, false, false]);
+  assert.equal(d.tries.length, 6);
+  assert.equal(run(tries('无', '一', '无')).stuck, undefined);
+  assert.equal(run(tries('无', '无'), { since: '2026-01-01T12' }).stuck, undefined);
+  assert.equal(run(tries('无', '无'), { state: 'paused' }).stuck, undefined);
 });
 
 test('总表：一个方向一行，停了的只列编号', () => {
   const all = [
     { id: 'F1', d: { title: '甲', state: 'queued' }, page: null, running: [] },
-    { id: 'F2', d: { title: '乙|丙', state: 'active', tries: tries('一', '无', '无'), q: 'Q4' }, page: readPage(page), running: ['T9'] },
+    { id: 'F2', d: { title: '乙|丙', state: 'active', tries: tries('一', '无', '无'), stuck: { ids: ['T1', 'T2'], u: 3 }, q: 'Q4' }, page: readPage(page), running: ['T9'] },
     { id: 'F3', d: { title: '丁', state: 'stopped' }, page: null, running: [] },
   ];
   const out = directionTable(all).split('\n');
