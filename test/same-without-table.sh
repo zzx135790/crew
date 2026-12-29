@@ -26,7 +26,7 @@ scenario() {   # scenario <old|new>
   tmux new-session -d -s "$S-$v" -n coord -c "$W" cat
   P=$(tmux display -p -t "$S-$v:coord" '#{pane_id}')
   r() { local who=$1 c=0; shift; echo "\$ [$who] crew $*"; if [[ $who == coord ]]; then "$crew" "$@" 2>&1 || c=$?; else CREW_TASK=$who "$crew" "$@" 2>&1 || c=$?; fi; echo "→ $c"; }
-  fillcard() { sed -i 's/^## \(目标\|主线对应\|只做\|不做\|完成标准\|停下来问\|议题\|要产出\)$/&\nx/' "$CREW_DIR/tasks/$1.md"; }
+  fillcard() { sed -i 's/^## \(目标\|主线对应\|只做\|不做\|完成标准\|停下来问\|议题\|要产出\)$/&\nx/; s/^## 方向$/&\n不涉及/' "$CREW_DIR/tasks/$1.md"; }
   fillrep() { sed -i 's/^## \(结论\|覆盖与未覆盖\|改动位置\|证据\|决定归属\|自查\)$/&\n第一轮结论/' "$CREW_DIR/results/$1.md"; }
   export TMUX_PANE=$P
   r coord init "$W/crew" --repo "$W/repo" --agent other
