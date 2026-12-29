@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # crew 机制自测：用 cat 代替真实 agent（CREW_TEST_CLI=1），不消耗任何模型额度。
 # 覆盖：spawn / done / 依据变更提醒 / reopen 保留上一轮报告 / close / 接续 spawn / GPU 重叠提醒 / 讨论组（协调会话发起、执行会话发起）/ 路线负责人层级 / 决定账本与原话核对 / 结论索引。
-# 用法：test/mechanics.sh [basic|discuss|question|subdiscuss|levels|numbers|grants|archive|direction|direction2|direction3]；不带参数按顺序全跑。各段互不依赖，npm test 用 test/run.sh 并行跑。
+# 用法：test/mechanics.sh [basic|discuss|question|subdiscuss|levels|numbers|grants|archive|direction|direction2|direction3|direction4]；不带参数按顺序全跑。各段互不依赖，npm test 用 test/run.sh 并行跑。
 set -euo pipefail
 ONLY=${1:-}
-case $ONLY in ''|basic|discuss|question|subdiscuss|levels|numbers|grants|archive|direction|direction2|direction3) ;; *) echo "没有这一段: $ONLY"; exit 2;; esac
+case $ONLY in ''|basic|discuss|question|subdiscuss|levels|numbers|grants|archive|direction|direction2|direction3|direction4) ;; *) echo "没有这一段: $ONLY"; exit 2;; esac
 part() { [[ -z $ONLY || $ONLY == "$1" ]]; }
 CREW="$(cd "$(dirname "$0")/.." && pwd)/bin/crew"
 T=$(mktemp -d "${TMPDIR:-/tmp}/crew-mech.XXXXXX")
@@ -752,7 +752,7 @@ PY
 done
 fi
 
-if part direction || part direction2 || part direction3; then
+if part direction || part direction2 || part direction3 || part direction4; then
 D=$CREW_DIR/directions
 no() { local want=$1; shift; if out=$("$CREW" "$@" 2>&1); then fail "应拒绝：$*"; fi; grep -qF -- "$want" <<<"$out" || fail "应说明“$want”: $out"; }
 # 填好一页：fillpage <F> <怪事>
@@ -869,7 +869,7 @@ rcard R7 F1; rspawn R7 >/dev/null; rcard R8 F1; rspawn R8 >/dev/null
 BEFORE=$(say 卡住之前说的)
 finish R7 没答案 没量 > "$T/o"; grep -q '方向 F1 连着 2 次没答案（R0、R7），先不开新任务' "$T/o" || fail "应说明卡住: $(cat "$T/o")"
 "$CREW" status | grep -q '^| F1 .* | 卡住，等用户定，在跑 R8 |' || fail "总表应显示卡住"
-rcard R9 F1; no '方向 F1 连着 2 次没答案，不能再开新任务。挑一次成功和一次失败的录像去问用户' spawn R9 claude --readonly
+rcard R9 F1; no '方向 F1 连着 2 次没答案，不能再开新任务，也不能让在跑的换猜测。挑一次成功和一次失败的录像去问用户' spawn R9 claude --readonly
 no '连着 2 次没答案' spawn R7 claude --readonly
 rspawn R6 >/dev/null || fail "没交付就断掉的应能接着做"; "$CREW" close R6 >/dev/null
 no '是卡住之前的话' direction F1 --start --by "$BEFORE"
@@ -945,25 +945,28 @@ go "$A" A6 A7; finish A6 没答案 没动 >/dev/null
 fill_report A7 结论; sed -i 's/^- 看到的是：$/&没答案/; s/^- 那个数：$/&没动/' "$CREW_DIR/results/A7.md"; CREW_TASK=A7 "$CREW" done >/dev/null
 cat > "$T/late.cjs" <<JS
 const fs = require('fs'), cp = require('child_process'), w = fs.writeFileSync;
-fs.writeFileSync = (p, ...a) => { const r = w(p, ...a); if (String(p).endsWith('/A5.brief.md')) { fs.writeFileSync = w; cp.execFileSync('$CREW', ['close', 'A7'], { env: { ...process.env, NODE_OPTIONS: '' } }); } return r; };
+fs.writeFileSync = (p, ...a) => { const r = w(p, ...a); if (String(p).endsWith('/results/A5.md')) { fs.writeFileSync = w; cp.execFileSync('$CREW', ['close', 'A7'], { env: { ...process.env, NODE_OPTIONS: '' } }); } return r; };
 JS
 if out=$(NODE_OPTIONS="--require $T/late.cjs" "$CREW" spawn A5 claude 2>&1); then fail "中途卡住应拒绝"; fi
 grep -q '连着 2 次没答案' <<<"$out" && [[ $(dec tasks.A5) == null && ! -e $CREW_DIR/worktrees/A5 ]] || fail "不应登记、不应留目录: $out"
 tmux list-windows -t "$S" -F '#W' | grep -q A5 && fail "不应开窗口"
+rcard A0 "$A"; stop "$A"; "$CREW" direction "$A" --start --by "$(say 接着做甲)" >/dev/null
+both "$T/two" spawn A0 claude --readonly -- spawn A0 claude --readonly
+[[ $OKS == 1 && $(tmux list-windows -t "$S" -F '#W' | grep -c '^A0-') == 1 ]] && cat "$T"/two.? | grep -q 'A0 刚被另一处启动了' || fail "同一个任务同时启动两次只应开一个: $(cat "$T"/two.?)"
+"$CREW" close A0 >/dev/null
 N=$(dec seq.Q); both "$T/ask" direction "$A" --ask 甲 --good "$T/g.mp4" --bad "$T/b.mp4" -- direction "$A" --ask 乙 --good "$T/g.mp4" --bad "$T/b.mp4"
 [[ $OKS == 1 && $(dec seq.Q) == $((N + 1)) && $(dec "directions.$A.q") == "\"Q$((N + 1))\"" ]] || fail "同时问只应登记一个: $(cat "$T"/ask.?)"
 
-# 3. --by：要用那个问题的答复；没答的不能绕过；改状态之前记的都算旧话；明显否定的不能开始；只认真的代批标记
+# 3. --by：要用那个问题的答复；没答的不能绕过；改状态之前记的都算旧话；不从字眼猜同没同意；只认真的代批标记
 Q=Q$((N + 1)); no "$Q 用户还没答" direction "$A" --start --by "$(say 说的是别的方向)"; [[ $(dec "directions.$A.q") == "\"$Q\"" ]] || fail "没答的问题不应清掉"
 NO=$("$CREW" decide 先放着 --for "$Q" --no | uid); no "--scope 写明更正 $NO" direction "$A" --pause --by "$NO"
 no "$Q 的答复是 $NO" direction "$A" --pause --by "$(say 放一放)"
 U=$("$CREW" decide 先放着 --scope "$A 放一放，更正 $NO" | uid); "$CREW" direction "$A" --pause --by "$U" >/dev/null || fail "更正后应能放一放"
 U1=$(say 现在开始); U2=$(say 改主意了); "$CREW" direction "$A" --start --by "$U1" >/dev/null; no '是上次改状态之前的话' direction "$A" --pause --by "$U2"
 "$CREW" direction "$A" --pause --by "$(say 停一下)" >/dev/null
-for x in 不同意启动 别做这个 '先不做。'; do no '看着像没有同意' direction "$A" --start --by "$(say "$x")"; done
-no '看着像没有同意' direction "$A" --start --by "$("$CREW" decide 就这样 --scope 暂缓这个方向 | uid)"
 no '是代批' direction "$A" --start --by "$(say '【协调会话代批，非用户原话】可以')"
 "$CREW" direction "$A" --start --by "$(say 我同意开始，后续训练不要代批)" >/dev/null || fail "话里提到代批的不应拒绝"
+"$CREW" direction "$A" --start --by "$(say 别停，换个猜测继续做)" >/dev/null || fail "“别停”是要接着做"
 go "$A" A8 A9; finish A8 没答案 没动 >/dev/null; finish A9 没答案 没动 >/dev/null; Q=$(ask "$A" | tee "$T/o" | grep -o 'Q[0-9]*' | head -1); grep -q '选放一放也是答复，不加 --no' "$T/o" || fail "提问时应说清怎么记"
 U=$(say 换猜测吧); "$CREW" decide --for "$Q" --as "$U" >/dev/null; "$CREW" direction "$A" --start --by "$U" >/dev/null || fail "补挂的答复应能用"
 
@@ -976,6 +979,41 @@ no '连着 2 次没答案' spawn B2 claude --readonly
 cp "$CREW_DIR/tasks/B3.md" "$T/b3"; sed -i '/^## 方向$/d; /^- 方向：/d; /^- 猜测：/d; /^- 结果[一二]：/d' "$CREW_DIR/tasks/B3.md"; no '没有“## 方向”一节' spawn B3 claude --readonly
 sed 's/^# B3/# B4/' "$T/b3" > "$CREW_DIR/tasks/B4.md"; no '连着 2 次没答案' spawn B4 claude --readonly
 stop "$A"
+fi
+
+if part direction4; then
+clear_dirs
+# 4（续）. 卡住后：断掉的、在跑的、打回的都不能趁机换去验证别的猜测；猜测没换的照常
+A=$(mk 甲)
+sed -i 's/^- 猜1：在背$/&\n- 猜3：看得见但不会比/' "$D/$A.md"
+go "$A" B5 B6 B7 B8 B9; "$CREW" close B5 >/dev/null; finish B8 没答案 没动 >/dev/null; finish B9 没答案 没动 >/dev/null
+for i in B5 B6 B7; do sed -i 's/^- 猜测：猜1$/- 猜测：猜3/' "$CREW_DIR/tasks/$i.md"; done
+no '不能让在跑的换猜测' spawn B5 claude --readonly; no '不能让在跑的换猜测' rebrief B6; no '不能让在跑的换猜测' reopen B7 换猜测
+[[ $(dec tasks.B6.way.guess) == '"猜1"' ]] || fail "拒绝后归属不应变"
+sed -i 's/^- 猜测：猜3$/- 猜测：猜1/' "$CREW_DIR"/tasks/B[56].md; rspawn B5 >/dev/null && "$CREW" rebrief B6 >/dev/null || fail "猜测没换的应照常"
+stop "$A"
+
+# 两件事撞在一起：先写进状态的算数。held <命令…>：让它停在锁外，这时用 node 改 crew.json，再放行
+held() {
+  local js=$1; shift; mkdir "$CREW_DIR/.state.lock"; "$@" > "$T/o" 2>&1 & local p=$!; sleep 1
+  node -e 'const fs=require("fs"),f=process.argv[1],s=JSON.parse(fs.readFileSync(f));eval(process.argv[2]);fs.writeFileSync(f,JSON.stringify(s,null,2)+"\n")' "$CREW_DIR/crew.json" "$js"
+  rmdir "$CREW_DIR/.state.lock"; if wait $p; then return 0; else return 1; fi
+}
+A=$(mk 戊); G=$(mk 己); go "$A" H1 H2 H3
+for i in H1 H2; do sed -i "s/^- 方向：$A/- 方向：$G/" "$CREW_DIR/tasks/$i.md"; done
+if held "s.directions.$G.stuck={ids:['x'],u:0}" "$CREW" rebrief H1; then fail "等锁时方向卡住了，改挂应拒绝"; fi; grep -q '连着 2 次没答案' "$T/o" || fail "改挂: $(cat "$T/o")"
+if held '' "$CREW" reopen H2 换方向; then fail "方向卡住了，打回时改挂应拒绝"; fi
+[[ $(dec tasks.H1.way.dir) == "\"$A\"" && $(dec tasks.H2.way.dir) == "\"$A\"" ]] || fail "拒绝后归属不应变"
+fill_report H3 结论; sed -i 's/^- 看到的是：$/&没答案/; s/^- 那个数：$/&没动/' "$CREW_DIR/results/H3.md"
+if held "s.tasks.H3.way.dir='$G';s.tasks.H3.way.ids=['$G']" env CREW_TASK=H3 "$CREW" done; then fail "核对报告时改挂了，应请它重交"; fi
+grep -q '这次没有交付' "$T/o" && [[ $(dec tasks.H3.state) == '"running"' ]] || fail "交付: $(cat "$T/o")"
+[[ ! -e $CREW_DIR/.state.lock ]] || fail "拒绝后不应留着锁"
+stop "$A"; "$CREW" direction "$G" --stop --by "$(say 停掉)" >/dev/null
+
+# 开工后才补标“是实验”、却没挂方向的：重发、打回、交付都拦
+card M1; "$CREW" spawn M1 claude --readonly >/dev/null; printf '\n## 是不是实验\n是\n' >> "$CREW_DIR/tasks/M1.md"
+no '不能写“不涉及”' rebrief M1; no '不能写“不涉及”' reopen M1 补方向; fill_report M1 结论
+if out=$(CREW_TASK=M1 "$CREW" done 2>&1); then fail "没挂方向的实验不应能交付"; fi; grep -q '却没有挂方向' <<<"$out" || fail "应说明没挂方向: $out"
 
 fi
 
