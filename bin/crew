@@ -11,7 +11,7 @@ import {
   stripAnsi, inputText, boxEmpty, hasDialog, dialogClosableByEsc, isBusy, pickOption,
   sections, findSection, firstLine, cutSection,
 } from '../lib/text.mjs';
-import { buildCli, healthFor, healthLine, guardActor, instanceTag, guardTransition, prepareRotation, phases, rotationAt } from '../lib/lifecycle.mjs';
+import { CLEAR, coordPhases, buildCli, healthFor, healthLine, guardActor, instanceTag, guardTransition, prepareRotation, phases, rotationAt } from '../lib/lifecycle.mjs';
 import { listSkills } from '../lib/skills.mjs';
 import { SECTIONS as HARD_SECTIONS, pickConstraints, sectionsFor, roleOf, isReview, leftNote } from '../lib/constraints.mjs';
 import { parseModels, modelProblem, shownModel, shownNote } from '../lib/agymodel.mjs';
@@ -65,6 +65,8 @@ const USAGE = `用法: crew <命令>
                                   仅原 pane 已消失时，核验原窗口后在邻格旁后台补建
   rotate <ID> --sleep R编号       协调者让已交接且无未决事项的守门者休眠，收到 judge 请求自动唤醒
   rotate <ID> --accept R编号      新会话核对资料和 pending 后接管，恢复投递
+  rotate coord                    协调会话自己换新会话：先写交接，再 --ready R编号；窗口空下来后 crew 清空对话，
+                                  新会话 --accept R编号 接管。接管前都可以 --cancel R编号
   rebrief <ID>                    按当前规则重写开工包，通知会话重读（长期会话用）
   reopen <ID> <原因>              打回：把原因发回原窗口，状态改回 running
   close <ID> [--keep-window] [--archive]
@@ -619,7 +621,7 @@ function flush(dir, to) {
       const now = new Date();
       fs.utimesSync(`${box}.lock`, now, now);
       const st = readState(dir);
-      const rotation = st.tasks[to]?.rotation;
+      const rotation = (to === 'coord' ? st.coord : st.tasks[to])?.rotation;
       if (rotation && rotation.phase !== 'preparing') {
         fs.writeFileSync(`${box}.status`, `rotation ${nowIso()}\n`);
         return { sent, left: files.length - sent, why: 'rotation' };
@@ -692,18 +694,20 @@ const WHY = {
   shell: '对方窗口里只有 shell、没有在跑 agent（打进去会被当成命令执行），已排队；在那个窗口启动 claude/codex/agy 后自动送达',
 };
 
+function inline(dir, agent, header, body) {
+  const oneLine = body.replace(/\s*\n\s*/g, ' / ');
+  if (`${header} ${oneLine}`.length <= (INLINE_LIMIT[agent] || INLINE_DEFAULT)) return `${header} ${oneLine}`;
+  const mdir = path.join(dir, 'messages');
+  fs.mkdirSync(mdir, { recursive: true });
+  const f = path.join(mdir, `${Date.now()}-${header.replace(/[^A-Za-z0-9_-]+/g, '_')}.md`);
+  fs.writeFileSync(f, body + '\n');
+  return `${header} 消息较长，全文见 ${f} 。开头：${[...oneLine].slice(0, INLINE_HEAD).join('')}…`;
+}
+
 function post(dir, to, header, body) {
   body = String(body).trim();
   if (!body) die('消息为空');
-  let text;
-  const oneLine = body.replace(/\s*\n\s*/g, ' / ');
-  if (`${header} ${oneLine}`.length > (INLINE_LIMIT[target(readState(dir), to).agent] || INLINE_DEFAULT)) {
-    const mdir = path.join(dir, 'messages');
-    fs.mkdirSync(mdir, { recursive: true });
-    const f = path.join(mdir, `${Date.now()}-${header.replace(/[^A-Za-z0-9_-]+/g, '_')}.md`);
-    fs.writeFileSync(f, body + '\n');
-    text = `${header} 消息较长，全文见 ${f} 。开头：${[...oneLine].slice(0, INLINE_HEAD).join('')}…`;
-  } else text = `${header} ${oneLine}`;
+  const text = inline(dir, target(readState(dir), to).agent, header, body);
   const box = outbox(dir, to);
   fs.mkdirSync(box, { recursive: true });
   const f = path.join(box, `${Date.now()}-${randomBytes(3).toString('hex')}.txt`);
@@ -1271,6 +1275,18 @@ function bindOldTask(dir, t, id) {
   return t.binding;
 }
 
+// 窗格里不属于平台自己的进程，多半是后台作业
+function strayJobs(processes, agent, test) {
+  return processes.slice(1).filter(([pid, comm]) => {
+    if (test) return comm !== 'cat';
+    if (platformHelper(pid, processes[0][0], agent)) return false; // 平台自带的 MCP 服务，跟着窗格一起关
+    // node 可能是模型的启动器，也可能是另一个后台作业。只认启动脚本本身。
+    if (comm !== 'node') return guessAgent(comm) !== agent;
+    const argv = spawnSync('ps', ['-p', String(pid), '-o', 'args='], { encoding: 'utf8' }).stdout || '';
+    return guessAgent(argv.trim().split(/\s+/)[1] || '') !== agent;
+  }).map(([, comm]) => comm);
+}
+
 function checkIdle(t, p) {
   if (process.env.TMUX_PANE === p.pane) throw new Error('请从目标 pane 之外切换');
   if (p.dead) return;
@@ -1288,14 +1304,7 @@ function checkIdle(t, p) {
       !boxEmpty(esc, t.agent)))) {
     throw new Error('可能有草稿、对话框、任务未结束或输入框不可见，请核对后重试');
   }
-  // node 可能是模型的启动器，也可能是另一个后台作业。只认启动脚本本身。
-  const unknown = processes.slice(1).filter(([pid, comm]) => {
-    if (test) return comm !== 'cat';
-    if (platformHelper(pid, processes[0][0], t.agent)) return false; // 平台自带的 MCP 服务，跟着窗格一起关
-    if (comm !== 'node') return guessAgent(comm) !== t.agent;
-    const argv = spawnSync('ps', ['-p', String(pid), '-o', 'args='], { encoding: 'utf8' }).stdout || '';
-    return guessAgent(argv.trim().split(/\s+/)[1] || '') !== t.agent;
-  }).map(([, comm]) => comm);
+  const unknown = strayJobs(processes, t.agent, test);
   if (unknown.length || procs.length < 2) throw new Error(`存在后台作业或进程归属不明，未切换：${unknown.join(' ')}`);
 }
 
@@ -1515,7 +1524,156 @@ function acceptRotation(dir, id, key) {
   post(dir, result.to, `[crew ${id} 接班 ${key}]`, `已接管并恢复投递。${result.withheld ? '需重新核实授权 ' + result.withheld.join('、') : ''}`);
 }
 
+// ---------- 协调会话自己换新会话 ----------
+const coordProgress = (dir) => path.join(dir, 'results', 'coord.progress.md');
+const COORD_LINES = 40;
+
+function rotateCoord(op, key, extra) {
+  if (extra.length || (op && (!['--ready', '--cancel', '--accept'].includes(op) || !/^R\d+$/.test(key)))) die('用法: crew rotate coord [--ready R编号 | --cancel R编号 | --accept R编号]');
+  const dir = crewDir();
+  if (me() !== 'coord') throw new Error('只有协调会话能给自己换新会话');
+  const at = (s) => {
+    const r = s.coord.rotation;
+    if (!r || r.key !== key) throw new Error('轮换编号不符或已结束，请看 crew status');
+    return r;
+  };
+  if (op === '--cancel') {
+    withMailbox(dir, 'coord', () => updateState(dir, (s) => { at(s); delete s.coord.rotation; }));
+    log(dir, { type: 'rotation', id: 'coord', key, action: 'cancel' });
+    console.log(`${key} 已取消，接着干。排队的消息会照常送来`);
+    return resumeDelivery(dir, 'coord');
+  }
+  const st = readState(dir);
+  if (op === '--accept' && !st.coord.rotation && st.coord.lastRotation === key) { console.log(`${key} 已接管，未重复变更`); return; }
+  // 只认协调窗口里的那个会话：别的终端也会被当成 coord
+  const agent = liveAgent(st.coord.pane, st.coord.agent);
+  const session = sessionOf(process.env, agent);
+  if (!session || !isCoordSession(dir, st, session)) throw new Error('请由协调窗口里的会话自己运行；认不出会话的，照 coord-rotate.md 手动换');
+  const crew = `CREW_DIR=${q(dir)} ${CREW_CMD}`;
+  const file = coordProgress(dir);
+  if (!op) {
+    const made = updateState(dir, (s) => {
+      if (s.coord.rotation) return null;
+      s.seq ||= {};
+      const k = 'R' + (s.seq.R = (s.seq.R || 0) + 1);
+      s.coord.rotation = { key: k, by: 'coord', phase: 'preparing', requestedAt: nowIso() };
+      return k;
+    });
+    if (!made) { const r = st.coord.rotation || readState(dir).coord.rotation; console.log(`${r.key} ${coordPhases[r.phase]}，未重复发起`); return; }
+    log(dir, { type: 'rotation', id: 'coord', by: 'coord', key: made, action: 'request' });
+    console.log(`${made} 已登记。新会话只看得到文件，所以依次做完：
+1. 用户说过、还没记账的决定，用 decide 逐字补记。项目页、任务卡、你带的方向页里过时的现状改对。
+2. 覆盖写 ${file}（1–${COORD_LINES} 行）：每个在跑的任务在等什么；还没处理的提问和交付；等用户定的事，附 Q 编号；用户最近纠正过你什么，附 U 编号；答应了还没做的；只在你脑子里的判断和下一步。
+3. 自己核对：只看这份文件和项目页，能不能接着干。没有后台作业，用户也没有谈到一半的事，就跟用户说一声要换新会话，运行 ${crew} rotate coord --ready ${made}，然后马上结束本轮。
+先不换了：${crew} rotate coord --cancel ${made}`);
+    return;
+  }
+  if (op === '--ready') {
+    withMailbox(dir, 'coord', () => updateState(dir, (s) => {
+      const r = at(s);
+      if (r.phase !== 'preparing') throw new Error(`${key} ${coordPhases[r.phase]}，不用再交接`);
+      const text = fs.existsSync(file) ? read(file).trim() : '';
+      if (!text || text.split(/\r?\n/).length > COORD_LINES) throw new Error(`请先覆盖写 1–${COORD_LINES} 行交接到 ${file}`);
+      if (fs.statSync(file).mtimeMs < Date.parse(r.requestedAt)) throw new Error(`${file} 是这次轮换之前写的，请按现在的情况重写`);
+      Object.assign(r, { phase: 'ready', from: session.id });
+    }));
+    log(dir, { type: 'rotation', id: 'coord', key, action: 'ready' });
+    spawn(process.execPath, [BIN, '_rotate', key], { detached: true, stdio: 'ignore', env: { ...process.env, CREW_DIR: dir } }).unref();
+    console.log(`${key} 已交接，新消息先排队。现在就结束本轮，不要再做别的。
+窗口空下来约 20 秒后，crew 会清空对话，换新会话接手。用户在打字会一直等；这期间又开始了新一轮对话，会自动取消。`);
+    return;
+  }
+  updateState(dir, (s) => {
+    const r = at(s);
+    if (r.phase === 'preparing') throw new Error(`${key} 还没交接`);
+    if (r.from === session.id) throw new Error(`这还是旧会话，对话没有清空。要接着用旧会话就 --cancel ${key}`);
+    s.coord.agent = agent;
+    s.coord.health = healthFor();
+    s.coord.lastRotation = key;
+    delete s.coord.rotation;
+  });
+  markFresh(dir, 'coord', session.id);
+  log(dir, { type: 'rotation', id: 'coord', key, action: 'accept', from: st.coord.rotation?.from });
+  console.log(`${key} 接管成功，排队的消息会接着送来。用几句话告诉用户：现在在跑什么、哪些等用户定、交接里哪里对不上`);
+  resumeDelivery(dir, 'coord');
+}
+
+const COORD_WHY = {
+  busy: '窗口一直在忙', dialog: '窗口里开着对话框', typing: '输入框里有字，或看不清输入框', reading: '有人在翻看窗口', size: '屏幕没画对',
+  shell: '窗口里没有在跑 agent', jobs: '窗口里还有后台作业',
+};
+// 现在不能清空的原因，null 是可以。每一项宁可多等：清空以后，没写进文件的就没了
+function coordBusy(pane, agent) {
+  if (!paneAlive(pane)) return 'dead';
+  const processes = paneProcs(pane, true);
+  const test = process.env.CREW_TEST_CLI && processes.some(([, c]) => c === 'cat');
+  if (isBusy(stripAnsi(capture(pane, true)))) return 'busy';
+  const why = blocked(pane, agent, !test);
+  if (why) return why;
+  if (tmux('display', '-p', '-t', pane, '#{pane_in_mode}') !== '0') return 'reading';
+  if (!test && sizeOff(pane)) return 'size';
+  return strayJobs(processes, agent, test).length ? 'jobs' : null;
+}
+
+// 后台进程：等旧会话那一轮结束、窗口连着空 10 次，再清空并交代新会话接管
+function cmdRotateDaemon([key]) {
+  const dir = crewDir();
+  const quick = !!process.env.CREW_TEST_CLI;
+  const step = quick ? 200 : 2000;
+  const now = () => { const s = readState(dir); return s.coord.rotation?.key === key ? s.coord : null; };
+  const { pane, agent: recorded } = readState(dir).coord;
+  const agent = liveAgent(pane, recorded);
+  const giveUp = (why) => {
+    const mine = updateState(dir, (s) => {
+      if (s.coord.rotation?.key !== key || s.coord.rotation.phase !== 'ready') return false;
+      delete s.coord.rotation;
+      return true;
+    });
+    if (!mine) return;
+    log(dir, { type: 'rotation', id: 'coord', key, action: 'give-up', why });
+    post(dir, 'coord', `[crew 轮换 ${key} 没换成]`, `${why}，已取消，对话没有清空，接着干就行。等手上的事告一段落再重新 crew rotate coord`);
+  };
+  const deadline = Date.now() + (quick ? 15000 : 30 * 60 * 1000);
+  let calm = 0; let rested = false; let redrawn = false;
+  while (calm < 10) {
+    sleep(step);
+    if (now()?.rotation.phase !== 'ready') return;
+    const why = coordBusy(pane, agent);
+    if (why === 'dead') return giveUp('协调窗口已不存在');
+    if (why === 'busy' && rested) return giveUp('交接之后窗口里又开始了新一轮对话');
+    if (Date.now() > deadline) return giveUp(COORD_WHY[why] || '窗口一直没有空够时间');
+    if (why === 'size' && !redrawn) { redrawn = true; redraw(pane); }
+    calm = why ? 0 : calm + 1;
+    if (calm >= 3 && !rested) { rested = true; log(dir, { type: 'rotation', id: 'coord', key, action: 'idle' }); }
+  }
+  // 和投递用同一把锁，不会和正在输入的消息混在一起
+  const cleared = withMailbox(dir, 'coord', () => {
+    if (coordBusy(pane, agent)) return false;
+    const mine = updateState(dir, (s) => s.coord.rotation?.key === key && s.coord.rotation.phase === 'ready' && !!(s.coord.rotation.phase = 'starting'));
+    if (mine) typeLine(pane, agent, CLEAR[agent]);
+    return mine;
+  });
+  if (!cleared) return giveUp('正要清空时窗口又有动静');
+  log(dir, { type: 'rotation', id: 'coord', key, action: 'clear' });
+  const crew = `CREW_DIR=${q(dir)} ${CREW_CMD}`;
+  const first = inline(dir, agent, `[crew 接班 ${key}]`, `你是这个项目的协调会话，刚换了新会话，旧对话已清空。先完整读 ${path.join(PKG, 'SKILL.md')} 、${coordProgress(dir)} 和 ${path.join(dir, 'PROJECT.md')} 的公共各节，运行 ${crew} pending coord 和 ${crew} status 核对，再运行 ${crew} rotate coord --accept ${key}。接管前不派任务、不批事情。这是 crew 通知。`);
+  const until = Date.now() + (quick ? 15000 : 10 * 60 * 1000);
+  for (;;) {
+    sleep(step);
+    if (now()?.rotation.phase !== 'starting') return;
+    if (!coordBusy(pane, agent)) break;
+    if (Date.now() > until) {
+      updateState(dir, (s) => { if (s.coord.rotation?.key === key) s.coord.rotation.error = `没能发出接班说明，请在协调窗口里说：读 ${coordProgress(dir)}，再运行 ${crew} rotate coord --accept ${key}`; });
+      return;
+    }
+  }
+  updateState(dir, (s) => { if (s.coord.rotation?.key === key) s.coord.rotation.phase = 'waiting'; });
+  typeLine(pane, agent, first);
+  log(dir, { type: 'rotation', id: 'coord', key, action: 'brief' });
+}
+
 function cmdRotate([name, op, key, ...extra]) {
+  if (name === 'coord') return rotateCoord(op, key, extra);
   const id = checkId(name);
   const dir = crewDir();
   const who = me();
@@ -2824,6 +2982,8 @@ function cmdStatus() {
   for (const w of [...projectWarnings(dir), ...(wrong ? [wrongJudgeText(st, wrong)] : [])]) console.log(`提醒：${w}`);
   if (hasTable(dir)) for (const w of tableWarnings(dir)) console.log(`提醒：${w}`);
   console.log(`协作目录 ${dir}\ntmux 会话 ${st.session}\n协调窗口 ${st.coord.pane}（${st.coord.agent}）${paneAlive(st.coord.pane) ? '' : ' 已不存在！请在新的协调窗口里重新 crew init'} ${pending('coord')}`);
+  const turn = st.coord.rotation;
+  if (turn) console.log(`  coord · ${turn.key} ${coordPhases[turn.phase]}${turn.error ? '｜' + turn.error : ''}`);
   if (st.coord.health) console.log(`  ${healthLine(st.coord.health, process.stdout.isTTY)}`);
   for (const [g, d] of Object.entries(st.discussions || {})) {
     if (d.phase === 'closed') continue;
@@ -3150,7 +3310,8 @@ function resendRules() {
   const who = me();
   const t = st.tasks[who];
   if (who !== 'coord' && (!t || t.state === 'closed')) return;
-  if (t?.rotation && t.rotation.phase !== 'preparing') return; // 交接中只看接班说明
+  const turn = who === 'coord' ? st.coord.rotation : t.rotation;
+  if (turn && turn.phase !== 'preparing') return; // 交接中只看接班说明
   const session = sessionOf(process.env, who === 'coord' ? st.coord.agent : t.agent);
   if (!session || (who === 'coord' && !isCoordSession(dir, st, session))) return;
   const { what, commit } = due(dir, who, session);
@@ -3173,14 +3334,14 @@ function cmdRules() {
 
 const table = {
   init: cmdInit, rotate: cmdRotate, judge: cmdJudge, new: cmdNew, spawn: cmdSpawn, lead: cmdLead, rebrief: cmdRebrief, reopen: cmdReopen, close: cmdClose,
-  discuss: cmdDiscuss, ask: cmdAsk, reply: cmdReply, done: cmdDone, decide: cmdDecide, send: cmdSend, status: cmdStatus, pending: cmdPending, table: cmdTable, direction: cmdDirection, skills: cmdSkills, rules: cmdRules, _flush: cmdFlushDaemon,
+  discuss: cmdDiscuss, ask: cmdAsk, reply: cmdReply, done: cmdDone, decide: cmdDecide, send: cmdSend, status: cmdStatus, pending: cmdPending, table: cmdTable, direction: cmdDirection, skills: cmdSkills, rules: cmdRules, _flush: cmdFlushDaemon, _rotate: cmdRotateDaemon,
 };
 if (!cmd || cmd === 'help' || cmd === '-h' || cmd === '--help') { console.log(USAGE); process.exit(0); }
 if (!table[cmd]) die(`未知命令 ${cmd}\n\n${USAGE}`);
 // 这几个不附：init 刚登记完，skills 可以不在项目里跑；其余命令走到成功退出时，协作目录一定已经找到
-if (!['init', 'skills', 'rules', '_flush'].includes(cmd)) process.on('exit', (code) => { if (!code) try { resendRules(); } catch {} });
+if (!['init', 'skills', 'rules', '_flush', '_rotate'].includes(cmd)) process.on('exit', (code) => { if (!code) try { resendRules(); } catch {} });
 try {
-  if (!['status', 'skills', 'pending', 'rules', '_flush'].includes(cmd) && !(cmd === 'judge' && rest.length === 1 && /^J\d+$/.test(rest[0])) && (cmd !== 'init' || process.env.CREW_TASK)) {
+  if (!['status', 'skills', 'pending', 'rules', '_flush', '_rotate'].includes(cmd) && !(cmd === 'judge' && rest.length === 1 && /^J\d+$/.test(rest[0])) && (cmd !== 'init' || process.env.CREW_TASK)) {
     caller = me();
     if (caller === 'coord' && process.env.CREW_INSTANCE) die('有实例编号，缺少正确的任务身份，请按开工包带齐前缀');
     checkWriter(readState(crewDir()));

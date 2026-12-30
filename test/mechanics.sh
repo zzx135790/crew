@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # crew 机制自测：用 cat 代替真实 agent（CREW_TEST_CLI=1），不消耗任何模型额度。
 # 覆盖：spawn / done / 依据变更提醒 / reopen 保留上一轮报告 / close / 接续 spawn / GPU 重叠提醒 / 讨论组（协调会话发起、执行会话发起）/ 路线负责人层级 / 决定账本与原话核对 / 结论索引。
-# 用法：test/mechanics.sh [basic|discuss|question|subdiscuss|levels|numbers|grants|archive|direction|direction2|direction3|direction4|rules|roles]；不带参数按顺序全跑。各段互不依赖，npm test 用 test/run.sh 并行跑。
+# 用法：test/mechanics.sh [basic|discuss|question|subdiscuss|levels|numbers|grants|archive|direction|direction2|direction3|direction4|rules|roles|coord]；不带参数按顺序全跑。各段互不依赖，npm test 用 test/run.sh 并行跑。
 set -euo pipefail
 ONLY=${1:-}
-case $ONLY in ''|basic|discuss|question|subdiscuss|levels|numbers|grants|archive|direction|direction2|direction3|direction4|rules|roles) ;; *) echo "没有这一段: $ONLY"; exit 2;; esac
+case $ONLY in ''|basic|discuss|question|subdiscuss|levels|numbers|grants|archive|direction|direction2|direction3|direction4|rules|roles|coord) ;; *) echo "没有这一段: $ONLY"; exit 2;; esac
 part() { [[ -z $ONLY || $ONLY == "$1" ]]; }
 CREW="$(cd "$(dirname "$0")/.." && pwd)/bin/crew"
 T=$(mktemp -d "${TMPDIR:-/tmp}/crew-mech.XXXXXX")
@@ -1236,4 +1236,53 @@ sed -i '/^### /d' "$CREW_DIR/PROJECT.md"; card W4; "$CREW" spawn W4 codex > "$T/
 for n in $ALL; do grep -q "^- 给$n的\$" "$B/W4.brief.md" || fail "旧项目页应整份发，少了 $n"; done
 fi
 
+if part coord; then
+# 协调会话自己换新会话。窗口里是 cat：打进去的字会原样回显，会话编号由测试给
+"$CREW" init "$CREW_DIR" --pane "$P" --agent claude >/dev/null
+co() { local sid=$1; shift; TMUX_PANE=$P CLAUDE_CODE_SESSION_ID=$sid "$CREW" "$@" > "$T/o" 2>&1; }
+F=$CREW_DIR/results/coord.progress.md
+phase() { node -e 'const s=require(process.argv[1]); console.log(s.coord.rotation?.phase||"无")' "$CREW_DIR/crew.json"; }
+until_() { local i; for i in $(seq 120); do "$@" && return 0; sleep 0.2; done; return 1; }
+is() { [[ $(phase) == "$1" ]]; }
+seen() { tmux capture-pane -p -J -t "$P" | grep -q -- "$1"; }
+fresh() { tmux send-keys -t "$P" C-u; sleep 0.2; tmux send-keys -t "$P" -R; tmux clear-history -t "$P"; } # 先清掉没回车的字，不然 cat 过后又回显
+card T1; "$CREW" spawn T1 codex >/dev/null
+if CLAUDE_CODE_SESSION_ID=x TMUX_PANE=%99999 "$CREW" rotate coord > "$T/o" 2>&1; then fail "别的窗口不能替协调会话换"; fi
+if CREW_TASK=T1 "$CREW" rotate coord > "$T/o" 2>&1; then fail "子会话不能换协调会话"; fi
+echo 旧交接 > "$F"; sleep 0.1
+co old rotate coord; grep -q 'R1 已登记' "$T/o" || fail "登记: $(cat "$T/o")"
+co old rotate coord; grep -q '未重复发起' "$T/o" || fail 重复登记
+if co old rotate coord --ready R1; then fail "旧交接应拒绝"; fi; grep -q '之前写的' "$T/o" || fail "$(cat "$T/o")"
+seq 41 > "$F"; if co old rotate coord --ready R1; then fail "超过 40 行应拒绝"; fi
+co old decide 可以 --scope 交接前照常记账; echo 新交接 > "$F"
+# 交接后消息排队；等空下来，清空，再发接班说明
+co old rotate coord --ready R1 || fail "$(cat "$T/o")"
+CREW_TASK=T1 "$CREW" ask 交接时的问题 | grep -q 交接中 || fail "交接中应排队"
+if co old new T9 x; then fail "交接后旧会话不能再操作"; fi; grep -q 'cancel R1' "$T/o" || fail "$(cat "$T/o")"
+"$CREW" status | grep -q 'coord · R1' || fail "status 应显示"
+until_ is waiting || fail "没清空: $(phase)"; until_ seen '接班 R1' || fail 没发接班说明
+tmux capture-pane -p -J -t "$P" > "$T/pane"; grep -q '^/clear' "$T/pane" || fail 没输入清空命令
+! grep -q 交接时的问题 "$T/pane" || fail "接管前不该送消息"
+if co old rotate coord --accept R1; then fail "旧会话不能接管"; fi; grep -q 还是旧会话 "$T/o" || fail "$(cat "$T/o")"
+if co new new T9 x; then fail "接管前新会话不能操作"; fi
+co new pending coord && grep -q '交接时的问题' "$T/o" || fail 待办
+co new rotate coord --accept R1 || fail "$(cat "$T/o")"; is 无 || fail 没结束
+until_ seen 交接时的问题 || fail "接管后应送出排队的消息"
+co new rotate coord --accept R1; grep -q 未重复 "$T/o" || fail 重复接管
+co new new T9 x || fail "接管后应能操作"
+# 正在忙、有草稿都等；等过了头自动取消，说明原因，对话没动
+fresh; tmux send-keys -t "$P" -l '❯ 用户的草稿'
+co new rotate coord; echo 交接二 > "$F"; co new rotate coord --ready R2; sleep 2.5; is ready || fail "有草稿应等着: $(phase)"
+! seen /clear || fail "有草稿不能清空"
+until_ is 无 || fail "到时应取消"; fresh
+until_ seen '没换成.*输入框里有字' || fail "应说明没换成的原因"
+# 空下来以后又开始新一轮：取消
+fresh; co new rotate coord; echo 交接三 > "$F"; co new rotate coord --ready R3; until_ grep -q '"R3","action":"idle"' "$CREW_DIR/log.jsonl" || fail 没等到空闲; tmux send-keys -t "$P" -l 'esc to interrupt'
+until_ is 无 || fail "新一轮对话应取消"; ! seen /clear || fail "不该清空"; fresh
+until_ seen '新一轮对话' || fail "应说明取消原因"
+# 用户叫停；重新 init 也算作废
+co new rotate coord; co new rotate coord --cancel R4; is 无 || fail 取消
+co new rotate coord; "$CREW" init "$CREW_DIR" --pane "$P" --agent claude >/dev/null; is 无 || fail "重新绑定应清掉轮换"
+echo "协调会话换会话: 通过"
+fi
 echo "mechanics${ONLY:+ $ONLY}: 全部通过"

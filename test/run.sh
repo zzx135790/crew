@@ -6,7 +6,7 @@ L=$(mktemp -d "${TMPDIR:-/tmp}/crew-run.XXXXXX")
 trap 'rm -rf "$L"' EXIT
 names=(); pids=()
 start() { local n=$1; shift; timeout 300 "$@" > "$L/$n" 2>&1 & names+=("$n"); pids+=($!); }
-for p in basic discuss question subdiscuss levels numbers grants archive direction direction2 direction3 direction4 rules roles; do start "mechanics-$p" "$D/mechanics.sh" "$p"; done
+for p in basic discuss question subdiscuss levels numbers grants archive direction direction2 direction3 direction4 rules roles coord; do start "mechanics-$p" "$D/mechanics.sh" "$p"; done
 start table "$D/table.sh"
 start wake node "$D/rotation-probe.mjs" --check-wake
 start judge node "$D/rotation-probe.mjs" --check-judge

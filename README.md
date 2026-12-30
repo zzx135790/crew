@@ -127,7 +127,7 @@ crew help
 - 上级用 `crew pending T3` 看未答的普通提问 A、用户问题 Q、下级交付、审批、裁决 J 和方向。普通问题用 `crew reply A1 "答复"`，通知中断可核对后加 `--resend`。普通消息不自动销项。旧版提问请对照日志。
 - 准备或已交接阶段可 `crew rotate T3 --cancel R1`。若切换中断，程序也可在核实原进程仍在后撤回。替换后不能找回旧进程。看 `crew status` 核对进度，启动失败重试同一 `--switch R1`，已经启动的会话不会重复启动。原 pane 已消失、同窗还有邻格时可明确加 `--same-window` 补建，布局可能改变。原窗口或服务无法核实时停止，保留队列。
 - 负责人和执行者运行 crew 命令必须照新开工包带齐 `CREW_INSTANCE`、`CREW_DIR`、`CREW_TASK`。它能拒绝迟到的 crew 操作，不能隔离进程直接写文件。终端消息可能重复，按编号核实。交接中所有进程要使用同一版 crew。
-- 协调者由用户在自己的 pane 开新会话，`crew init <协作目录> --pane %编号` 重新绑定后核对 `crew pending coord`、项目页和账本。重绑会检查未送消息。
+- 协调会话用 `crew rotate coord` 自己换：写好交接后 `--ready R1` 并结束本轮，crew 等窗口空下来就清空对话，新会话 `--accept R1` 接管。窗格、模型和权限不变。你在打字它会等，又说了话它会取消。窗口没了就开新会话，用 `crew init <协作目录> --pane %编号` 重新绑定。
 - `status` 按实例统计收发、重写开工包、已关闭下级和观察到的依据变更。收发合计达到 25、重写或变更各达到 3、关闭达到 6 时提示。阈值是试用建议，不会自动重启。两次观察之间的文件改动可能合并为一次。
 
 ## 按需裁决
@@ -148,6 +148,7 @@ crew help
 | `crew new <ID> <标题> [--discuss]` * | 按模板新建任务卡（`--discuss`：讨论组议题卡）；负责人的下级编号是 `<负责人>-1`… |
 | `crew spawn <ID> <claude\|codex\|agy> [--readonly \| --dir 目录] [--gpu 0,1] [--allow U3,…] [--model 模型] [--effort 级别] [--lead \| --judge]` * | 检查任务卡，准备 worktree，在新窗口启动子会话；`--allow` 只接受账本编号，写了就只带写的；没写时自动带 `decide --card` 为这张卡记的（负责人给下级 GPU 一定要写）；`--lead` 按路线负责人启动 |
 | `crew lead <ID> [--off]` | 把任务升为路线负责人，或撤销（下级转回协调会话） |
+| `crew rotate coord` | 协调会话自己换新会话，见上文 |
 | `crew rotate <ID>` * | 保留任务，在原 pane 交接。步骤和恢复方式见上文 |
 | `crew rebrief <ID>` * | 按当前规则重写运行中任务的开工包，并通知它重读 |
 | `crew reopen <ID> <原因>` * | 打回，把原因发回原窗口 |

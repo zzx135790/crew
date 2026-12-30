@@ -27,5 +27,5 @@
 - 定平台、模型、effort：models.md
 - 讨论组：coord-discuss.md
 - 方向、实验总表：coord-research.md
-- 换新会话：coord-rotate.md
+- 换新会话：coord-rotate.md。这张卡是压缩后自动附上的话，说明上下文满过一次：等手上的事告一段落，运行 `{{CREW}} rotate coord` 换新会话
 - 找新想法：ideas.md
