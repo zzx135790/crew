@@ -56,6 +56,8 @@ const USAGE = `用法: crew <命令>
   lead <ID> [--off]               把一个任务设为路线负责人，或撤销（重写开工包并通知它；撤销时下级转给协调会话）
   rotate <ID>                     请求原会话交接，保留身份和任务。上级可 --cancel R编号
   rotate <ID> --ready R编号       原会话写好进度并停工后确认
+  rotate <ID> --switch R编号      上级从另一 pane 在原位置启动新会话，失败后用同一命令复核或重试
+  rotate <ID> --accept R编号      新会话核对资料和 pending 后接管，恢复投递
   rebrief <ID>                    按当前规则重写开工包，通知会话重读（长期会话用）
   reopen <ID> <原因>              打回：把原因发回原窗口，状态改回 running
   close <ID> [--keep-window] [--archive]
@@ -824,11 +826,11 @@ function projectBasics(dir) {
 function launchCommand({ dir, id, agent, model, effort, workdir, first, gpu, instance }) {
   const sid = agent === 'claude' ? randomUUID() : null;
   // CREW_TEST_CLI=1：用 cat 代替真实 agent（收到的消息只回显、不执行），只供 crew 自测
-  const cli = process.env.CREW_TEST_CLI ? ['cat'] : buildCli(agent, { first, sid, model, effort, dir, workdir, id });
+  const cli = process.env.CREW_TEST_CLI ? [process.env.CREW_TEST_CLI === 'fail' ? 'false' : 'cat'] : buildCli(agent, { first, sid, model, effort, dir, workdir, id });
   const env = ['env', ...UNSET_ENV.flatMap((v) => ['-u', v]),
     `CREW_DIR=${dir}`, `CREW_TASK=${id}`, `CREW_INSTANCE=${instance}`, `CUDA_VISIBLE_DEVICES=${gpu || ''}`];
   const shell = `PATH=${q(path.join(PKG, 'bin'))}:"$PATH" ${env.map(q).join(' ')} ${cli.map(q).join(' ')}; rc=$?; `
-    + `echo; echo "[crew] ${id} 会话已退出（退出码 $rc）。窗口保留，crew status 可见。"; exec bash`;
+    + `echo; echo "[crew] ${id} 会话已退出（退出码 $rc）。窗口保留，crew status 可见。"; PS1="[crew ${instance}] $ " exec bash --norc --noprofile -i`;
   return { shell, sid };
 }
 
@@ -839,7 +841,15 @@ function launch(st, spec) {
   const winName = `${id}-${agent}`;
   const [pane, window] = tmux('new-window', '-d', '-t', `${st.session}:`, '-n', winName, '-c', workdir,
     '-P', '-F', '#{pane_id} #{window_id}', shell).split(' ');
-  return { pane, window, sid, winName };
+  try {
+    tmux('set-option', '-w', '-t', window, '@crew_window', instanceTag());
+    const binding = paneInfo(pane);
+    if (!binding?.tag || binding.window !== window) throw new Error('无法登记 tmux 窗口归属');
+    return { pane, window, sid, winName, binding };
+  } catch (e) {
+    tmux('kill-pane', '-t', pane);
+    throw e;
+  }
 }
 const startupNote = (pane) => (process.env.CREW_TEST_CLI ? '已启动（测试模式）' : handleStartup(pane));
 
@@ -980,7 +990,7 @@ function cmdSpawn(argv) {
     }] : [];
     s.tasks[id] = {
       instance, ...(prev?.strictInstance ? { strictInstance: true } : {}),
-      agent, state: 'running', pane, window, mode, workdir, branch, base: st.base,
+      agent, state: 'running', pane, window, binding: win.binding, mode, workdir, branch, base: st.base,
       gpu: opt.gpu || null, model: opt.model || null, effort: opt.effort || null, sessionId: sid,
       card: cardPath, brief, report, progress, spawnedAt: nowIso(), parent, ...(role ? { role } : {}), allow,
       rounds: prev?.rounds || 0, starts, ...(oldCard ? {} : { way: keepWay(way) }), basis: basisOf(dir, route, cardPath, way, !!role), cardAtSpawn: fingerprint(cardPath), history,
@@ -1113,6 +1123,65 @@ function newWay(dir, st, id) {
 // 开工后卡上补标了是实验，却没挂方向：结果会没处记
 const loose = (t) => !!t.way && t.way.state !== 'ok' && cardFlag(t) === true;
 
+// pane 编号只在这次 tmux 服务里有意义。窗口标记也能区分重启后复用的 PID 和编号。
+function paneInfo(pane) {
+  const fmt = '#{pid} #{session_id} #{window_id} #{pane_id} #{pane_pid} #{pane_dead} #{@crew_window} #{pane_start_command}';
+  const [server, session, window, actual, pid, dead, tag, ...argv] = tmux('display', '-p', '-t', pane, fmt).split(' ');
+  if (!server || actual !== pane) return null;
+  const start = argv.join(' ');
+  return { server, session, window, pane, pid, dead: dead === '1', tag, command: digest(start),
+    instance: start.match(/'CREW_INSTANCE=([a-f0-9]+)'/)?.[1] };
+}
+
+function verifiedPane(t) {
+  const b = t.binding;
+  if (!b?.tag) throw new Error('没有可核实的窗口标记，请先在原会话交接');
+  const p = paneInfo(t.pane);
+  if (!p) throw new Error('原 pane 已不存在，保留队列，请核实原窗口');
+  if (['server', 'session', 'window', 'tag'].some(k => b[k] !== p[k]) || p.window !== t.window) {
+    throw new Error('tmux 服务、会话或窗口归属已变化，拒绝操作');
+  }
+  const current = p.instance && p.instance === t.instance;
+  // 上次 respawn 已生效、登记进程号前中断，只能凭这一次的新启动标记恢复。
+  const recovered = current && t.rotation?.phase === 'starting' && b.instance !== t.instance;
+  if (!recovered && (b.pane !== p.pane || b.pid !== p.pid || b.command !== p.command)) {
+    throw new Error('pane 进程或启动命令已更换，拒绝操作');
+  }
+  return p;
+}
+
+function bindOldTask(dir, t, id) {
+  if (t.binding) return verifiedPane(t);
+  const p = paneInfo(t.pane);
+  const start = tmux('display', '-p', '-t', t.pane, '#{pane_start_command}');
+  if (!p || p.window !== t.window || p.tag || !start.includes(q('CREW_TASK=' + id)) ||
+      !start.includes(q('CREW_DIR=' + dir)) || !start.includes('[crew] ' + id + ' 会话已退出')) {
+    throw new Error('旧任务的原始启动命令无法核实，拒绝接管未知 pane');
+  }
+  tmux('set-option', '-w', '-t', t.window, '@crew_window', instanceTag());
+  t.binding = paneInfo(t.pane);
+  return t.binding;
+}
+
+function checkIdle(t, p) {
+  if (process.env.TMUX_PANE === p.pane) throw new Error('请从目标 pane 之外切换');
+  if (p.dead) return;
+  const procs = paneProcs(p.pane);
+  const esc = capture(p.pane, true);
+  const plain = stripAnsi(esc);
+  if (procs.every(c => SHELL_RE.test(c))) {
+    if (!p.instance || !plain.trimEnd().endsWith(`[crew ${p.instance}] $`)) throw new Error('shell 输入或归属不明，拒绝替换');
+    return;
+  }
+  const test = process.env.CREW_TEST_CLI && procs.includes('cat');
+  if (hasDialog(plain) || isBusy(plain) || inputText(esc) || (!test && (sizeOff(p.pane) ||
+      (t.agent === 'agy' ? inputText(esc) !== '' : !boxEmpty(esc))))) {
+    throw new Error('可能有草稿、对话框、任务未结束或输入框不可见，请核对后重试');
+  }
+  const unknown = procs.slice(1).filter(c => !(test ? c === 'cat' : guessAgent(c) === t.agent || c === 'node'));
+  if (unknown.length || procs.length < 2) throw new Error(`存在后台作业或进程归属不明，未切换：${unknown.join(' ')}`);
+}
+
 // 进度由旧会话最后写。待办可能随下级交付继续变化，在接班时重新查询。
 function handoffBasis(dir, s, id) {
   const t = s.tasks[id];
@@ -1155,30 +1224,135 @@ function handoffBrief(dir, s, id, tx) {
   r.brief = fingerprint(t.brief);
 }
 
+function requireManager(s, id) {
+  if (!canManage(s, me(), id)) throw new Error('只有协调会话或直属负责人可以轮换任务');
+}
+
+// 先写入新的实例与交接包，再动目标进程。中途退出后可用同一个 R 编号复核已执行到哪一步。
+function switchRotation(dir, id, key) {
+  const result = withLock(path.join(dir, `.switch.${id}.lock`), () => {
+    const plan = updateState(dir, (s, tx) => {
+      requireManager(s, id);
+      const t = task(s, id);
+      if (!t.rotation && t.lastRotation === key) return null;
+      const r = rotationAt(t, key, 'ready', 'starting', 'waiting', 'failed');
+      const p = verifiedPane(t);
+      if (p.instance === t.instance && r.phase !== 'ready' && !p.dead && !shellOnly(p.pane)) {
+        t.binding = p;
+        r.phase = 'waiting';
+        delete r.error;
+        return null;
+      }
+      checkIdle(t, p);
+      if (r.phase === 'ready' && r.basis !== handoffBasis(dir, s, id).stamp) {
+        throw new Error(`交接依据已变，先 --cancel ${key}，核对后重新交接`);
+      }
+      if (!fs.statSync(t.workdir).isDirectory() || (t.branch && git(t.workdir, 'branch', '--show-current') !== t.branch)) {
+        throw new Error('工作目录或分支不符，未切换');
+      }
+      t.instance = instanceTag();
+      t.strictInstance = true;
+      handoffBrief(dir, s, id, tx);
+      const first = `[crew 开工] 接班 ${key}，你是 ${id}。只读 ${t.brief} 并按第 5 节核对待办和接管。接管成功前不执行任务。这是 crew 通知。`;
+      const { shell, sid } = launchCommand({ ...t, id, dir, first });
+      t.sessionId = sid;
+      r.phase = 'starting';
+      delete r.error;
+      return { shell, instance: t.instance };
+    });
+    if (!plan) return null;
+    try {
+      // 仅同步执行一次 tmux 替换和身份复核。状态锁外再等界面和回执。
+      return updateState(dir, s => {
+        requireManager(s, id);
+        const t = s.tasks[id];
+        const r = rotationAt(t, key, 'starting');
+        const p = verifiedPane(t);
+        if (r.basis !== handoffBasis(dir, s, id).stamp || fingerprint(t.brief) !== r.brief) throw new Error('交接依据已变，请重新核对');
+        checkIdle(t, p);
+        tmux('respawn-pane', '-k', '-t', p.pane, '-c', t.workdir, plan.shell);
+        const next = verifiedPane(t);
+        if (next.instance !== plan.instance) throw new Error('未确认新进程，先核对状态');
+        t.binding = next;
+        r.phase = 'waiting';
+        return next;
+      });
+    } catch (e) {
+      // 不能假定 tmux 失败时旧进程仍在。保留 starting，下一次先核对启动标记。
+      updateState(dir, s => { rotationAt(s.tasks[id], key, 'starting').error = e.message; });
+      throw e;
+    }
+  });
+  if (!result) { console.log(`${key} 已切换，未重复启动。请看 crew status`); return; }
+  log(dir, { type: 'rotation', action: 'switch', id, key, pane: result.pane, pid: result.pid });
+  const note = startupNote(result.pane);
+  if (!paneAlive(result.pane) || shellOnly(result.pane)) {
+    updateState(dir, s => {
+      const t = s.tasks[id];
+      if (t.rotation?.key === key && t.instance === result.instance) {
+        Object.assign(t.rotation, { phase: 'failed', error: `进程已退出，核对后重试 crew rotate ${id} --switch ${key}` });
+      }
+    });
+    throw new Error(`${key} 启动失败，保留队列。核对后重试 crew rotate ${id} --switch ${key}`);
+  }
+  console.log(`${key} ${result.window}/${result.pane} ${note}，以接班回执为准`);
+}
+
+function acceptRotation(dir, id, key) {
+  if (me() !== id) throw new Error('只有接班实例可以接管');
+  const result = updateState(dir, (s, tx) => {
+    const t = task(s, id);
+    if (!t.rotation && t.lastRotation === key) return { again: true };
+    const r = rotationAt(t, key, 'waiting');
+    const p = verifiedPane(t);
+    if (p.dead || p.instance !== t.instance || shellOnly(p.pane)) throw new Error('接班实例未在目标 pane 运行');
+    if (r.basis !== handoffBasis(dir, s, id).stamp || r.brief !== fingerprint(t.brief)) {
+      handoffBrief(dir, s, id, tx);
+      return { refresh: true };
+    }
+    t.basis = basisOf(dir, routeOf(s, id), t.card, wayOf(t), t.role === 'lead');
+    t.lastRotation = key;
+    t.instanceAt = nowIso();
+    delete t.rotation;
+    return { to: r.by, withheld: r.withheld };
+  });
+  if (result.refresh) throw new Error('接班资料有变，已更新。仍只读，请重读开工包、核对 pending 后再次接管');
+  resumeDelivery(dir, id);
+  if (result.again) { console.log(`${key} 已接管，未重复变更`); return; }
+  log(dir, { type: 'rotation', id, key, action: 'accept' });
+  console.log(`${key} 接管成功，请核对最新 pending`);
+  post(dir, result.to, `[crew ${id} 接班 ${key}]`, `已接管并恢复投递。${result.withheld ? '需重新核实授权 ' + result.withheld.join('、') : ''}`);
+}
+
 function cmdRotate([name, op, key, ...extra]) {
   const id = checkId(name);
   const dir = crewDir();
   const who = me();
-  if (extra.length || (op && (!['--ready', '--cancel'].includes(op) || !/^R\d+$/.test(key)))) {
-    die('用法: crew rotate ID [--ready R编号 | --cancel R编号]');
+  if (extra.length || (op && (!['--ready', '--cancel', '--switch', '--accept'].includes(op) || !/^R\d+$/.test(key)))) {
+    die('用法: crew rotate ID [--ready R编号 | --cancel R编号 | --switch R编号 | --accept R编号]');
   }
+  if (op === '--switch') return switchRotation(dir, id, key);
+  if (op === '--accept') return acceptRotation(dir, id, key);
   const change = () => updateState(dir, (s) => {
     const t = task(s, id);
     if (op === '--ready') {
       if (id !== who) throw new Error('只有原会话可以确认交接');
       const r = rotationAt(t, key, 'preparing', 'ready');
+      if (r.phase === 'ready') return { key, phase: r.phase };
+      bindOldTask(dir, t, id);
       const snapshot = fs.existsSync(t.progress) ? read(t.progress).trim() : '';
       if (!snapshot || snapshot.split(/\r?\n/).length > 20) throw new Error(`请先覆盖写 1–20 行交接现状到 ${t.progress}`);
       r.phase = 'ready';
       r.basis = handoffBasis(dir, s, id).stamp;
       return { to: r.by, key, body: `已停工并交接。确认没有草稿、后台作业或未落盘工作后，运行 crew rotate ${id} --switch ${key}` };
     }
-    if (!canManage(s, who, id)) throw new Error('只有协调会话或直属负责人可以轮换任务');
+    requireManager(s, id);
     if (op === '--cancel') {
       rotationAt(t, key, 'preparing', 'ready');
       delete t.rotation;
       return { to: id, key, body: '轮换已取消，核对 pending 后继续原任务。' };
     }
+    if (t.binding && !t.rotation) verifiedPane(t);
     const rid = prepareRotation(s, id, who, nowIso());
     if (!rid) return { key: t.rotation.key, phase: t.rotation.phase };
     return {
@@ -1328,6 +1502,7 @@ function closeTask(dir, id, keep) {
   const r = updateState(dir, (s, tx) => {
     const x = s.tasks[id];
     const t = { ...x };
+    if (t.rotation) throw new Error(`${id} 正在轮换，不能关闭`);
     if (t.state === 'closed') return { t, resume: t.resume, again: true };
     for (const a of Object.values(s.asks || {})) {
       if (a.from === id && a.state === 'open') Object.assign(a, { state: 'closed', closedAt: nowIso() });
@@ -1618,32 +1793,36 @@ function cmdDiscuss(argv) {
   // 议题卡写明“方向 F1”的、发起者所在的方向，约束也抄给成员
   const way = { state: 'off', ids: [...new Set([...named(uncomment(read(cardPath)), '方向'), ...(init === 'coord' ? [] : wayOf(st.tasks[init]).ids)])].filter((f) => st.directions?.[f]) };
 
-  const launched = ids.map((id, i) => {
-    const instance = instanceTag();
-    const brief = path.join(dir, 'tasks', `${id}.brief.md`);
-    const own = `${ddir}/r<轮次>-${letters[i]}.md`;
-    const forbid = [
-      '不 push，不改远端仓库，不发布任何东西',
-      '不下载数据集、模型或权重，不安装软件包，不修改运行环境',
-      '不训练模型，不运行实验或长时间任务，不使用 GPU',
-      `不修改代码仓库或其他任何文件；只写自己的发言文件 ${own}`,
-      '不修改 PROJECT.md、议题卡和其他成员的文件',
-      '不启动其他 agent 会话，不运行 crew spawn / discuss / reopen / close',
-      '不修改全局配置（~/.claude、~/.codex、~/.gemini、~/.agents、shell 配置等）',
-    ];
-    fs.writeFileSync(brief, tpl('discuss-brief.md', {
-      OPENING: tpl(askFirst ? 'discuss-open-question.md' : 'discuss-open.md', { GROUP: g, LETTER: letters[i], DDIR: ddir }),
-      REPLY_ROUND: askFirst ? 3 : 2, COND_ROUND: askFirst ? 2 : 1,
-      REPLY_LAST: askFirst ? '## 改后的想法\n只写一个，300 字以内，大白话；第一句仍写它回答项目目标的哪一部分。' : '## 新的方法（可选）',
-      GROUP: g, LETTER: letters[i], AGENT: specs[i].agent, OTHERS: letters.filter((l) => l !== letters[i]).join('、'),
-      CREW: commandPrefix(dir, id, instance), WORKDIR: workdir, DDIR: ddir, ROUNDS: askFirst ? `共 ${1 + QUESTION_ROUNDS} 轮，第 1 轮交齐后停下等审查者定问法` : `共 ${rounds} 轮`,
-      PROJECT: projPath, CARD: cardPath, EXTRA_READS: extra.map((f, k) => `${k + 3}. ${f}`).join('\n') + (extra.length ? '\n' : '') + directionNote(dir, st, way) + tableNote(dir),
-      CONSTRAINTS: hard + directionRules(dir, st, way), FORBID: forbid.map((l) => `- ${l}`).join('\n'),
-    }));
-    const first = `[crew 开工] 你是 crew 讨论 ${g} 的成员 ${letters[i]}。先完整读取 ${brief} ，然后严格按其中的步骤执行。（这一行是 crew 发的，不是用户说的话）`;
-    return { id, brief, instance, ...launch(st, { dir, id, instance, agent: specs[i].agent, model: specs[i].model, effort: specs[i].effort, workdir, first }) };
-  });
-  updateState(dir, (s) => {
+  // 过期实例不能先开出窗口再被拒绝。只在锁内创建并登记，不在锁内等启动。
+  const launched = updateState(dir, (s, tx) => {
+    if (ids.some(id => s.tasks[id]) || s.discussions?.[g]?.phase !== prev?.phase) throw new Error('讨论状态刚有变化，未重复启动');
+    const launched = ids.map((id, i) => {
+      const instance = instanceTag();
+      const brief = path.join(dir, 'tasks', `${id}.brief.md`);
+      const own = `${ddir}/r<轮次>-${letters[i]}.md`;
+      const forbid = [
+        '不 push，不改远端仓库，不发布任何东西',
+        '不下载数据集、模型或权重，不安装软件包，不修改运行环境',
+        '不训练模型，不运行实验或长时间任务，不使用 GPU',
+        `不修改代码仓库或其他任何文件；只写自己的发言文件 ${own}`,
+        '不修改 PROJECT.md、议题卡和其他成员的文件',
+        '不启动其他 agent 会话，不运行 crew spawn / discuss / reopen / close',
+        '不修改全局配置（~/.claude、~/.codex、~/.gemini、~/.agents、shell 配置等）',
+      ];
+      fs.writeFileSync(brief, tpl('discuss-brief.md', {
+        OPENING: tpl(askFirst ? 'discuss-open-question.md' : 'discuss-open.md', { GROUP: g, LETTER: letters[i], DDIR: ddir }),
+        REPLY_ROUND: askFirst ? 3 : 2, COND_ROUND: askFirst ? 2 : 1,
+        REPLY_LAST: askFirst ? '## 改后的想法\n只写一个，300 字以内，大白话；第一句仍写它回答项目目标的哪一部分。' : '## 新的方法（可选）',
+        GROUP: g, LETTER: letters[i], AGENT: specs[i].agent, OTHERS: letters.filter((l) => l !== letters[i]).join('、'),
+        CREW: commandPrefix(dir, id, instance), WORKDIR: workdir, DDIR: ddir, ROUNDS: askFirst ? `共 ${1 + QUESTION_ROUNDS} 轮，第 1 轮交齐后停下等审查者定问法` : `共 ${rounds} 轮`,
+        PROJECT: projPath, CARD: cardPath, EXTRA_READS: extra.map((f, k) => `${k + 3}. ${f}`).join('\n') + (extra.length ? '\n' : '') + directionNote(dir, st, way) + tableNote(dir),
+        CONSTRAINTS: hard + directionRules(dir, st, way), FORBID: forbid.map((l) => `- ${l}`).join('\n'),
+      }));
+      const first = `[crew 开工] 你是 crew 讨论 ${g} 的成员 ${letters[i]}。先完整读取 ${brief} ，然后严格按其中的步骤执行。（这一行是 crew 发的，不是用户说的话）`;
+      const win = launch(s, { dir, id, instance, agent: specs[i].agent, model: specs[i].model, effort: specs[i].effort, workdir, first });
+      tx.undo.push(() => tmux('kill-pane', '-t', win.pane));
+      return { id, brief, instance, ...win };
+    });
     s.discussions ||= {};
     s.discussions[g] = {
       title: firstLine(findSection(card, '议题')), card: cardPath, ddir, rounds, round: 1, phase: 'discuss',
@@ -1651,12 +1830,13 @@ function cmdDiscuss(argv) {
     };
     launched.forEach((L, i) => {
       s.tasks[L.id] = {
-        instance: L.instance, agent: specs[i].agent, state: 'running', pane: L.pane, window: L.window, mode: 'readonly', workdir,
+        instance: L.instance, binding: L.binding, agent: specs[i].agent, state: 'running', pane: L.pane, window: L.window, mode: 'readonly', workdir,
         branch: null, base: null, gpu: null, model: specs[i].model, effort: specs[i].effort, sessionId: L.sid,
         card: cardPath, brief: L.brief, report: null, progress: null, spawnedAt: nowIso(), parent: init,
         rounds: 0, starts: 1, way, basis: basisOf(dir, init === 'coord' ? null : routeOf(s, init), cardPath, way), history: [], group: g, letter: letters[i],
       };
     });
+    return launched;
   });
   log(dir, { type: 'discuss', id: g, members: launched.map((L, i) => `${L.id}=${describe(specs[i])}`), rounds, summarizer, ...(askFirst ? { askFirst } : {}) });
   const notes = launched.map((L, i) => `  ${L.id}（${describe(specs[i])}）：${startupNote(L.pane)}；窗口 ${st.session}:${L.winName}`);

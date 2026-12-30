@@ -146,6 +146,69 @@ async function probe() {
   const before = snapshot();
   assert.equal(before.window, window);
   const pids = [info(pane, '#{pane_pid}')];
+  if (process.argv.includes('--check-switch')) {
+    const prev = state().tasks.T3;
+    const as = (instance, ...args) => run(bin, args, { CREW_DIR: dir, CREW_TASK: 'T3', CREW_INSTANCE: instance });
+    const call = (...args) => as(state().tasks.T3.instance, ...args);
+    const sw = rid => crew(null, 'rotate', 'T3', '--switch', rid);
+    const accept = rid => call('rotate', 'T3', '--accept', rid);
+    const request = rid => {
+      crew(null, 'rotate', 'T3');
+      assert.throws(() => sw(rid), /阶段/);
+      fs.writeFileSync(prev.progress, '最近纠正见账本，先核对待办。');
+      call('rotate', 'T3', '--ready', rid);
+    };
+    fs.writeFileSync(prev.report, '历史报告内容'.repeat(5000));
+    request('R1');
+    fs.appendFileSync(prev.progress, '变化');
+    assert.throws(() => sw('R1'), /依据已变/);
+    assert.deepEqual(snapshot(), before);
+    crew(null, 'rotate', 'T3', '--cancel', 'R1');
+    request('R2');
+    assert.throws(() => run(bin, ['rotate', 'T3', '--switch', 'R2'], { CREW_DIR: dir, TMUX_PANE: pane, CREW_TASK: 'coord' }), /之外/);
+    assert.match(crew('T3-1', 'ask', '等接管'), /交接中/);
+    const archive = () => ['PROJECT.md', 'results/INDEX.md', 'DECISIONS.md', 'EXPERIMENTS.md', 'directions/F1.md'].map(f =>
+      fs.existsSync(path.join(dir, f)) ? fs.readFileSync(path.join(dir, f), 'utf8') : null);
+    const archived = archive();
+    const idle = state();
+    assert.throws(() => run(bin, ['rotate', 'T3', '--switch', 'R2'], { CREW_DIR: dir, CREW_TEST_CLI: 'fail' }), /启动失败/);
+    assert.equal(state().tasks.T3.rotation.phase, 'failed');
+    assert.match(crew('T3-1', 'send', 'up', '失败期间'), /交接中/);
+    assert.ok(!mux('capture-pane', '-p', '-t', pane).includes('失败期间'));
+    assert.deepEqual(snapshot(), before);
+    pids.push(info(pane, '#{pane_pid}'));
+    sw('R2');
+    const next = state().tasks.T3;
+    assert.equal(next.rotation.phase, 'waiting');
+    assert.notEqual(next.instance, prev.instance);
+    assert.notEqual(next.sessionId, prev.sessionId);
+    assert.throws(() => as(prev.instance, 'rotate', 'T3', '--accept', 'R2'), /过期/);
+    assert.throws(() => crew('T3', 'rotate', 'T3', '--accept', 'R2'), /缺失/);
+    assert.throws(() => call('spawn', 'T3-4', 'codex'), /交接/);
+    assert.throws(() => accept('R1'), /编号/);
+    assert.throws(() => crew(null, 'rotate', 'T3', '--cancel', 'R2'), /阶段/);
+    assert.equal(next.pane, pane);
+    assert.deepEqual(snapshot(), before);
+    pids.push(info(pane, '#{pane_pid}'));
+    assert.equal(new Set(pids).size, 3);
+    assert.match(sw('R2'), /未重复/);
+    assert.equal(info(pane, '#{pane_pid}'), pids.at(-1));
+    const brief = fs.readFileSync(next.brief, 'utf8');
+    for (const item of ['--accept R2', 'pending', 'F1.md', 'A1', 'Q1', '待批讨论', '待审交付', 'CREW_INSTANCE=' + next.instance]) assert.ok(brief.includes(item), item);
+    assert.doesNotMatch(brief, /历史报告内容|然后直接开工|已有报告/);
+    fs.appendFileSync(prev.progress, '接班前有变');
+    assert.throws(() => accept('R2'), /重读/);
+    assert.equal(state().tasks.T3.rotation.phase, 'waiting');
+    assert.match(accept('R2'), /接管成功/);
+    assert.match(accept('R2'), /未重复/);
+    assert.ok(mux('capture-pane', '-p', '-t', pane).includes('失败期间'));
+    assert.deepEqual(archive(), archived);
+    for (const key of ['directions', 'discussions', 'questions', 'asks']) assert.deepEqual(state()[key], idle[key]);
+    for (const id of ['T3-1', 'T3-2', 'T3-3']) assert.deepEqual(state().tasks[id], idle.tasks[id]);
+    for (const key of ['parent', 'role', 'allow', 'branch', 'mode', 'workdir', 'starts', 'rounds', 'state', 'agent', 'model', 'effort']) assert.equal(next[key], prev[key]);
+    report('crew rotate 原位重试及接班成功', { ...before, pids, briefLength: brief.length });
+    return;
+  }
   for (const [marker, program] of [
     ['NEW_AGENT', 'cat'], ['START_FAILED', 'bash --noprofile --norc -i'], ['RETRY_AGENT', 'cat'],
   ]) {
