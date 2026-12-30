@@ -895,6 +895,10 @@ no '“方向”要写编号（F1）；“猜测”要写方向页上的编号�
 sed -i '/^## 方向$/d; /^- 方向：$/d; /^- 猜测：$/d; /^- 结果[一二]：$/d' "$CREW_DIR/tasks/R1.md"; no '没有“## 方向”一节' spawn R1 claude --readonly
 rcard R2 F9; no '没有方向 F9' spawn R2 claude --readonly
 rcard R3 F1 猜2; no '猜2已经排除了' spawn R3 claude --readonly
+"$CREW" direction F1 --compare 猜2 | grep -q '已排除' || fail "核对已排除编号"
+sed -i '/^- 猜2：看不见（排除：T0）$/a- 猜8：看不见（复查猜2：观察条件已变，原始样例见 T9）' "$D/F1.md"
+"$CREW" direction F1 --compare 猜8 | grep -q '相近旧证据 猜2.*T0.*T9' || fail "复查应带旧依据和新前提"
+sed -i '/^- 猜8：/d' "$D/F1.md"
 rcard R4 F1 猜7; no '里没有猜7' spawn R4 claude --readonly
 rcard R5 F3; no '现在是“停了”' spawn R5 claude --readonly
 [[ $(dec 'tasks.R1') == null && $(dec 'tasks.R5') == null ]] || fail "拒绝时不应登记任务"

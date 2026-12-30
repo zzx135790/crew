@@ -14,7 +14,7 @@ import {
 import { buildCli, healthFor, healthLine, guardActor, instanceTag, guardTransition, prepareRotation, phases, rotationAt } from '../lib/lifecycle.mjs';
 import { listSkills } from '../lib/skills.mjs';
 import {
-  LIMIT as DIR_LIMIT, MISSES, VERDICTS, TRIED, SAID, named, cardDirection, keepWay, sameWay, wayName, readPage, appendTo, caseLine, readOutcome, addTry, stateName, directionTable,
+  LIMIT as DIR_LIMIT, MISSES, VERDICTS, TRIED, SAID, named, cardDirection, keepWay, sameWay, wayName, readPage, appendTo, caseLine, relatedGuesses, linkedCases, readOutcome, addTry, stateName, directionTable,
 } from '../lib/direction.mjs';
 import { FIELDS, experimentFlag, readRecord, linksOf, cycleOf, dropCycles, hasTaskRow, build as buildTable } from '../lib/table.mjs';
 
@@ -100,6 +100,7 @@ const USAGE = `用法: crew <命令>
   reply A<n> <答复>               明确答复普通提问。通知中断后可 reply A<n> --resend 重送
   send <coord|up|ID> <消息>       往对方窗口输入一行（up = 自己的上级；对方忙或在打字时排队重试；ID 是讨论组时发给全体成员）
   direction                       方向总表，一个方向一行：怪事、现在猜的原因、盯的数、试过几次
+  direction F<n> --compare 猜<n>  核对相近的已排除猜测和有用户原话的判例，只给证据线索
   direction new <名称>            建一页 directions/F<n>.md，先排队（这条和下面几条只有协调会话和路线负责人能用）
   direction F<n> --start|--pause|--stop --by U<n> [--owner <ID|coord>]
                                   开始（同时最多 ${DIR_LIMIT} 个；卡住以后接着做也用它）、放一放、停掉；--by 写用户哪句话定的；
@@ -2804,7 +2805,10 @@ function handOver(s, id) {
 // 开工包：方向页列进必读；别的方向有自己的约束，碰到了要先读
 function directionNote(dir, st, way) {
   const own = way.ids.map((f) => `- ${directionPath(dir, f)} —— 方向 ${f} 的页。先看“试过什么”和“用户怎么说”，别重做、别再犯\n`).join('');
-  if (way.state === 'ok') return own;
+  if (way.state === 'ok') {
+    const near = comparison(dir, st, way.dir, way.guess, true);
+    return own + (near ? `- ${near}\n` : '');
+  }
   const others = Object.keys(st.directions || {}).filter((f) => st.directions[f].state !== 'stopped' && !way.ids.includes(f) && pageOf(dir, f)?.rules);
   return own + (others.length ? `- 手上的事碰到下面哪个方向，就先读那一页的“只管这个方向的约束”，同样不得违反：${others.map((f) => `${f} ${st.directions[f].title}（${directionPath(dir, f)}）`).join('、')}\n` : '');
 }
@@ -2859,6 +2863,32 @@ function checkBy(s, x, uid) {
   if (q && uNum(q.answer) > before && uid !== q.answer && !cardNumbers(u.scope).has(q.answer)) throw new Error(`${x.q} 的答复是 ${q.answer}，要用那一条。用户后来改了主意，就另记一条，--scope 写明更正 ${q.answer}`);
 }
 
+function comparison(dir, st, f, id, brief = false) {
+  const page = pageOf(dir, f);
+  const guess = page?.guesses.find(g => g.id === id);
+  if (!guess) {
+    if (brief) return '';
+    throw new Error(`方向 ${f} 没有 ${id}`);
+  }
+  const related = relatedGuesses(page.guesses.filter(g => g.id !== id), guess.text);
+  const lines = [];
+  if (guess.out) lines.push(`${f} ${id} 已排除，不能按原编号启动。`);
+  for (const g of related) {
+    const note = g.change ? `已写明复查条件“${g.change}”，请核实新证据是否改变前提。`
+      : '条件相同就先查旧结果，换名称没有增加证据。';
+    lines.push(`相近旧证据 ${g.id} ${g.text.slice(0, 150)}。${note}`);
+  }
+  if (brief) return lines.join(' ');
+  if (!related.length) lines.push('未匹配到相近旧猜测，仍需核对方向页“试过什么”。');
+  for (const file of [directionPath(dir, f), directionPath(dir, 'cases')]) {
+    if (!fs.existsSync(file)) continue;
+    const cases = linkedCases(read(file), st.decisions).slice(-3);
+    if (cases.length) lines.push(`${file} 最近判例，适用范围请核对 DECISIONS.md`, ...cases);
+  }
+  lines.push('只提供线索。列出旧证据、改变的条件和区分新旧解释的检验，不据此授权。');
+  return lines.join('\n');
+}
+
 function cmdDirection(argv) {
   const { pos, opt } = parse(argv, ['start', 'pause', 'stop']);
   const usage = '用法: crew direction；crew direction new <名称>；crew direction F<n> --start|--pause|--stop --by U<n> [--owner <ID|coord>]；crew direction F<n> --ask "哪里想不通" --good 文件 --bad 文件';
@@ -2869,6 +2899,12 @@ function cmdDirection(argv) {
   if (!pos.length) {
     if (keys.length) die(usage);
     console.log(Object.keys(st.directions || {}).length ? allDirections(dir, st) : '还没有方向。建一个：crew direction new <名称>');
+    return;
+  }
+  if (opt.compare !== undefined) {
+    if (pos.length !== 1 || keys.length !== 1 || !/^F\d+$/.test(pos[0]) || !/^猜\d+$/.test(opt.compare)) die('用法: crew direction F<n> --compare 猜<n>');
+    if (!st.directions?.[pos[0]]) die(`没有方向 ${pos[0]}`);
+    console.log(comparison(dir, st, pos[0], opt.compare));
     return;
   }
   if (who !== 'coord' && !isLead(st, who)) die('只有协调会话和路线负责人能建方向、改方向；把想法发给上级');

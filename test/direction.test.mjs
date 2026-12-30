@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { sections } from '../lib/text.mjs';
-import { cardDirection, readPage, appendTo, caseLine, readOutcome, addTry, directionTable, named, sameWay } from '../lib/direction.mjs';
+import { relatedGuesses, linkedCases, cardDirection, readPage, appendTo, caseLine, readOutcome, addTry, directionTable, named, sameWay } from '../lib/direction.mjs';
 
 const card = (body) => cardDirection(sections(`# T1\n\n## 方向\n${body}\n\n## 主线对应\nx\n`));
 const four = '- 方向：F1\n- 猜测：猜2\n- 结果一：学得会 → 搬到真任务\n- 结果二：学不会 → 换教法';
@@ -108,4 +108,21 @@ test('总表：一个方向一行，停了的只列编号', () => {
   assert.equal(out[4], '| F2 乙｜丙 | 卡住，等用户定（Q4），在跑 T9 | 挪一下就不会 | 看不见盘子 | 放成 21/96 | 3 次，最近 T2：没答案，那个数没动 |');
   assert.equal(out[5], '| F1 甲 | 排队 | 没写 | 没写 | 没写 | 还没试 |');
   assert.equal(out.at(-1), '停了的：F3');
+});
+
+test('换名重复给出旧证据，改变前提可复查，相邻问题不误拦', () => {
+  const prior = [{ id: '猜1', text: '两个对照组样本没有对齐（排除：T8）', out: true }];
+  const renamed = relatedGuesses(prior, '对照组样本没有对齐导致落差');
+  assert.equal(renamed[0].id, '猜1');
+  assert.match(renamed[0].text, /T8/);
+  assert.equal(renamed[0].change, '');
+  const changed = relatedGuesses(prior, '新采样器丢弃末批（复查猜1：更换采样器，见 T9 原始清单）');
+  assert.equal(changed[0].change, '更换采样器，见 T9 原始清单');
+  assert.deepEqual(relatedGuesses(prior, '研究样本分布变化时的外推误差'), []);
+});
+
+test('只有编号和原话能核对的用户判例可作为提示', () => {
+  const row = caseLine({ what: '一次提五条', quote: '先说两条', uid: 'U3', verdict: '退回' });
+  const md = [page, row, row.replace('U3', 'U99'), row.replace('先说两条', 'AI 总结')].join('\n');
+  assert.deepEqual(linkedCases(md, { U3: { quote: '先说两条' } }), [row]);
 });
