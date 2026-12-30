@@ -798,7 +798,7 @@ function defaultForbid({ id, mode, workdir, dir, gpu, lead }) {
     ...(lead
       ? [`${mode === 'readonly' ? `不直接修改代码仓库 ${workdir}` : `代码只改自己的工作目录 ${workdir}`}。另外只写这些：${own}；`
         + `项目页 ${path.join(dir, 'PROJECT.md')} 里“路线 ${id}”一节；${path.join(dir, 'directions')}/ 里自己负责的方向页；下级和自己讨论的卡 ${path.join(dir, 'tasks', `${id}-*.md`)}；`
-        + `审查时在下级的 worktree ${path.join(dir, 'worktrees', `${id}-*`)} 里修小错并提交。不改其他任务的文件`]
+        + `不改下级分支、报告或其他任务的文件。小错也交原执行者修正并回报`]
       : [mode === 'readonly'
         ? `不修改代码仓库 ${workdir} 里的任何文件；只写 ${own}`
         : `只修改工作目录 ${workdir} 里的文件，以及 ${own}`,

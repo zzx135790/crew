@@ -96,6 +96,20 @@ grep 'T1 交付' "$(logx)" | tail -1 | grep -q '注意：开工后 PROJECT.md �
 card T2
 "$CREW" spawn T2 agy --readonly --gpu 0,1 | grep -q 'GPU 与未关闭的任务重叠：T1' || fail "GPU 重叠提醒"
 
+# 只读审查只提意见，原执行者处理小错，不重新交付。
+card T1-rev
+"$CREW" spawn T1-rev codex --readonly >/dev/null
+grep -q '独立审查任务只读原件.*不再派审' "$CREW_DIR/tasks/T1-rev.brief.md" || fail "审查任务不可递归派审"
+fill_report T1-rev "必须先改无，小错一处"
+CREW_TASK=T1-rev "$CREW" done >/dev/null
+"$CREW" close T1-rev >/dev/null
+"$CREW" send T1 "修正一处小错，无需再 done" >/dev/null
+echo c > "$WT/f.txt"
+git -C "$WT" -c user.name=t -c user.email=t@t commit -qam small
+rev=$(git -C "$WT" rev-parse --short HEAD)
+CREW_TASK=T1 "$CREW" send up "小错已修 $rev" >/dev/null
+[[ $(dec tasks.T1.rounds) == 3 ]] && grep -q "小错已修 $rev" "$(logx)" || fail "保持原交付轮次并回报提交号"
+
 # 5. close + 接续 spawn 沿用原分支
 "$CREW" close T1 >/dev/null
 "$CREW" spawn T1 codex | grep -q '第 2 次启动' || fail "接续 spawn"
@@ -391,6 +405,12 @@ out=$(CREW_TASK=T5 "$CREW" lead T6 2>&1) && fail "只有协调会话能设负责
 grep -q '^## 8\. 你是路线 T5 的负责人' "$CREW_DIR/tasks/T5.brief.md" || fail "负责人开工包应有第 8 节"
 doc=$(grep -o '卡的“必读”写 [^，]*ideas.md' "$CREW_DIR/tasks/T5.brief.md" | sed 's/.*写 //'); [ -f "$doc" ] || fail "负责人开工包应写明想法流程的路径: $doc"
 grep -q '先问总 idea 者，它定了再动' "$CREW_DIR/tasks/T5.brief.md" || fail "负责人开工包应写想法上的事问谁"
+for pass in lead rebrief; do
+  if [[ "$pass" == rebrief ]]; then "$CREW" rebrief T5 >/dev/null; fi
+  for rule in '审查任务本身不再派审' '不改下级分支' '等原执行者回报' 'T5-rev codex --readonly'; do
+    grep -q -- "$rule" "$CREW_DIR/tasks/T5.brief.md" || fail "$pass 缺少审查边界 $rule"
+  done
+done
 grep -q '下级和自己讨论的卡' "$CREW_DIR/tasks/T5.brief.md" || fail "负责人禁止事项应允许写下级的卡"
 grep -q '只写 .*T5.md' "$CREW_DIR/tasks/T5.brief.md" && fail "负责人禁止事项不应只许写自己的报告"
 grep '"to":"T5"' "$(logx)" | grep -q '角色变更\] 你现在是路线 T5 的负责人' || fail "应通知新负责人"
