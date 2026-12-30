@@ -85,6 +85,11 @@ async function probe() {
     assert.ok(status.includes(ask), '普通未答提问在送达后仍应出现在 status 中');
     assert.equal(state().asks.A1.to, 'T3');
     assert.equal(state().questions.Q1.state, 'open');
+    const pending = crew('T3', 'pending');
+    for (const item of [ask, 'Q1', 'T3-2 待审交付', 'T3-3-D1 待批讨论', 'F1 负责方向']) {
+      assert.ok(pending.includes(item), item);
+    }
+    assert.equal(crew(null, 'pending', 'T3'), pending);
     crew('T3', 'send', 'T3-1', '另一个问题');
     assert.equal(state().asks.A1.state, 'open');
     assert.throws(() => crew('T3-2', 'reply', 'A1', '无关'), /只有当前处理者/);
@@ -93,6 +98,7 @@ async function probe() {
     assert.throws(() => crew('T3', 'reply', 'A1', '另一答复'), /不能改写/);
     assert.equal(state().asks.A1.answer, '原答复');
     assert.ok(!crew(null, 'status').includes(ask));
+    assert.ok(!crew('T3', 'pending').includes(ask));
     mux('kill-pane', '-t', pane);
     const long = '长问题'.repeat(400);
     await Promise.all([long, '并发提问'].map(text => promisify(execFile)(bin, ['ask', text], {

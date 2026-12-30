@@ -97,6 +97,7 @@ const USAGE = `用法: crew <命令>
                                   --owner 换由谁带，也可以单独用
   direction F<n> --ask <哪里想不通> --good <文件> --bad <文件>
                                   带一次成功和一次失败的录像（没有录像就用图或原始日志）去问用户，登记成 Q<n>
+  pending [ID]                    查看当前身份或指定任务的交接待办
   status                          待用户决定的问题、任务、窗口、积压消息一览
   table                           从已关闭实验的交付报告重新生成实验总表里的程序块（协作目录里有 EXPERIMENTS.md 才有用；
                                   crew close 会自动做，改了报告的“实验登记”之后手动跑一次）
@@ -2112,6 +2113,44 @@ function cmdSend(argv) {
   post(dir, to, `[crew ${from}→${to}]`, rest.join(' '));
 }
 
+// 待办不做第二份可变账本。所有权按当前路由计算，轮换时也读这个视图。
+function pendingLines(st, id) {
+  const lines = [];
+  const mine = from => from === id || parentOf(st, from) === id;
+  for (const [key, a] of Object.entries(st.asks || {})) {
+    if (a.state === 'open' && (a.from === id || parentOf(st, a.from) === id)) {
+      lines.push(`${key} ${a.from} → ${parentOf(st, a.from)}｜${a.text}`);
+    } else if (a.state === 'answered' && !a.notifiedAt && mine(a.from)) {
+      lines.push(`${key} 答复通知待核实｜${a.answer}`);
+    }
+  }
+  for (const [key, q] of Object.entries(st.questions || {})) {
+    if (q.state === 'open' && (id === 'coord' || mine(q.from))) lines.push(`${key} 待用户决定（${q.from}）｜${q.text}`);
+  }
+  for (const [key, t] of Object.entries(st.tasks)) {
+    if (!t.group && t.state !== 'closed' && parentOf(st, key) === id) {
+      lines.push(`${key} ${t.state === 'done' ? '待审交付｜' + t.report : '运行中'}${t.gpu ? '｜GPU ' + t.gpu : ''}`);
+    }
+  }
+  for (const [key, d] of Object.entries(st.discussions || {})) {
+    if (d.phase === 'requested' && (d.approver || 'coord') === id) lines.push(`${key} 待批讨论｜${d.card}`);
+    else if (d.phase !== 'closed' && (d.initiator === id || d.summarizer === id)) lines.push(`${key} 讨论｜${d.phase}`);
+  }
+  for (const [key, d] of Object.entries(st.directions || {})) {
+    if (d.owner === id) lines.push(`${key} 负责方向｜${d.title}｜${stateName(d)}`);
+  }
+  return lines;
+}
+
+function cmdPending(args) {
+  const st = readState(crewDir());
+  const id = args[0] || me();
+  if (args.length > 1) die('用法: crew pending [ID]');
+  if (id !== 'coord') task(st, checkId(id));
+  console.log(`${id} 交接待办\n${pendingLines(st, id).join('\n') || '无'}`);
+  if (!st.asks) console.log('旧版普通提问未登记，请对照 log.jsonl 核实未答事项。');
+}
+
 function cmdStatus() {
   const dir = crewDir();
   const st = readState(dir);
@@ -2401,7 +2440,7 @@ function cmdDirection(argv) {
 const [cmd, ...rest] = process.argv.slice(2);
 const table = {
   init: cmdInit, new: cmdNew, spawn: cmdSpawn, lead: cmdLead, rebrief: cmdRebrief, reopen: cmdReopen, close: cmdClose,
-  discuss: cmdDiscuss, ask: cmdAsk, reply: cmdReply, done: cmdDone, decide: cmdDecide, send: cmdSend, status: cmdStatus, table: cmdTable, direction: cmdDirection, skills: cmdSkills, _flush: cmdFlushDaemon,
+  discuss: cmdDiscuss, ask: cmdAsk, reply: cmdReply, done: cmdDone, decide: cmdDecide, send: cmdSend, status: cmdStatus, pending: cmdPending, table: cmdTable, direction: cmdDirection, skills: cmdSkills, _flush: cmdFlushDaemon,
 };
 if (!cmd || cmd === 'help' || cmd === '-h' || cmd === '--help') { console.log(USAGE); process.exit(0); }
 if (!table[cmd]) die(`未知命令 ${cmd}\n\n${USAGE}`);
