@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { guardActor, prepareRotation, guardTransition, rotationAt } from '../lib/lifecycle.mjs';
+import { buildCli, guardActor, prepareRotation, guardTransition, rotationAt } from '../lib/lifecycle.mjs';
 
 test('轮换后拒绝迟到命令与缺号写入，未升级任务兼容旧前缀', () => {
   const t = { instance: 'new' };
@@ -25,4 +25,13 @@ test('准备和交接互斥，子任务仍可交付', () => {
   assert.throws(() => guardTransition(s, 'T', 'spawn', ['X']), /交接/);
   guardTransition(s, 'T', 'rotate', ['T', '--ready', 'R1']);
   assert.throws(() => rotationAt(s.tasks.T, 'R1', 'preparing'), /阶段/);
+});
+
+test('三平台显式启动新对话，保留模型和档位', () => {
+  for (const agent of ['claude', 'codex', 'agy']) {
+    const args = buildCli(agent, { first: '读新开工包', sid: 'new', model: 'model-x', effort: 'high', dir: '/crew', workdir: '/repo', id: 'T' });
+    assert.ok(args.includes('读新开工包') && args.includes('model-x') && args.some(a => a.includes('high')));
+    assert.ok(!args.some(a => /resume|continue/.test(a)));
+    if (agent === 'claude') assert.equal(args[args.indexOf('--session-id') + 1], 'new');
+  }
 });

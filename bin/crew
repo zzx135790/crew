@@ -11,7 +11,7 @@ import {
   stripAnsi, inputText, boxEmpty, hasDialog, dialogClosableByEsc, isBusy, pickOption,
   sections, findSection, firstLine, cutSection,
 } from '../lib/text.mjs';
-import { guardActor, instanceTag, guardTransition, prepareRotation, phases, rotationAt } from '../lib/lifecycle.mjs';
+import { buildCli, guardActor, instanceTag, guardTransition, prepareRotation, phases, rotationAt } from '../lib/lifecycle.mjs';
 import { listSkills } from '../lib/skills.mjs';
 import {
   LIMIT as DIR_LIMIT, MISSES, VERDICTS, TRIED, SAID, named, cardDirection, keepWay, sameWay, wayName, readPage, appendTo, caseLine, readOutcome, addTry, stateName, directionTable,
@@ -821,8 +821,7 @@ function projectBasics(dir) {
   return { projPath, hard, hardKey };
 }
 
-// 在新 tmux 窗口里启动子会话（不等它启动完成）
-function launch(st, { dir, id, agent, model, effort, workdir, first, gpu, instance }) {
+function launchCommand({ dir, id, agent, model, effort, workdir, first, gpu, instance }) {
   const sid = agent === 'claude' ? randomUUID() : null;
   // CREW_TEST_CLI=1：用 cat 代替真实 agent（收到的消息只回显、不执行），只供 crew 自测
   const cli = process.env.CREW_TEST_CLI ? ['cat'] : buildCli(agent, { first, sid, model, effort, dir, workdir, id });
@@ -830,25 +829,19 @@ function launch(st, { dir, id, agent, model, effort, workdir, first, gpu, instan
     `CREW_DIR=${dir}`, `CREW_TASK=${id}`, `CREW_INSTANCE=${instance}`, `CUDA_VISIBLE_DEVICES=${gpu || ''}`];
   const shell = `PATH=${q(path.join(PKG, 'bin'))}:"$PATH" ${env.map(q).join(' ')} ${cli.map(q).join(' ')}; rc=$?; `
     + `echo; echo "[crew] ${id} 会话已退出（退出码 $rc）。窗口保留，crew status 可见。"; exec bash`;
+  return { shell, sid };
+}
+
+// 在新 tmux 窗口里启动子会话（不等它启动完成）
+function launch(st, spec) {
+  const { id, agent, workdir } = spec;
+  const { shell, sid } = launchCommand(spec);
   const winName = `${id}-${agent}`;
   const [pane, window] = tmux('new-window', '-d', '-t', `${st.session}:`, '-n', winName, '-c', workdir,
     '-P', '-F', '#{pane_id} #{window_id}', shell).split(' ');
   return { pane, window, sid, winName };
 }
 const startupNote = (pane) => (process.env.CREW_TEST_CLI ? '已启动（测试模式）' : handleStartup(pane));
-
-function buildCli(agent, { first, sid, model, effort, dir, workdir, id }) {
-  if (agent === 'claude') {
-    return ['claude', first, '--dangerously-skip-permissions', '--session-id', sid, '-n', `crew-${id}`,
-      ...(model ? ['--model', model] : []), ...(effort ? ['--effort', effort] : []), '--add-dir', dir];
-  }
-  if (agent === 'codex') {
-    return ['codex', '--dangerously-bypass-approvals-and-sandbox', '-C', workdir,
-      ...(model ? ['-m', model] : []), ...(effort ? ['-c', `model_reasoning_effort="${effort}"`] : []), first];
-  }
-  return ['agy', '--dangerously-skip-permissions', '--add-dir', dir,
-    ...(model ? ['--model', model] : []), ...(effort ? ['--effort', effort] : []), '-i', first];
-}
 
 function handleStartup(pane) {
   const deadline = Date.now() + 60000;
@@ -1043,6 +1036,15 @@ function writeBrief(dir, st, id, info, tx) {
     + (info.legacyAllow ? `\n\n${info.legacyAllow}` : '');
   const crew = commandPrefix(dir, id, info.instance);
   const way = wayOf(info);
+  const handoff = info.handoff;
+  const required = handoff ? { ...way, ids: handoff.directions } : way;
+  const receipt = handoff
+    ? `1. 接班前只读。核对下列事项，先运行 \`${crew} pending\`，按编号查漏。按需定位原件，不重放滚屏、历史对话或整份旧报告。\n`
+      + `   读完后运行 \`${crew} rotate ${id} --accept ${handoff.key}\`。没有成功就停下，按提示重新核对。\n`
+      + `   成功后核对新到的消息，只接着做未完成且已授权的部分。已交付就等审查，不重复派单或重跑作业。\n`
+      + `   决定以 ${ledgerPath(dir)} 的原话和适用范围为准。${handoff.decisions}\n${handoff.pending}`
+    : `1. 读完第 1 节的文件后，先发理解回执（3–5 行），然后直接开工，不用等回复：\n`
+      + `   \`${crew} send up "理解回执：任务=…；对应主线=…；不做=…；技能=…；计划=…"\``;
   const models = path.join(PKG, 'references', 'models.md');
   const brief = path.join(dir, 'tasks', `${id}.brief.md`);
   const old = fs.existsSync(brief) ? read(brief) : null;
@@ -1052,15 +1054,20 @@ function writeBrief(dir, st, id, info, tx) {
     WORKDIR_NOTE: { worktree: `独立 git worktree，分支 ${branch}（基线 ${base}）`, readonly: '项目主仓库，只读', dir: `${whoName(parent)}指定的目录` }[mode],
     GPU_NOTE: gpu ? `允许使用 GPU ${gpu}（已设置 CUDA_VISIBLE_DEVICES=${gpu}）` : '未分配（CUDA_VISIBLE_DEVICES 已设为空）',
     PROJECT: projPath, PROJECT_SECTIONS: keys.filter((k) => k !== hardKey).map((k) => `“${k}”`).join('、'), CARD: info.card, DISCUSS: path.join(PKG, 'references', 'discuss.md'), LEDGER: ledgerPath(dir),
-    EXTRA_READS: extra.map((f, i) => `${i + 3}. ${f}`).join('\n') + (extra.length ? '\n' : '') + directionNote(dir, st, way) + tableNote(dir),
+    RECEIPT: receipt,
+    EXTRA_READS: handoff
+      ? `3. ${progress} —— 本轮交接现状，重点核对最近纠正和下一步。\n`
+        + directionNote(dir, st, required) + tableNote(dir)
+        + (extra.length ? `- 接班后按需查任务卡列出的原件（独立审查必须读原件）。\n` : '')
+      : extra.map((f, i) => `${i + 3}. ${f}`).join('\n') + (extra.length ? '\n' : '') + directionNote(dir, st, way) + tableNote(dir),
     EXPERIMENT_NOTE: hasTable(dir) && experimentFlag(card) === true
       ? `   - 本任务是实验：报告开头要有“${EXP_SECTION}”一节，${FIELDS.join('、')}逐项填。缺项 crew done 不让交付；crew close 会把它写进实验总表（换行并成一行，半角竖线换成全角，其余不改），旧结论被你取代的，旧行会标出来；\n` : '',
-    CONSTRAINTS: hard, DIRECTION_RULES: directionRules(dir, st, way), FORBID: forbidText, SKILLS: skillsText, REPORT: report, PROGRESS: progress,
+    CONSTRAINTS: hard, DIRECTION_RULES: directionRules(dir, st, required), FORBID: forbidText, SKILLS: skillsText, REPORT: report, PROGRESS: progress,
     COMMIT_NOTE: mode === 'worktree'
       ? `在工作目录里把改动提交到分支 ${branch}（git add、git commit），不要 push；`
       : '本任务不应修改代码；如果改了，在报告“改动位置”里逐个列出；',
     DONE_CHECK_NOTE: mode === 'worktree' ? '报告是否填完整、报告里的「原话」能否在账本里找到、工作目录是否还有未提交的改动' : '报告是否填完整、报告里的「原话」能否在账本里找到',
-    RESUME_NOTE: info.resume || '',
+    RESUME_NOTE: handoff ? `\n**接班 ${handoff.key}，当前任务状态 ${info.state}。第 5 节接管成功前只读，不派单、不改文件。**\n` : info.resume || '',
     DIRECTION: way.state === 'ok' && st.directions?.[way.dir]
       ? tpl('brief-direction.md', { ID: way.dir, TITLE: st.directions[way.dir].title, GUESS: way.guess, QUESTION: pageOf(dir, way.dir)?.question || '见方向页。', CREW: crew }) : '',
     LEAD: lead ? `\n${tpl('lead.md', { ID: id, CREW: crew, PARENT: whoName(parent), PROJECT: projPath, LIMIT: SECTION_LIMIT, MODELS: models, IDEAS: path.join(PKG, 'references', 'ideas.md') })}` : '',
@@ -1106,6 +1113,48 @@ function newWay(dir, st, id) {
 // 开工后卡上补标了是实验，却没挂方向：结果会没处记
 const loose = (t) => !!t.way && t.way.state !== 'ok' && cardFlag(t) === true;
 
+// 进度由旧会话最后写。待办可能随下级交付继续变化，在接班时重新查询。
+function handoffBasis(dir, s, id) {
+  const t = s.tasks[id];
+  const route = routeOf(s, id);
+  const directions = [...new Set([...wayOf(t).ids, ...Object.keys(s.directions || {}).filter(f => s.directions[f].owner === id)])];
+  const basis = basisOf(dir, route, t.card, wayOf(t));
+  const refs = directions.map(f => [f, s.directions[f].owner, s.directions[f].state, fingerprint(directionPath(dir, f))]);
+  const stamp = digest(JSON.stringify([basis, refs, t.parent, t.role, t.allow, s.seq?.U, fingerprint(ledgerPath(dir)), fingerprint(t.progress)]));
+  return { stamp, directions, route };
+}
+
+function handoffBrief(dir, s, id, tx) {
+  const t = s.tasks[id];
+  const r = t.rotation;
+  const { stamp, directions, route } = handoffBasis(dir, s, id);
+  const card = read(t.card);
+  checkCardNumbers(s, id, t.card);
+  if (CARD_REQUIRED.some(h => !sections(card)[h])) throw new Error('交接任务卡缺少必填节，先核对');
+  if (t.way && !sameWay(cardWay(t), t.way)) throw new Error('任务卡上的方向已变，轮换不能更改任务归属，请恢复原卡后核对');
+  const mentioned = cardNumbers(card);
+  const valid = idList(t.allow).filter(u => {
+    const d = s.decisions?.[u];
+    return d && !d.no && (!d.card || [id, t.parent].includes(d.card)) &&
+      (t.cardAtSpawn === fingerprint(t.card) || mentioned.has(u));
+  });
+  // 不从新卡、cardAllow 或旧式自由文本自动带入授权。
+  const left = idList(t.allow).filter(u => !valid.includes(u));
+  if (left.length) r.withheld = left;
+  t.allow = valid.join(',') || null;
+  const recent = Object.entries(s.decisions || {}).slice(-3)
+    .map(([u, d]) => `${u} ${d.scope.replace(/\s+/g, ' ').slice(0, 80)}`).join('、');
+  const handoff = {
+    key: r.key, directions,
+    decisions: `最近记账（核对是否适用，不能据此扩大特许） ${recent || '无'}。`
+      + (r.withheld ? `授权依据需重核，暂停 ${r.withheld.join('、')} 并告知上级。` : ''),
+    pending: pendingLines(s, id).slice(0, 12).map(line => '   - ' + line.replace(/\s+/g, ' ').slice(0, 100)).join('\n'),
+  };
+  writeBrief(dir, s, id, { ...t, parent: t.parent || 'coord', route, handoff }, tx);
+  r.basis = left.length ? handoffBasis(dir, s, id).stamp : stamp;
+  r.brief = fingerprint(t.brief);
+}
+
 function cmdRotate([name, op, key, ...extra]) {
   const id = checkId(name);
   const dir = crewDir();
@@ -1121,7 +1170,7 @@ function cmdRotate([name, op, key, ...extra]) {
       const snapshot = fs.existsSync(t.progress) ? read(t.progress).trim() : '';
       if (!snapshot || snapshot.split(/\r?\n/).length > 20) throw new Error(`请先覆盖写 1–20 行交接现状到 ${t.progress}`);
       r.phase = 'ready';
-      r.snapshot = digest(snapshot);
+      r.basis = handoffBasis(dir, s, id).stamp;
       return { to: r.by, key, body: `已停工并交接。确认没有草稿、后台作业或未落盘工作后，运行 crew rotate ${id} --switch ${key}` };
     }
     if (!canManage(s, who, id)) throw new Error('只有协调会话或直属负责人可以轮换任务');
