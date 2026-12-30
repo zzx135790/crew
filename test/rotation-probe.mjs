@@ -146,6 +146,35 @@ async function probe() {
   const before = snapshot();
   assert.equal(before.window, window);
   const pids = [info(pane, '#{pane_pid}')];
+  if (process.argv.includes('--check-repair')) {
+    crew(null, 'rotate', 'T3');
+    fs.writeFileSync(state().tasks.T3.progress, '已交接');
+    crew('T3', 'rotate', 'T3', '--ready', 'R1');
+    const same = () => crew(null, 'rotate', 'T3', '--switch', 'R1', '--same-window');
+    assert.throws(same, /仍在/);
+    mux('kill-pane', '-t', pane);
+    assert.throws(() => crew(null, 'rotate', 'T3', '--switch', 'R1'), /不存在/);
+    const { tag } = state().tasks.T3.binding;
+    mux('set-option', '-w', '-t', window, '@crew_window', 'foreign');
+    assert.throws(same, /归属/);
+    mux('set-option', '-w', '-t', window, '@crew_window', tag);
+    same();
+    const t = state().tasks.T3;
+    assert.equal(t.window, window);
+    assert.notEqual(t.pane, pane);
+    assert.equal(info(t.pane, '#{window_id}'), window);
+    assert.equal(info(sibling, '#{pane_id} #{pane_pid}'), before.neighbor);
+    assert.equal(info(window, '#{pane_id}'), before.active);
+    assert.equal(info('probe:', '#{window_id}'), before.focus);
+    run(bin, ['rotate', 'T3', '--accept', 'R1'], { CREW_DIR: dir, CREW_TASK: 'T3', CREW_INSTANCE: t.instance });
+    mux('kill-pane', '-t', coord);
+    assert.match(crew('T3-1', 'send', 'coord', '换协调者时积压'), /已不存在/);
+    const updated = mux('new-window', '-d', '-P', '-F', '#{pane_id}', 'cat');
+    crew(null, 'init', dir, '--pane', updated, '--agent', 'other');
+    assert.ok(mux('capture-pane', '-p', '-t', updated).includes('换协调者时积压'));
+    report('原 pane 消失后同窗补建，协调者重绑恢复投递', { window, pane, next: t.pane });
+    return;
+  }
   if (process.argv.includes('--check-switch')) {
     const prev = state().tasks.T3;
     const as = (instance, ...args) => run(bin, args, { CREW_DIR: dir, CREW_TASK: 'T3', CREW_INSTANCE: instance });

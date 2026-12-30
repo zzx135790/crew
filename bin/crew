@@ -57,6 +57,8 @@ const USAGE = `用法: crew <命令>
   rotate <ID>                     请求原会话交接，保留身份和任务。上级可 --cancel R编号
   rotate <ID> --ready R编号       原会话写好进度并停工后确认
   rotate <ID> --switch R编号      上级从另一 pane 在原位置启动新会话，失败后用同一命令复核或重试
+  rotate <ID> --switch R编号 --same-window
+                                  仅原 pane 已消失时，核验原窗口后在邻格旁后台补建
   rotate <ID> --accept R编号      新会话核对资料和 pending 后接管，恢复投递
   rebrief <ID>                    按当前规则重写开工包，通知会话重读（长期会话用）
   reopen <ID> <原因>              打回：把原因发回原窗口，状态改回 running
@@ -714,12 +716,12 @@ function cmdInit(argv) {
   for (const d of ['tasks', 'results', 'outbox', 'worktrees']) fs.mkdirSync(path.join(dir, d), { recursive: true });
 
   if (fs.existsSync(statePath(dir))) {
-    updateState(dir, (s) => {
+    withMailbox(dir, 'coord', () => updateState(dir, (s) => {
       s.session = session; s.coord = { pane, agent };
       if (repo) s.repo = repo;
       if (opt.base) s.base = opt.base;
       if (ledgers) s.ledgers = ledgers;
-    });
+    }));
     console.log(`已更新协调窗口：${session} ${pane}（${agent}）`);
   } else {
     if (repo && !opt.base && spawnSync('git', ['-C', repo, 'rev-parse', '--verify', '--quiet', 'HEAD']).status !== 0)
@@ -737,6 +739,7 @@ function cmdInit(argv) {
   if (!fs.existsSync(ledgerPath(dir))) fs.writeFileSync(ledgerPath(dir), tpl('DECISIONS.md', {}));
   tmux('set-environment', '-t', session, 'CREW_DIR', dir);
   log(dir, { type: 'init', session, pane, agent });
+  resumeDelivery(dir, 'coord');
   if (shellOnly(pane)) console.log(`注意：协调窗口 ${pane} 里现在只有 shell，没有 agent。子会话的消息会先排队，等你在这个窗口启动 claude/codex 后自动送达（不会被当成命令执行）。`);
   const hooks = injectingHooks(repo || readState(dir).repo);
   if (hooks.length) console.log(`注意：下面这些钩子会在每条消息或每次启动时往会话里注入内容。其中如果有另一套协作系统的状态（任务编号、看板），会和 crew 的任务混在一起误导会话。要不要关掉由用户决定，crew 不改：\n${hooks.map((h) => `  ${h}`).join('\n')}`);
@@ -1126,7 +1129,12 @@ const loose = (t) => !!t.way && t.way.state !== 'ok' && cardFlag(t) === true;
 // pane 编号只在这次 tmux 服务里有意义。窗口标记也能区分重启后复用的 PID 和编号。
 function paneInfo(pane) {
   const fmt = '#{pid} #{session_id} #{window_id} #{pane_id} #{pane_pid} #{pane_dead} #{@crew_window} #{pane_start_command}';
-  const [server, session, window, actual, pid, dead, tag, ...argv] = tmux('display', '-p', '-t', pane, fmt).split(' ');
+  let line;
+  try { line = tmux('display', '-p', '-t', pane, fmt); } catch (e) {
+    if (!tmux('list-panes', '-a', '-F', '#{pane_id}').split('\n').includes(pane)) return null;
+    throw e;
+  }
+  const [server, session, window, actual, pid, dead, tag, ...argv] = line.split(' ');
   if (!server || actual !== pane) return null;
   const start = argv.join(' ');
   return { server, session, window, pane, pid, dead: dead === '1', tag, command: digest(start),
@@ -1229,21 +1237,45 @@ function requireManager(s, id) {
 }
 
 // 先写入新的实例与交接包，再动目标进程。中途退出后可用同一个 R 编号复核已执行到哪一步。
-function switchRotation(dir, id, key) {
+function switchTarget(t, sameWindow) {
+  if (!sameWindow && !t.rotation.repair) return verifiedPane(t);
+  if (paneInfo(t.pane)) {
+    if (sameWindow && t.rotation.phase === 'ready') throw new Error('原 pane 仍在，不能另建');
+    return verifiedPane(t);
+  }
+  const b = t.binding;
+  if (!b?.tag) throw new Error('无法确认原窗口');
+  const panes = tmux('list-panes', '-t', t.window, '-F', '#{pane_id}').split('\n').map(paneInfo);
+  if (panes.some(p => !p || ['server', 'session', 'window', 'tag'].some(k => b[k] !== p[k]))) {
+    throw new Error('无法确认原窗口归属，拒绝补建');
+  }
+  const started = panes.find(p => p.instance === t.instance);
+  if (started && t.rotation.phase === 'starting') {
+    t.pane = started.pane;
+    t.binding = started;
+    return started;
+  }
+  const neighbor = panes.find(p => !p.dead);
+  if (!neighbor || !sameWindow || started) throw new Error('缺少可用邻格或未明确选择 --same-window，未补建');
+  return { neighbor: neighbor.pane };
+}
+
+function switchRotation(dir, id, key, sameWindow) {
   const result = withLock(path.join(dir, `.switch.${id}.lock`), () => {
     const plan = updateState(dir, (s, tx) => {
       requireManager(s, id);
       const t = task(s, id);
       if (!t.rotation && t.lastRotation === key) return null;
       const r = rotationAt(t, key, 'ready', 'starting', 'waiting', 'failed');
-      const p = verifiedPane(t);
-      if (p.instance === t.instance && r.phase !== 'ready' && !p.dead && !shellOnly(p.pane)) {
+      const p = switchTarget(t, sameWindow);
+      if (!p.neighbor && p.instance === t.instance && r.phase !== 'ready' && !p.dead && !shellOnly(p.pane)) {
         t.binding = p;
         r.phase = 'waiting';
         delete r.error;
         return null;
       }
-      checkIdle(t, p);
+      if (p.neighbor) r.repair = true;
+      else checkIdle(t, p);
       if (r.phase === 'ready' && r.basis !== handoffBasis(dir, s, id).stamp) {
         throw new Error(`交接依据已变，先 --cancel ${key}，核对后重新交接`);
       }
@@ -1267,10 +1299,14 @@ function switchRotation(dir, id, key) {
         requireManager(s, id);
         const t = s.tasks[id];
         const r = rotationAt(t, key, 'starting');
-        const p = verifiedPane(t);
+        const p = switchTarget(t, sameWindow);
         if (r.basis !== handoffBasis(dir, s, id).stamp || fingerprint(t.brief) !== r.brief) throw new Error('交接依据已变，请重新核对');
-        checkIdle(t, p);
-        tmux('respawn-pane', '-k', '-t', p.pane, '-c', t.workdir, plan.shell);
+        if (p.neighbor) {
+          t.pane = tmux('split-window', '-d', '-t', p.neighbor, '-c', t.workdir, '-P', '-F', '#{pane_id}', plan.shell);
+        } else {
+          checkIdle(t, p);
+          tmux('respawn-pane', '-k', '-t', p.pane, '-c', t.workdir, plan.shell);
+        }
         const next = verifiedPane(t);
         if (next.instance !== plan.instance) throw new Error('未确认新进程，先核对状态');
         t.binding = next;
@@ -1328,10 +1364,11 @@ function cmdRotate([name, op, key, ...extra]) {
   const id = checkId(name);
   const dir = crewDir();
   const who = me();
-  if (extra.length || (op && (!['--ready', '--cancel', '--switch', '--accept'].includes(op) || !/^R\d+$/.test(key)))) {
+  const sameWindow = op === '--switch' && extra.length === 1 && extra[0] === '--same-window';
+  if ((!sameWindow && extra.length) || (op && (!['--ready', '--cancel', '--switch', '--accept'].includes(op) || !/^R\d+$/.test(key)))) {
     die('用法: crew rotate ID [--ready R编号 | --cancel R编号 | --switch R编号 | --accept R编号]');
   }
-  if (op === '--switch') return switchRotation(dir, id, key);
+  if (op === '--switch') return switchRotation(dir, id, key, sameWindow);
   if (op === '--accept') return acceptRotation(dir, id, key);
   const change = () => updateState(dir, (s) => {
     const t = task(s, id);

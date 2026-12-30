@@ -8,6 +8,7 @@ names=(); pids=()
 start() { local n=$1; shift; timeout 300 "$@" > "$L/$n" 2>&1 & names+=("$n"); pids+=($!); }
 for p in basic discuss question subdiscuss levels numbers grants archive direction direction2 direction3 direction4; do start "mechanics-$p" "$D/mechanics.sh" "$p"; done
 start table "$D/table.sh"
+start repair node "$D/rotation-probe.mjs" --check-repair
 start switch node "$D/rotation-probe.mjs" --check-switch
 start gate node "$D/rotation-probe.mjs" --check-gate
 start pending node "$D/rotation-probe.mjs" --check-ask
