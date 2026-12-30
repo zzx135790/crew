@@ -10,7 +10,7 @@ S="crew-same-$$"
 cleanup() { for v in old new; do tmux kill-session -t "$S-$v" 2>/dev/null || true; done; if [[ -z ${KEEP:-} ]]; then rm -rf "$T"; else echo "保留 $T"; fi; }
 trap cleanup EXIT
 export CREW_TEST_CLI=1
-unset CREW_TASK CREW_DIR CREW_INSTANCE
+unset CREW_TASK CREW_DIR CREW_INSTANCE CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID ANTIGRAVITY_CONVERSATION_ID
 mkdir -p "$T/old/pkg" "$T/new/pkg"
 git -C "$PKG" archive "$OLD" | tar -x -C "$T/old/pkg"
 echo 必读材料 > "$T/extra.md"

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # crew 机制自测：用 cat 代替真实 agent（CREW_TEST_CLI=1），不消耗任何模型额度。
 # 覆盖：spawn / done / 依据变更提醒 / reopen 保留上一轮报告 / close / 接续 spawn / GPU 重叠提醒 / 讨论组（协调会话发起、执行会话发起）/ 路线负责人层级 / 决定账本与原话核对 / 结论索引。
-# 用法：test/mechanics.sh [basic|discuss|question|subdiscuss|levels|numbers|grants|archive|direction|direction2|direction3|direction4]；不带参数按顺序全跑。各段互不依赖，npm test 用 test/run.sh 并行跑。
+# 用法：test/mechanics.sh [basic|discuss|question|subdiscuss|levels|numbers|grants|archive|direction|direction2|direction3|direction4|rules|roles]；不带参数按顺序全跑。各段互不依赖，npm test 用 test/run.sh 并行跑。
 set -euo pipefail
 ONLY=${1:-}
-case $ONLY in ''|basic|discuss|question|subdiscuss|levels|numbers|grants|archive|direction|direction2|direction3|direction4) ;; *) echo "没有这一段: $ONLY"; exit 2;; esac
+case $ONLY in ''|basic|discuss|question|subdiscuss|levels|numbers|grants|archive|direction|direction2|direction3|direction4|rules|roles) ;; *) echo "没有这一段: $ONLY"; exit 2;; esac
 part() { [[ -z $ONLY || $ONLY == "$1" ]]; }
 CREW="$(cd "$(dirname "$0")/.." && pwd)/bin/crew"
 T=$(mktemp -d "${TMPDIR:-/tmp}/crew-mech.XXXXXX")
@@ -13,7 +13,7 @@ cleanup() { tmux kill-session -t "$S" 2>/dev/null || true; rm -rf "$T"; }
 trap cleanup EXIT
 fail() { echo "FAIL: $*"; exit 1; }
 export CREW_TEST_CLI=1
-unset CREW_TASK CREW_DIR CREW_INSTANCE   # 在 crew 子会话里跑测试时，不要继承它的身份
+unset CREW_TASK CREW_DIR CREW_INSTANCE CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID ANTIGRAVITY_CONVERSATION_ID   # 在 crew 子会话里跑测试时，不要继承它的身份
 
 git init -q "$T/repo"
 git -C "$T/repo" checkout -q -b main
@@ -273,11 +273,11 @@ echo 问B > "$D5/r1-B.md"; CREW_TASK=D5-B "$CREW" done >/dev/null
 grep '"to":"coord"' "$(logx)" | grep -q 'crew D5 问法\].*r1-A.md r1-B.md' || fail "应请发起者去定问法"
 grep '"to":"coord"' "$(logx)" | grep -q 'crew D5 总结\]' && fail "定问法前不应请人写总结"
 grep -q 'crew D5 第 2 轮\] ' "$(logx)" && fail "定问法前不应开第 2 轮"
-"$CREW" status | grep -q '讨论 D5：问法交齐，等审查者定' || fail "status 应显示等定问法"
+"$CREW" status | grep -q '讨论 D5：问法交齐，等守门者定' || fail "status 应显示等定问法"
 SUM='## 结论\n早交的草稿\n## 共识\n无\n## 立场变化审计\n无\n## 分歧\n无\n## 提出的方法\n无\n## 需要用户决定的问题\n无\n'
 printf "$SUM" > "$D5/summary.md"
 out=$("$CREW" done D5 2>&1) && fail "等定问法时不应收总结"
-grep -q '还在等审查者定问法.*--more' <<<"$out" || fail "误交总结的提示: $out"
+grep -q '还在等守门者定问法.*--more' <<<"$out" || fail "误交总结的提示: $out"
 rm "$D5/summary.md"
 out=$(CREW_TASK=D5-A "$CREW" done 2>&1) && fail "等定问法时成员 done 应拒绝"
 grep -q '问法已经交了' <<<"$out" || fail "成员重复 done 的提示: $out"
@@ -312,7 +312,7 @@ for g in D7 D8; do
   grep -q "$g" "$CREW_DIR/results/INDEX.md" 2>/dev/null && fail "$g 的草稿不应进结论索引"
   [[ -f $CREW_DIR/discussions/$g/summary.md ]] || fail "$g 的草稿应保留"
 done
-grep '"to":"D7-A"' "$(logx)" | grep -q '等审查者定' && fail "D7 只剩一人时不应让成员等"
+grep '"to":"D7-A"' "$(logx)" | grep -q '等守门者定' && fail "D7 只剩一人时不应让成员等"
 # 写“不是”或留空都按平常的讨论
 "$CREW" new D6 取舍 --discuss >/dev/null; fill D6; ask D6 不是
 "$CREW" discuss D6 --members claude,codex | grep -q '已开始：2 轮，' || fail "写不是应照常 2 轮"
@@ -404,7 +404,7 @@ out=$(CREW_TASK=T5 "$CREW" lead T6 2>&1) && fail "只有协调会话能设负责
 "$CREW" lead T5 | grep -q 'T5 现在是路线负责人，已重写开工包' || fail "设负责人"
 grep -q '^## 8\. 你是路线 T5 的负责人' "$CREW_DIR/tasks/T5.brief.md" || fail "负责人开工包应有第 8 节"
 doc=$(grep -o '卡的“必读”写 [^，]*ideas.md' "$CREW_DIR/tasks/T5.brief.md" | sed 's/.*写 //'); [ -f "$doc" ] || fail "负责人开工包应写明想法流程的路径: $doc"
-grep -q '先问总 idea 者，它定了再动' "$CREW_DIR/tasks/T5.brief.md" || fail "负责人开工包应写想法上的事问谁"
+grep -q '先问守门者，它定了再动' "$CREW_DIR/tasks/T5.brief.md" || fail "负责人开工包应写想法上的事问谁"
 for pass in lead rebrief; do
   if [[ "$pass" == rebrief ]]; then "$CREW" rebrief T5 >/dev/null; fi
   for rule in '审查任务本身不再派审' '不改下级分支' '等原执行者回报' 'T5-rev codex --readonly'; do
@@ -1162,6 +1162,78 @@ cp "$D/$E.md" "$T/e.md"; sed -i 's/^- 猜2：看不见（排除：T0）$/- 猜1�
 rspawn H2 >/dev/null; fill_report H2 结论; sed -i 's/^- 看到的是：$/&结果一、结果二、没答案/; s/^- 那个数：$/&没动/' "$CREW_DIR/results/H2.md"
 if out=$(CREW_TASK=H2 "$CREW" done 2>&1); then fail "三个都写着应拒绝"; fi; grep -q 三选一 <<<"$out" || fail "$out"
 card H3; printf '\n## 是不是实验\n是\n' >> "$K/H3.md"; no '任务卡标了是实验，要挂在一个方向上' spawn H3 claude --readonly
+fi
+
+if part rules; then
+# 规则卡：压缩过就在下一条成功的命令后面附上；三个平台走同一条路。会话记录用假目录，不碰真的
+export HOME=$T/home CLAUDE_CONFIG_DIR=$T/home/.claude CODEX_HOME=$T/home/.codex
+declare -A V=([claude]=CLAUDE_CODE_SESSION_ID [codex]=CODEX_THREAD_ID [agy]=ANTIGRAVITY_CONVERSATION_ID)
+declare -A F=([claude]=$T/home/.claude/projects/p/s1.jsonl [codex]=$T/home/.codex/sessions/2026/12/30/rollout-x-s1.jsonl [agy]=$T/home/.gemini/antigravity-cli/brain/s1/.system_generated/logs/transcript.jsonl)
+declare -A M=([claude]='{"type":"system","subtype":"compact_boundary"}' [codex]='{"type":"compacted"}' [agy]='{"type":"CHECKPOINT"}')
+for a in claude codex agy; do
+  mkdir -p "$(dirname "${F[$a]}")"; echo '{}' > "${F[$a]}"
+  card K$a; "$CREW" spawn K$a $a --readonly >/dev/null
+  as() { env "${V[$a]}=s1" CREW_TASK=K$a "$CREW" "$@"; }
+  as send up 甲 >/dev/null 2>"$T/e"; [[ ! -s $T/e ]] || fail "$a 新会话不应附规则卡: $(cat "$T/e")"
+  echo "${M[$a]}" >> "${F[$a]}"
+  if as ask 2>"$T/e"; then fail "空提问应失败"; fi; ! grep -q 规则卡 "$T/e" || fail "$a 失败的命令不附"
+  as send up 乙 2>"$T/e" >"$T/o"; grep -q "规则卡：你是任务 K$a 的执行会话" "$T/e" && ! grep -q 规则卡 "$T/o" || fail "$a 压缩后应附在标准错误"
+  grep -q "tasks/K$a.brief.md" "$T/e" && ! grep -q '{{' "$T/e" || fail "$a 规则卡没填全"
+  as pending 2>"$T/e" >/dev/null; grep -q '上一条命令附过规则卡' "$T/e" || fail "$a 应提醒一句"
+  as pending 2>"$T/e" >/dev/null; [[ ! -s $T/e ]] || fail "$a 不应再送"
+done
+# 协调会话：只认它自己的窗口，别的会话随手看 status 不会拿到
+sed -i 's/"agent": "other"/"agent": "claude"/' "$CREW_DIR/crew.json"
+CLAUDE_CODE_SESSION_ID=s1 TMUX_PANE=%99999 "$CREW" status 2>"$T/e" >/dev/null; [[ ! -s $T/e ]] || fail "别的窗口不应拿到协调会话的规则卡"
+CLAUDE_CODE_SESSION_ID=s1 TMUX_PANE=$P "$CREW" status 2>"$T/e" >/dev/null; grep -q '规则卡：你是协调会话' "$T/e" || fail "协调会话应拿到规则卡"
+"$CREW" status 2>"$T/e" >/dev/null; [[ ! -s $T/e ]] || fail "人在普通终端里敲不附"
+"$CREW" lead Kclaude >/dev/null; CREW_TASK=Kclaude "$CREW" rules > "$T/o"; grep -q '规则卡：你是路线 Kclaude 的负责人' "$T/o" && ! grep -q '{{' "$T/o" || fail "负责人规则卡"
+fi
+
+if part roles; then
+# 硬约束按角色发：小节里各放一条“给某某的”，看每种会话收到哪几节
+ALL="所有人 协调会话 想法这条线 守门者 叩门人 负责人 执行任务 拿到卡的任务"
+for n in $ALL; do printf '### %s\n- 给%s的\n' "$n" "$n"; done > "$T/hard"
+sed -i "/^## 用户硬约束与已否定方案\$/r $T/hard" "$CREW_DIR/PROJECT.md"
+B=$CREW_DIR/tasks
+"$CREW" direction new 试方向 >/dev/null
+got() { # got <任务> <该收到的小节…>：多一节少一节都算错
+  local id=$1 n; shift
+  ! grep -q '{{' "$B/$id.brief.md" || fail "$id 开工包没填全"
+  for n in $ALL; do
+    if [[ " $* " == *" $n "* ]]; then grep -q "^- 给$n的\$" "$B/$id.brief.md" || fail "$id 少了“$n”"
+    else ! grep -q "^- 给$n的\$" "$B/$id.brief.md" || fail "$id 多了“$n”"; grep "没抄进来的小节" "$B/$id.brief.md" | grep -q "$n.*$CREW_DIR/PROJECT.md" || fail "$id 没写明省掉“$n”"; fi
+  done
+}
+rule() { CREW_TASK=$1 "$CREW" rules > "$T/o"; grep -q "规则卡：你是$2" "$T/o" && ! grep -q '{{' "$T/o" || fail "$1 规则卡: $(head -1 "$T/o")"; }
+way() { "$CREW" new $1 "${3:-试}" >/dev/null; sed -i "s/^## \(目标\|主线对应\|只做\|不做\|完成标准\|停下来问\)\$/&\nx/; /^- \(方向\|猜测\|结果一\|结果二\)：\$/d; s/^## 方向\$/&\n$2/" "$B/$1.md"; }
+"$CREW" new DD 讨论 --discuss >/dev/null; sed -i 's/^## \(议题\|主线对应\|要产出\)$/&\nx/' "$CREW_DIR/tasks/DD.md"
+"$CREW" discuss DD --members claude,agy >/dev/null; rule DD-A '讨论组 DD 的成员 A'; got DD-A 所有人
+"$CREW" new DQ 找新想法 --discuss >/dev/null; sed -i 's/^## \(议题\|主线对应\|要产出\)$/&\nx/' "$B/DQ.md"
+"$CREW" discuss DQ --members claude,agy >/dev/null; got DQ-A 所有人 想法这条线
+U=$("$CREW" decide "可以下载" --scope "W1 下载 x" | grep -o "U[0-9]\+" | head -1); card W1; "$CREW" spawn W1 codex > "$T/o"; grep -q '没抄给别的角色的小节：.*守门者' "$T/o" || fail "应说少抄了什么: $(cat "$T/o")"; got W1 所有人 执行任务; rule W1 '任务 W1 的执行会话'
+way W2 '不涉及（给 F1 提想法的人写工具）'; "$CREW" spawn W2 codex >/dev/null; got W2 所有人 执行任务; rule W2 '任务 W2 的执行会话'
+card G1; "$CREW" spawn G1 codex --allow $U >/dev/null; got G1 所有人 执行任务 拿到卡的任务
+way R1 不涉及 复核W1; "$CREW" spawn R1 codex --readonly > "$T/o"; ! grep -q 没抄 "$T/o" && ! grep -q 没抄进来 "$B/R1.brief.md" || fail "审查任务应拿全文"; got R1 $ALL
+way I1 '不涉及（给 F1 提想法）'; "$CREW" spawn I1 claude --readonly > "$T/o"; ! grep -q '应该加 --readonly' "$T/o" || fail "已经只读，不该提醒"
+got I1 所有人 想法这条线 叩门人; rule I1 '叩门人，任务 I1（方向 F1 的叩门人'; grep -q '你是方向 F1 的叩门人' "$B/I1.brief.md" || fail "叩门人开工包"
+way I2 找新方向; "$CREW" spawn I2 agy > "$T/o" 2>&1; grep -q '应该加 --readonly' "$T/o" || fail "叩门人没只读应提醒"; got I2 所有人 想法这条线 叩门人; rule I2 '叩门人，任务 I2（全项目的叩门人）'
+"$CREW" close W1 >/dev/null; "$CREW" spawn W1 codex --lead --allow $U >/dev/null; got W1 所有人 负责人; rule W1 '路线 W1 的负责人'; ! grep -q '项目页写你是守门者' "$T/o" || fail "普通负责人不该说自己是守门者"
+# 守门者登记成了负责人：提醒，照提醒改登记；改名前的“总 idea 者”也认
+for name in 守门者 '总 idea 者'; do
+  sed -i "/^- \(守门者\|总 idea 者\)：/d; s/^## 协作约定\$/&\n- $name：W1/" "$CREW_DIR/PROJECT.md"
+  "$CREW" status | grep -q '写守门者是 W1，但它登记的是路线负责人' || fail "status 应提醒登记错了（$name）"
+done
+rule W1 '路线 W1 的负责人'; grep -q '项目页写你是守门者，crew 里登记的却是负责人' "$T/o" || fail "负责人规则卡应说明登记不符"
+"$CREW" lead W1 --off >/dev/null; "$CREW" close W1 >/dev/null
+"$CREW" spawn W1 codex --readonly --judge > "$T/o"; grep -q "守门者不带特许，上次的 U" "$T/o" || fail "改登记应说明没带特许: $(cat "$T/o")"; got W1 所有人 想法这条线 守门者; rule W1 '守门者，任务 W1'
+! "$CREW" status | grep -q '写守门者是' || fail "改好登记后不该再提醒"
+# 认不出的小标题：发给所有人，并提醒
+sed -i 's/^### 负责人$/### 环境/' "$CREW_DIR/PROJECT.md"; "$CREW" status | grep -q '认不出小标题 “环境”' || fail "应提醒认不出的小标题"
+card W3; "$CREW" spawn W3 codex >/dev/null; grep -q '^- 给负责人的$' "$B/W3.brief.md" || fail "认不出的小节应发给所有人"
+# 没有小标题的旧项目页：整份发
+sed -i '/^### /d' "$CREW_DIR/PROJECT.md"; card W4; "$CREW" spawn W4 codex > "$T/o"; ! grep -q 没抄 "$T/o" || fail "旧项目页不该说少抄"
+for n in $ALL; do grep -q "^- 给$n的\$" "$B/W4.brief.md" || fail "旧项目页应整份发，少了 $n"; done
 fi
 
 echo "mechanics${ONLY:+ $ONLY}: 全部通过"

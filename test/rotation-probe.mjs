@@ -14,7 +14,7 @@ const tmp = fs.mkdtempSync('/tmp/crew-handoff-');
 const dir = path.join(tmp, 'data');
 const repo = path.join(tmp, 'repo');
 const env = { ...process.env, TMUX_TMPDIR: tmp, CREW_TEST_CLI: '1' };
-for (const k of ['TMUX', 'TMUX_PANE', 'CREW_TASK', 'CREW_DIR', 'CREW_INSTANCE']) delete env[k];
+for (const k of ['TMUX', 'TMUX_PANE', 'CREW_TASK', 'CREW_DIR', 'CREW_INSTANCE', 'CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID', 'ANTIGRAVITY_CONVERSATION_ID']) delete env[k];
 const run = (cmd, args, vars = {}) => execFileSync(cmd, args, {
   cwd: tmp, env: { ...env, ...vars }, encoding: 'utf8', timeout: 20000, stdio: 'pipe',
 }).trim();
@@ -140,7 +140,7 @@ async function probe() {
     crew('T3', 'judge', '议题1｜directions/F1.md');
     assert.match(crew(null, 'status'), /待裁决 J1/);
     assert.throws(() => crew(null, 'close', 'Ideas'), /未决/);
-    assert.throws(() => crew('T3', 'judge', '--reply', 'J1', '代判'), /总 idea/);
+    assert.throws(() => crew('T3', 'judge', '--reply', 'J1', '代判'), /守门者/);
     judge('judge', '--reply', 'J1', '旧AI意见');
     crew('T3', 'judge', '--again', 'J1', '新证据');
     assert.match(judge('judge', 'J1'), /F1\.md[\s\S]*旧AI意见[\s\S]*新证据/);

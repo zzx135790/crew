@@ -114,3 +114,12 @@ test('切出一节：拼回去等于原文；边界拿不准就报错', () => {
   doubt('<!-- 注释 -->## 协作约定\n留');
   doubt('内容\n-->', '<!--\n');
 });
+
+test('agy 的输入框：彩色提示算空，草稿和认不出的不算（2026-12-30 真窗口的样子）', () => {
+  const E = '\x1b', bar = `${E}[38;5;238m${'─'.repeat(40)}`, p = `${E}[38;5;111m>${E}[39m`;
+  const box = (...l) => `正文\n${bar}\n${l.join('\n')}\n${bar}\n${E}[38;5;109m? for shortcuts${E}[39m`;
+  const panel = `\n  ● [21:43:46] sleep 77 running\n${bar}\nesc to cancel`;
+  for (const s of [box(p), box(`${p} ${E}[38;5;109mAuto mode: edits${E}[39m`), box(p) + panel]) assert.ok(boxEmpty(s, 'agy'), s);
+  for (const s of [box(`${p} draft`), box(p, '  第二行'), box(`${p} /mod`), box(`${p} draft`) + panel, box(`${E}[38;5;111m!${E}[39m`), `${bar}\n${p}`, ''])
+    assert.ok(!boxEmpty(s, 'agy'), s);
+});
