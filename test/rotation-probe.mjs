@@ -14,7 +14,7 @@ const tmp = fs.mkdtempSync('/tmp/crew-handoff-');
 const dir = path.join(tmp, 'data');
 const repo = path.join(tmp, 'repo');
 const env = { ...process.env, TMUX_TMPDIR: tmp, CREW_TEST_CLI: '1' };
-for (const k of ['TMUX', 'TMUX_PANE', 'CREW_TASK', 'CREW_DIR']) delete env[k];
+for (const k of ['TMUX', 'TMUX_PANE', 'CREW_TASK', 'CREW_DIR', 'CREW_INSTANCE']) delete env[k];
 const run = (cmd, args, vars = {}) => execFileSync(cmd, args, {
   cwd: tmp, env: { ...env, ...vars }, encoding: 'utf8', timeout: 20000, stdio: 'pipe',
 }).trim();
@@ -85,6 +85,13 @@ async function probe() {
     assert.ok(status.includes(ask), '普通未答提问在送达后仍应出现在 status 中');
     assert.equal(state().asks.A1.to, 'T3');
     assert.equal(state().questions.Q1.state, 'open');
+    const prior = state().tasks.T3.instance;
+    assert.ok(fs.readFileSync(path.join(dir, 'tasks/T3.brief.md'), 'utf8').includes('CREW_INSTANCE=' + prior));
+    const stale = { CREW_TASK: 'T3', CREW_INSTANCE: 'old', CREW_DIR: dir };
+    for (const args of [['send', 'up', '迟到'], ['close', 'T3-1'], ['done'], ['decide', '迟到', '--scope', '测试'],
+      ['spawn', 'T3-4', 'claude'], ['discuss', 'T3-3-D1', '--approve']]) {
+      assert.throws(() => run(bin, args, stale), /实例编号已过期/);
+    }
     const pending = crew('T3', 'pending');
     for (const item of [ask, 'Q1', 'T3-2 待审交付', 'T3-3-D1 待批讨论', 'F1 负责方向']) {
       assert.ok(pending.includes(item), item);

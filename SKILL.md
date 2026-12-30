@@ -13,7 +13,7 @@ description: 协调会话在 tmux 里启动 Claude / Codex / agy 子会话执行
 
 ## 你是子会话（环境变量 `CREW_TASK` 已设置）
 
-照开工包 `tasks/<ID>.brief.md` 做，它就是全部规则。每条 crew 命令都按开工包写法带前缀 `CREW_DIR=… CREW_TASK=<ID> crew …`。要点：
+照开工包 `tasks/<ID>.brief.md` 做，它就是全部规则。每条 crew 命令都按开工包写法带前缀 `CREW_INSTANCE=… CREW_DIR=… CREW_TASK=<ID> crew …`（旧包没有实例号就照旧包）。要点：
 
 - 先读项目页里开工包点名的几节和任务卡 → `crew send up "理解回执：…"` → 干活。
 - 上级能定的事 `crew ask "…"`；只有用户能定的 `crew ask --user "…" --consent "同意句"`，然后停下等。

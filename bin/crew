@@ -11,6 +11,7 @@ import {
   stripAnsi, inputText, boxEmpty, hasDialog, dialogClosableByEsc, isBusy, pickOption,
   sections, findSection, firstLine, cutSection,
 } from '../lib/text.mjs';
+import { guardActor, instanceTag } from '../lib/lifecycle.mjs';
 import { listSkills } from '../lib/skills.mjs';
 import {
   LIMIT as DIR_LIMIT, MISSES, VERDICTS, TRIED, SAID, named, cardDirection, keepWay, sameWay, wayName, readPage, appendTo, caseLine, readOutcome, addTry, stateName, directionTable,
@@ -28,7 +29,7 @@ const SUMMARY_REQUIRED = ['结论', '共识', '立场变化审计', '分歧', '�
 const LETTERS = 'ABCDEF';
 const STARTUP_ANSWERS = [/Yes, I trust/i, /Trust and continue/i, /Yes, I accept/i, /\bSkip\b(?! until)/i];
 const UNSET_ENV = ['CLAUDE_CODE_SESSION_ID', 'CLAUDE_PID', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT',
-  'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'CODEX_THREAD_ID', 'CREW_TASK'];
+  'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'CODEX_THREAD_ID', 'CREW_TASK', 'CREW_INSTANCE'];
 // 直接打进窗口的一整行（含开头的 [crew …]）最多多少字，超过就存成文件、窗口里给路径和开头。2026-12-27 在真窗口里逐字核过：
 // Claude 超过 800 字会把整条包成“粘贴的内容”，不再以 [crew 开头，对方可能只当材料看；Codex 1019 字仍原样，也用 800，换平台时不会出错。别的平台没验过
 const INLINE_LIMIT = { claude: 800, codex: 800 };
@@ -219,6 +220,7 @@ function withLock(lock, fn) {
 function updateState(dir, fn) {
   return withLock(path.join(dir, '.state.lock'), () => {
     const s = readState(dir);
+    checkWriter(s);
     const tx = { undo: [], commit: [], done: [] };
     const tmp = `${statePath(dir)}.${process.pid}.tmp`;
     const each = (list) => { for (const f of list) { try { f(); } catch {} } };
@@ -639,7 +641,12 @@ function post(dir, to, header, body) {
   fs.mkdirSync(box, { recursive: true });
   const f = path.join(box, `${Date.now()}-${randomBytes(3).toString('hex')}.txt`);
   fs.writeFileSync(`${f}.tmp`, text);
-  fs.renameSync(`${f}.tmp`, f);
+  const publish = () => fs.renameSync(`${f}.tmp`, f);
+  if (cmd === 'send') {
+    try {
+      withLock(path.join(dir, '.state.lock'), () => { checkWriter(readState(dir)); publish(); });
+    } finally { fs.rmSync(`${f}.tmp`, { force: true }); }
+  } else publish();
   log(dir, { type: 'queued', to, text });
   const r = flush(dir, to);
   if (r.left === 0) { console.log(`已送达 ${to}`); return; }
@@ -647,7 +654,13 @@ function post(dir, to, header, body) {
   console.log(`${to}：${WHY[r.why]}`);
 }
 
+// 记录本次命令的调用方，排队等锁期间即使 pane 已被替换也不重新猜身份。
+let caller;
+function checkWriter(s) {
+  if (caller && caller !== 'coord') guardActor(caller, s.tasks[caller], process.env.CREW_INSTANCE);
+}
 function me() {
+  if (caller) return caller;
   if (process.env.CREW_TASK) return process.env.CREW_TASK;
   // 没带 CREW_TASK 时，若当前窗格就是某个任务的窗口，按那个任务算，避免子会话冒充协调会话
   const pane = process.env.TMUX_PANE;
@@ -737,7 +750,10 @@ function cmdNew(argv) {
   }
   const card = path.join(dir, 'tasks', `${id}.md`);
   if (fs.existsSync(card)) die(`任务卡已存在: ${card}`);
-  fs.writeFileSync(card, tpl(opt.discuss ? 'discuss.md' : 'task.md', { ID: id, TITLE: title, EXPERIMENT: hasTable(dir) ? tpl('task-experiment.md', {}) : '' }));
+  withLock(path.join(dir, '.state.lock'), () => {
+    checkWriter(readState(dir));
+    fs.writeFileSync(card, tpl(opt.discuss ? 'discuss.md' : 'task.md', { ID: id, TITLE: title, EXPERIMENT: hasTable(dir) ? tpl('task-experiment.md', {}) : '' }), { flag: 'wx' });
+  });
   console.log(`已建立 ${card}\n填写后运行: ${opt.discuss
     ? `crew discuss ${id} --members 平台[:模型[/effort]],…（见 references/models.md）`
     : `crew spawn ${id} <claude|codex|agy>`}`);
@@ -786,12 +802,12 @@ function projectBasics(dir) {
 }
 
 // 在新 tmux 窗口里启动子会话（不等它启动完成）
-function launch(st, { dir, id, agent, model, effort, workdir, first, gpu }) {
+function launch(st, { dir, id, agent, model, effort, workdir, first, gpu, instance }) {
   const sid = agent === 'claude' ? randomUUID() : null;
   // CREW_TEST_CLI=1：用 cat 代替真实 agent（收到的消息只回显、不执行），只供 crew 自测
   const cli = process.env.CREW_TEST_CLI ? ['cat'] : buildCli(agent, { first, sid, model, effort, dir, workdir, id });
   const env = ['env', ...UNSET_ENV.flatMap((v) => ['-u', v]),
-    `CREW_DIR=${dir}`, `CREW_TASK=${id}`, `CUDA_VISIBLE_DEVICES=${gpu || ''}`];
+    `CREW_DIR=${dir}`, `CREW_TASK=${id}`, `CREW_INSTANCE=${instance}`, `CUDA_VISIBLE_DEVICES=${gpu || ''}`];
   const shell = `PATH=${q(path.join(PKG, 'bin'))}:"$PATH" ${env.map(q).join(' ')} ${cli.map(q).join(' ')}; rc=$?; `
     + `echo; echo "[crew] ${id} 会话已退出（退出码 $rc）。窗口保留，crew status 可见。"; exec bash`;
   const winName = `${id}-${agent}`;
@@ -926,8 +942,9 @@ function cmdSpawn(argv) {
   const progress = path.join(dir, 'results', `${id}.progress.md`);
   if (!fs.existsSync(report)) fs.writeFileSync(report, tpl('report.md', { ID: id, EXPERIMENT: flag === true ? `${experimentForm(readPages(dir))}\n` : '', DIRECTION: way.state === 'ok' ? tpl('report-direction.md', { ID: way.dir }) : '' }));
   const route = role ? id : parent === 'coord' ? null : routeOf(st, parent);
+  const instance = instanceTag();
   const info = {
-    agent, mode, workdir, branch, base: st.base, gpu: opt.gpu || null, allow, role, parent, route, card: cardPath, way, report, progress,
+    instance, agent, mode, workdir, branch, base: st.base, gpu: opt.gpu || null, allow, role, parent, route, card: cardPath, way, report, progress,
     resume: prev
       ? `\n**接续：这是 ${id} 的第 ${starts} 次启动，之前的会话已结束。** 读完第 1 节后，再读进度快照 ${progress}（如有）和已有报告 ${report}，从断点接着做，不要重做已完成的部分${mode === 'worktree' ? `；工作目录里已有之前的提交（git log ${st.base}..HEAD 查看）` : ''}。\n`
       : '',
@@ -942,13 +959,14 @@ function cmdSpawn(argv) {
     if (late) throw new Error(`${late}（${cardPath}）`);
     const brief = writeBrief(dir, s, id, info, tx);
     const first = `[crew 开工] 你是 crew 任务 ${id} 的${role ? '路线负责人' : '执行会话'}。先完整读取 ${brief} ，然后严格按其中的步骤执行。（这一行是 crew 发的，不是用户说的话）`;
-    const win = launch(s, { dir, id, agent, model: opt.model, effort: opt.effort, workdir, first, gpu: opt.gpu });
+    const win = launch(s, { dir, id, instance, agent, model: opt.model, effort: opt.effort, workdir, first, gpu: opt.gpu });
     const { pane, window, sid } = win;
     tx.undo.push(() => tmux('kill-window', '-t', window));
     const history = prev ? [...(prev.history || []), {
       agent: prev.agent, spawnedAt: prev.spawnedAt, closedAt: prev.closedAt, resume: prev.resume,
     }] : [];
     s.tasks[id] = {
+      instance, ...(prev?.strictInstance ? { strictInstance: true } : {}),
       agent, state: 'running', pane, window, mode, workdir, branch, base: st.base,
       gpu: opt.gpu || null, model: opt.model || null, effort: opt.effort || null, sessionId: sid,
       card: cardPath, brief, report, progress, spawnedAt: nowIso(), parent, ...(role ? { role } : {}), allow,
@@ -982,6 +1000,9 @@ function skillsFor(card, agent, workdir) {
 }
 
 // 生成开工包；spawn、rebrief、lead 共用。info 是任务的固定信息（平台、目录、上级、角色、特许…）
+function commandPrefix(dir, id, instance) {
+  return `${instance ? 'CREW_INSTANCE=' + instance + ' ' : ''}CREW_DIR=${q(dir)} CREW_TASK=${id} crew`;
+}
 function writeBrief(dir, st, id, info, tx) {
   const { agent, mode, workdir, branch, base, gpu, allow, role, parent, route, report, progress } = info;
   const card = sections(read(info.card));
@@ -1000,7 +1021,7 @@ function writeBrief(dir, st, id, info, tx) {
   const forbidText = [...forbid, ...cardForbid].map((l) => `- ${l}`).join('\n')
     + (allow ? `\n\n本任务特许（优先于上面的默认禁止；只限原话和范围所说的。标“协调会话代批”的是代批，不是用户原话；其余是用户的决定）：${allowText(st, allow)}` : '')
     + (info.legacyAllow ? `\n\n${info.legacyAllow}` : '');
-  const crew = `CREW_DIR=${q(dir)} CREW_TASK=${id} crew`;
+  const crew = commandPrefix(dir, id, info.instance);
   const way = wayOf(info);
   const models = path.join(PKG, 'references', 'models.md');
   const brief = path.join(dir, 'tasks', `${id}.brief.md`);
@@ -1491,6 +1512,7 @@ function cmdDiscuss(argv) {
   const way = { state: 'off', ids: [...new Set([...named(uncomment(read(cardPath)), '方向'), ...(init === 'coord' ? [] : wayOf(st.tasks[init]).ids)])].filter((f) => st.directions?.[f]) };
 
   const launched = ids.map((id, i) => {
+    const instance = instanceTag();
     const brief = path.join(dir, 'tasks', `${id}.brief.md`);
     const own = `${ddir}/r<轮次>-${letters[i]}.md`;
     const forbid = [
@@ -1507,12 +1529,12 @@ function cmdDiscuss(argv) {
       REPLY_ROUND: askFirst ? 3 : 2, COND_ROUND: askFirst ? 2 : 1,
       REPLY_LAST: askFirst ? '## 改后的想法\n只写一个，300 字以内，大白话；第一句仍写它回答项目目标的哪一部分。' : '## 新的方法（可选）',
       GROUP: g, LETTER: letters[i], AGENT: specs[i].agent, OTHERS: letters.filter((l) => l !== letters[i]).join('、'),
-      CREW: `CREW_DIR=${q(dir)} CREW_TASK=${id} crew`, WORKDIR: workdir, DDIR: ddir, ROUNDS: askFirst ? `共 ${1 + QUESTION_ROUNDS} 轮，第 1 轮交齐后停下等审查者定问法` : `共 ${rounds} 轮`,
+      CREW: commandPrefix(dir, id, instance), WORKDIR: workdir, DDIR: ddir, ROUNDS: askFirst ? `共 ${1 + QUESTION_ROUNDS} 轮，第 1 轮交齐后停下等审查者定问法` : `共 ${rounds} 轮`,
       PROJECT: projPath, CARD: cardPath, EXTRA_READS: extra.map((f, k) => `${k + 3}. ${f}`).join('\n') + (extra.length ? '\n' : '') + directionNote(dir, st, way) + tableNote(dir),
       CONSTRAINTS: hard + directionRules(dir, st, way), FORBID: forbid.map((l) => `- ${l}`).join('\n'),
     }));
     const first = `[crew 开工] 你是 crew 讨论 ${g} 的成员 ${letters[i]}。先完整读取 ${brief} ，然后严格按其中的步骤执行。（这一行是 crew 发的，不是用户说的话）`;
-    return { id, brief, ...launch(st, { dir, id, agent: specs[i].agent, model: specs[i].model, effort: specs[i].effort, workdir, first }) };
+    return { id, brief, instance, ...launch(st, { dir, id, instance, agent: specs[i].agent, model: specs[i].model, effort: specs[i].effort, workdir, first }) };
   });
   updateState(dir, (s) => {
     s.discussions ||= {};
@@ -1522,7 +1544,7 @@ function cmdDiscuss(argv) {
     };
     launched.forEach((L, i) => {
       s.tasks[L.id] = {
-        agent: specs[i].agent, state: 'running', pane: L.pane, window: L.window, mode: 'readonly', workdir,
+        instance: L.instance, agent: specs[i].agent, state: 'running', pane: L.pane, window: L.window, mode: 'readonly', workdir,
         branch: null, base: null, gpu: null, model: specs[i].model, effort: specs[i].effort, sessionId: L.sid,
         card: cardPath, brief: L.brief, report: null, progress: null, spawnedAt: nowIso(), parent: init,
         rounds: 0, starts: 1, way, basis: basisOf(dir, init === 'coord' ? null : routeOf(s, init), cardPath, way), history: [], group: g, letter: letters[i],
@@ -2020,6 +2042,7 @@ function cmdDone(argv) {
   const st = readState(dir);
   const t = task(st, id);
   if (t.state === 'closed') die(`${id} 已关闭`);
+  if (t.strictInstance && me() !== id) die('轮换后的任务只能由当前实例交付');
   if (t.group) return memberDone(dir, id, t);
   const raw = read(t.report);
   const rep = sections(raw);
@@ -2444,4 +2467,13 @@ const table = {
 };
 if (!cmd || cmd === 'help' || cmd === '-h' || cmd === '--help') { console.log(USAGE); process.exit(0); }
 if (!table[cmd]) die(`未知命令 ${cmd}\n\n${USAGE}`);
-try { table[cmd](rest); } catch (e) { die(e.message); }
+try {
+  if (!['status', 'skills', 'pending', '_flush'].includes(cmd) && (cmd !== 'init' || process.env.CREW_TASK)) {
+    caller = me();
+    if (caller !== 'coord') {
+      checkWriter(readState(crewDir()));
+      if (cmd === 'init') die('只有协调会话能重新绑定协调窗口');
+    }
+  }
+  table[cmd](rest);
+} catch (e) { die(e.message); }
