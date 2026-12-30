@@ -27,7 +27,7 @@ tmux 会话 myproj
 - `crew done` 会检查交付报告的各节是否填写完整，写代码的任务还要求改动全部提交。
 - 按项目约定安排独立只读审查。没有内置子会话时，建一次性只读审查任务，交 10 行以内两栏意见后关闭，审查任务不再派审。
 - 实质问题由上级 `crew reopen` 发回原窗口，修改后补审，上一轮报告自动存档。只有小错时上级用 `crew send` 交原执行者修正并自查，收到提交号或报告位置后再关闭，无需补审。
-- `crew close` 关窗口时会记下恢复命令。之后再 `crew spawn` 同一个任务，会沿用原 worktree 和报告，从断点接着做。
+- `crew close` 收掉任务 pane 时会记下恢复命令。同窗的其他 pane 继续运行。之后再 `crew spawn` 同一个任务，会沿用原 worktree 和报告，从断点接着做。
 - 项目页或任务卡在开工后被改过时，交付通知和 `crew status` 会提醒。
 
 **讨论组**
@@ -113,23 +113,45 @@ crew help
 
 之后你主要和协调会话对话就行，具体工作由子会话完成。
 
+## 保留任务，原位轮换
+
+负责人刚升任并写好路线节、猜测改变，或 `crew status` 提醒上下文可能过长时，可以手动轮换。原任务号、上级、分支、授权范围、下级和方向归属继续保留。任务交付轮次和实验尝试次数不增加。执行者在验收和返修完成前尽量保持原对话。
+
+| 顺序 | 谁操作 | 命令与核对事项 |
+|---|---|---|
+| 1 | 协调者或直属负责人 | `crew rotate T3` 取得轮换编号，以下以 R1 为例 |
+| 2 | 原会话 | 记好用户决定，更新相关路线和方向。覆盖写 1–20 行 `results/T3.progress.md`，核对没有待写内容或后台作业后，带原开工包前缀运行 `crew rotate T3 --ready R1` 并停工 |
+| 3 | 上级 | 目视确认没有草稿、对话框、用户输入或未完作业。在另一 pane 运行 `crew rotate T3 --switch R1`，该命令会终止原 pane 内的进程 |
+| 4 | 新会话 | 只读最新开工包和点名的现状材料，带新前缀运行 `crew pending`，核对后 `crew rotate T3 --accept R1`。接管成功才恢复消息和业务操作 |
+
+- 上级用 `crew pending T3` 看未答的普通提问 A、用户问题 Q、下级交付、审批、裁决 J 和方向。普通问题用 `crew reply A1 "答复"`，通知中断可核对后加 `--resend`。普通消息不自动销项。旧版提问请对照日志。
+- 准备或已交接阶段可 `crew rotate T3 --cancel R1`。若切换中断，程序也可在核实原进程仍在后撤回。替换后不能找回旧进程。看 `crew status` 核对进度，启动失败重试同一 `--switch R1`，已经启动的会话不会重复启动。原 pane 已消失、同窗还有邻格时可明确加 `--same-window` 补建，布局可能改变。原窗口或服务无法核实时停止，保留队列。
+- 负责人和执行者运行 crew 命令必须照新开工包带齐 `CREW_INSTANCE`、`CREW_DIR`、`CREW_TASK`。它能拒绝迟到的 crew 操作，不能隔离进程直接写文件。终端消息可能重复，按编号核实。交接中所有进程要使用同一版 crew。
+- 协调者由用户在自己的 pane 开新会话，`crew init <协作目录> --pane %编号` 重新绑定后核对 `crew pending coord`、项目页和账本。重绑会检查未送消息。
+- `status` 按实例统计收发、重写开工包、已关闭下级和观察到的依据变更。收发合计达到 25、重写或变更各达到 3、关闭达到 6 时提示。阈值是试用建议，不会自动重启。两次观察之间的文件改动可能合并为一次。
+
+## 按需裁决
+
+方向 idea 者按提案开新只读任务，验收后关闭。协调者可用 `crew spawn Ideas codex --readonly --judge` 配置独立总 idea 者。原有项目不配置时保留原路由。议题和用户决定分开记录，AI 裁决不授予任何权限。
+
+- `crew judge "问题｜方向页及原件路径"` 登记请求，`crew judge J1` 查看。总 idea 者用 `crew judge --reply J1 "判断、理由和依据"` 回报，原请求方可 `crew judge --again J1 "理由和新证据"` 复议。换议题前由协调者轮换。
+- 无待办时按上面前两步交接，协调者用 `crew rotate Ideas --sleep R1` 让它休眠。原 pane 只留占位进程。有裁决请求先登记再自动唤醒，仍须完成接管。普通 `send` 只排队。失败时由协调者 `--switch R1` 重试。
+- `crew direction F1 --compare 猜2` 对照已排除猜测和带决定编号的用户判例。词面相似只提示，条件改变时注明旧记录、新证据和区分办法。原编号已排除仍会拒绝派单。
+
 ## 命令一览
 
-协调会话用：
-
-| 命令 | 作用 |
-|---|---|
 协调会话用（标 * 的路线负责人也能对自己的下级用）：
 
 | 命令 | 作用 |
 |---|---|
-| `crew init <协作目录> [--repo 仓库] [--base 分支] [--ledger 文件,…]` | 在当前 tmux 窗口登记为协调会话；`--ledger` 登记项目已有的决定记录，核对原话时一起查 |
+| `crew init <协作目录> [--pane %编号] [--repo 仓库] [--base 分支] [--ledger 文件,…]` | 在当前 tmux 窗口登记为协调会话；`--ledger` 登记项目已有的决定记录，核对原话时一起查 |
 | `crew new <ID> <标题> [--discuss]` * | 按模板新建任务卡（`--discuss`：讨论组议题卡）；负责人的下级编号是 `<负责人>-1`… |
-| `crew spawn <ID> <claude\|codex\|agy> [--readonly \| --dir 目录] [--gpu 0,1] [--allow U3,…] [--model 模型] [--effort 级别] [--lead]` * | 检查任务卡，准备 worktree，在新窗口启动子会话；`--allow` 只接受账本编号，写了就只带写的；没写时自动带 `decide --card` 为这张卡记的（负责人给下级 GPU 一定要写）；`--lead` 按路线负责人启动 |
+| `crew spawn <ID> <claude\|codex\|agy> [--readonly \| --dir 目录] [--gpu 0,1] [--allow U3,…] [--model 模型] [--effort 级别] [--lead \| --judge]` * | 检查任务卡，准备 worktree，在新窗口启动子会话；`--allow` 只接受账本编号，写了就只带写的；没写时自动带 `decide --card` 为这张卡记的（负责人给下级 GPU 一定要写）；`--lead` 按路线负责人启动 |
 | `crew lead <ID> [--off]` | 把任务升为路线负责人，或撤销（下级转回协调会话） |
+| `crew rotate <ID>` * | 保留任务，在原 pane 交接。步骤和恢复方式见上文 |
 | `crew rebrief <ID>` * | 按当前规则重写运行中任务的开工包，并通知它重读 |
 | `crew reopen <ID> <原因>` * | 打回，把原因发回原窗口 |
-| `crew close <ID> [--keep-window] [--archive]` * | 收尾，关窗口、记下恢复命令，结论记进 `results/INDEX.md`；`--archive`：路线结束了，把项目页它那一节原样移到 `history/routes.md`（已关闭的也能用） |
+| `crew close <ID> [--keep-window] [--archive]` * | 收尾，关任务 pane、记下恢复命令，结论记进 `results/INDEX.md`；`--archive`：路线结束了，把项目页它那一节原样移到 `history/routes.md`（已关闭的也能用） |
 | `crew discuss <ID> --members 平台[:模型[/effort]],… [--rounds 2]` | 开讨论组 |
 | `crew discuss <ID> --approve` / `--reject <原因>` / `--escalate <原因>` * | 批准、驳回下级的讨论申请，或转给自己的上级定 |
 | `crew discuss <ID> --more <这一轮要讲清什么>` | 发起者给讨论加一轮（总共最多 5 轮）；已经写了总结的，加的轮结束后重写。先定问法的讨论，第一次用是发定下的问法，接着走 2 轮 |
@@ -141,7 +163,7 @@ crew help
 
 | 命令 | 作用 |
 |---|---|
-| `crew ask <问题>` | 向上级提问，然后停下等回复 |
+| `crew ask <问题>` | 登记 A 编号并向上级提问，然后停下等回复 |
 | `crew done` | 检查交付报告、「」原话和提交，通知上级 |
 | `crew new <ID>-D1 … --discuss`、`crew discuss <ID>-D1 …` | 向上级申请开讨论组；批准后再运行一次启动 |
 | `crew done <ID>-D1`、`crew discuss <ID>-D1 --more …`、`crew close <ID>-D1` | 交讨论总结、加轮（同上）、关闭自己开的讨论 |
@@ -153,7 +175,11 @@ crew help
 | `crew ask --user <问题> [--consent <同意句>]` | 登记一个要用户决定的问题（Q1…），`crew status` 置顶 |
 | `crew decide <用户原话> --scope <决定了什么> [--for Q1,…] [--no] [--card <ID>] [--case "F1 退回：交上来的是什么"]` | 把用户在自己窗口里说的决定逐字记进 `DECISIONS.md`（U1…）；回答登记过的问题时通知提问者；`--case` 把用户的评价连同当时交上来的东西记进那个方向的页；`--no` 表示没有同意（不同意或暂缓），不是回答登记过的问题时用 `--scope` 写没同意什么；原话要用引号括成一个参数；`--card` 把没在跑的任务卡里的 `U?` 填成这个编号，派出时自动带上（只有协调会话和这张卡的负责人能用） |
 | `crew decide --for Q1,… --as U3` | 问题早已在 U3 里答过：补挂上去，不新记一条（只有协调会话能用） |
+| `crew reply A1 "答复"` | 当前处理者答复普通提问。通知不确定可 `crew reply A1 --resend` |
+| `crew pending [ID]` | 当前或指定角色的待办 |
+| `crew judge J1` | 查单一议题的原件位置、复议与答复 |
 | `crew direction` | 方向总表，一个方向一行 |
+| `crew direction F1 --compare 猜2` | 核对相近旧证据和最近的用户判例 |
 | `crew send <coord\|up\|ID> <消息>` | 往对方窗口输入一行；`up` 是自己的上级；ID 是讨论组时发给全体成员 |
 | `crew status` | 待用户决定的问题、项目页提醒、任务和讨论组、窗口、积压消息一览 |
 | `crew table` | 从已关闭实验的交付报告重新生成实验总表里的程序块；没有总表的项目会提示怎么启用 |
@@ -239,6 +265,7 @@ crew discuss D1 --members codex:gpt-6.3-astra/max,claude:opus/high,agy:gemini-4-
 
 `npm test` 包括三部分，后两部分由 `test/run.sh` 分段并行跑，约 1 分钟：
 - 截屏解析和实验总表生成的单元测试；
+- 会话轮换自测 `test/rotation-probe.mjs` 通过 CLI 在隔离 tmux 里测试提问、交接、原位重试、同窗补建、裁决与唤醒。`npm test` 会传入对应检查参数。无参数运行只演示 tmux 机制。
 - 机制自测 `test/mechanics.sh`：用 `cat` 代替 agent，覆盖 spawn、done 检查、依据变更提醒、打回存档、接续、GPU 提醒、讨论组（协调会话发起和子会话发起）、路线负责人层级（升降、派下级、上报）、决定账本和原话核对、编号和授权、结论索引、归档已结束的路线、长消息上限、方向。单独运行时可以只跑一段：`test/mechanics.sh basic|discuss|question|subdiscuss|levels|numbers|grants|archive|direction|direction2|direction3`；
 - 实验总表故障自测 `test/table-faults.sh`：写表时有人在改、关闭或写表中断、缺项混过去、取代关系矛盾；
 - 实验总表自测 `test/table.sh`：不启用时什么都不加、缺项不让交付、关闭写表、旧行标取代、重复生成逐字节相同、程序块损坏不影响关闭。
