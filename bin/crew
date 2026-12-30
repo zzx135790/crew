@@ -567,18 +567,28 @@ function target(st, to) {
 const outbox = (dir, to) => path.join(dir, 'outbox', to);
 const REDRAW_MS = 3 * 60 * 1000; // 因为输入框有字排了这么久，就让对方重画一次；重画过还送不出去，隔这么久再画
 
+// 只有收件锁可嵌套状态锁，反向会让交接与发消息互等。
+const withMailbox = (dir, to, fn) => withLock(`${outbox(dir, to)}.lock`, fn);
 function flush(dir, to) {
-  return withLock(`${outbox(dir, to)}.lock`, () => {
-    const { pane, agent: recorded } = target(readState(dir), to);
-    const agent = liveAgent(pane, recorded);
+  return withMailbox(dir, to, () => {
     const box = outbox(dir, to);
     const files = fs.existsSync(box) ? fs.readdirSync(box).filter((f) => f.endsWith('.txt')).sort() : [];
     // 重画过的队列，看清整个输入框是空的才投，直到送完：刚画好的屏幕可能露出用户写了几行的草稿，也可能还没画全
-    const canRedraw = agent === 'claude' || agent === 'codex'; // agy 的输入框长得不一样，没试过
     const mark = `${box}.redraw`;
-    const last = canRedraw && fs.existsSync(mark) ? Number(read(mark)) : 0;
     let sent = 0;
     for (const f of files) {
+      const now = new Date();
+      fs.utimesSync(`${box}.lock`, now, now);
+      const st = readState(dir);
+      const rotation = st.tasks[to]?.rotation;
+      if (rotation && rotation.phase !== 'preparing') {
+        fs.writeFileSync(`${box}.status`, `rotation ${nowIso()}\n`);
+        return { sent, left: files.length - sent, why: 'rotation' };
+      }
+      const { pane, agent: recorded } = target(st, to);
+      const agent = liveAgent(pane, recorded);
+      const canRedraw = agent === 'claude' || agent === 'codex';
+      const last = canRedraw && fs.existsSync(mark) ? Number(read(mark)) : 0;
       let why = blocked(pane, agent, last > 0);
       if (canRedraw && why !== 'dead' && why !== 'shell') {
         const off = sizeOff(pane);
@@ -606,6 +616,12 @@ function flush(dir, to) {
   });
 }
 
+function resumeDelivery(dir, to) {
+  if (!fs.existsSync(outbox(dir, to))) return;
+  const r = flush(dir, to);
+  if (r.left && !['dead', 'rotation'].includes(r.why)) startFlusher(dir, to);
+}
+
 function startFlusher(dir, to) {
   const pidFile = `${outbox(dir, to)}.flusher`;
   try {
@@ -620,6 +636,7 @@ function startFlusher(dir, to) {
 }
 
 const WHY = {
+  rotation: '会话交接中，消息已排队，接管后再送',
   dead: '目标窗口已不存在，消息留在 outbox 里（crew status 可见）',
   dialog: '对方窗口正显示对话框，已排队，后台每几秒重试',
   typing: '对方输入框里有没发出的文字（可能是用户在打字），已排队，后台每几秒重试；超过 3 分钟会让对方重画屏幕再看',
@@ -652,7 +669,7 @@ function post(dir, to, header, body) {
   log(dir, { type: 'queued', to, text });
   const r = flush(dir, to);
   if (r.left === 0) { console.log(`已送达 ${to}`); return; }
-  if (r.why !== 'dead') startFlusher(dir, to);
+  if (!['dead', 'rotation'].includes(r.why)) startFlusher(dir, to);
   console.log(`${to}：${WHY[r.why]}`);
 }
 
@@ -1096,7 +1113,7 @@ function cmdRotate([name, op, key, ...extra]) {
   if (extra.length || (op && (!['--ready', '--cancel'].includes(op) || !/^R\d+$/.test(key)))) {
     die('用法: crew rotate ID [--ready R编号 | --cancel R编号]');
   }
-  const action = updateState(dir, (s) => {
+  const change = () => updateState(dir, (s) => {
     const t = task(s, id);
     if (op === '--ready') {
       if (id !== who) throw new Error('只有原会话可以确认交接');
@@ -1120,6 +1137,7 @@ function cmdRotate([name, op, key, ...extra]) {
       body: `请停在安全边界，完成用户决定记账和现状更新。覆盖写 1–20 行到 ${t.progress}（当前判断、最近纠正和决定编号、待办与下一步）。若有草稿、后台工作或写入未结束先告知上级。可以停工时运行 ${commandPrefix(dir, id, t.instance)} rotate ${id} --ready ${rid}，之后停止操作。`,
     };
   });
+  const action = op === '--ready' ? withMailbox(dir, id, change) : change();
   if (action.phase) { console.log(`${action.key} ${phases[action.phase]}，未重复发起`); return; }
   console.log(`${id} ${action.key} ${op || '已发起交接'}`);
   log(dir, { type: 'rotation', id, by: who, key: action.key, action: op || 'request' });
@@ -2223,7 +2241,7 @@ function cmdStatus() {
     if (!n) return '';
     let why = '';
     try { why = read(`${box}.status`).split(' ')[0]; } catch {}
-    return `${n} 条待送${why ? `（${{ dead: '窗口已不存在', dialog: '对话框挡着', typing: '输入框有字', size: '屏幕没画对', shell: '窗口里没有 agent' }[why] || why}）` : ''}`;
+    return `${n} 条待送${why ? `（${{ rotation: '交接中', dead: '窗口已不存在', dialog: '对话框挡着', typing: '输入框有字', size: '屏幕没画对', shell: '窗口里没有 agent' }[why] || why}）` : ''}`;
   };
   const open = Object.entries(st.questions || {}).filter(([, x]) => x.state === 'open');
   if (open.length) {
@@ -2298,7 +2316,7 @@ function cmdFlushDaemon(argv) {
     while (Date.now() < deadline) {
       sleep(4000);
       const r = flush(dir, to);
-      if (r.left === 0 || r.why === 'dead') break;
+      if (r.left === 0 || ['dead', 'rotation'].includes(r.why)) break;
       if (r.why === 'dialog') {
         dialogSince ||= Date.now();
         const { pane } = target(readState(dir), to);

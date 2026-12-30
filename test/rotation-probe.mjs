@@ -81,6 +81,20 @@ async function probe() {
     用户问题在状态页: status.includes('用户提问样例'), 下级交付: state().tasks['T3-2'].state,
     方向负责人: state().directions.F1.owner, 待批讨论由谁审批: state().discussions['T3-3-D1'].approver,
   });
+  if (process.argv.includes('--check-gate')) {
+    assert.match(crew(null, 'rotate', 'T3'), /R1/);
+    assert.match(crew(null, 'rotate', 'T3'), /未重复/);
+    assert.throws(() => crew('T3', 'rotate', 'T3', '--ready', 'R1'), /交接现状/);
+    fs.writeFileSync(state().tasks.T3.progress, '等待协作。');
+    crew('T3', 'rotate', 'T3', '--ready', 'R1');
+    assert.match(crew('T3-1', 'send', 'up', '拦住测试'), /交接中/);
+    assert.ok(!mux('capture-pane', '-p', '-t', pane).includes('拦住测试'));
+    assert.throws(() => crew(null, 'close', 'T3'), /轮换/);
+    assert.throws(() => crew('T3', 'send', 'up', '迟到'), /交接/);
+    crew(null, 'rotate', 'T3', '--cancel', 'R1');
+    assert.ok(mux('capture-pane', '-p', '-t', pane).includes('拦住测试'));
+    return;
+  }
   if (process.argv.includes('--check-ask')) {
     assert.ok(status.includes(ask), '普通未答提问在送达后仍应出现在 status 中');
     assert.equal(state().asks.A1.to, 'T3');
