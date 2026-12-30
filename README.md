@@ -16,7 +16,7 @@ tmux 会话 myproj
 **派任务**
 - 每个任务一张任务卡（目标、方向、主线对应、只做、不做、完成标准、什么时候停下来问）。crew 检查卡写完整了，才启动子会话。
 - 写代码的任务各自在独立的 git worktree 和分支（`crew/T1`）里工作，互不干扰；只读任务和仓库外的工作也支持。
-- 启动时自动生成“开工包”，内容包括项目硬约束、禁止事项、要用的技能、交付格式。子会话先读开工包，再发一条“理解回执”，协调会话据此确认它没理解偏。
+- 启动时自动生成“开工包”，内容包括它这个角色要守的项目硬约束、禁止事项、要用的技能、交付格式。子会话先读开工包，再发一条“理解回执”，协调会话据此确认它没理解偏。
 - 可以给每个任务指定平台、模型和 effort，也可以分配 GPU（会设置 `CUDA_VISIBLE_DEVICES`，和其他任务的 GPU 重叠时会提醒）。
 
 **消息自动往返**
@@ -61,6 +61,11 @@ tmux 会话 myproj
 - `crew close` 把每个任务和讨论的结论、主线、证据状态记进 `results/INDEX.md`。
 - 可选的实验总表：协作目录里建了 `EXPERIMENTS.md` 才启用，见下面“实验总表”。没建的项目，开工包和各命令不受影响。
 - `crew init` 会提示往会话里注入内容的钩子（比如另一套协作系统的看板），不替你改。
+
+**长会话不丢规则**
+- 项目页的硬约束可以用 `###` 小标题按角色分（所有人、负责人、执行任务、守门者、叩门人等），每个会话只收到“所有人”加自己的，审查任务拿全部。没分小标题就整份发给每个人。
+- 会话压缩过上下文后，crew 在它下一条命令后面自动附上这个角色的规则卡，随时可用 `crew rules` 看。三个平台都支持，不用装钩子。
+- 会话太长时可以换新会话，任务、窗口和未办事项都保留，协调会话也能自己换，见下面“保留任务，原位轮换”。
 
 **选平台、选技能**
 - `crew skills` 列出三个平台各自装了哪些技能。协调会话按任务需要的技能选平台，spawn 时会检查目标平台确实装了这些技能。
@@ -182,7 +187,8 @@ crew help
 | `crew direction` | 方向总表，一个方向一行 |
 | `crew direction F1 --compare 猜2` | 核对相近旧证据和最近的用户判例 |
 | `crew send <coord\|up\|ID> <消息>` | 往对方窗口输入一行；`up` 是自己的上级；ID 是讨论组时发给全体成员 |
-| `crew status` | 待用户决定的问题、项目页提醒、任务和讨论组、窗口、积压消息一览 |
+| `crew status` | 待用户决定的问题、项目页提醒、任务和讨论组、窗口、积压消息、轮换建议一览 |
+| `crew rules` | 当前身份的规则卡 |
 | `crew table` | 从已关闭实验的交付报告重新生成实验总表里的程序块；没有总表的项目会提示怎么启用 |
 | `crew skills [平台] [--grep 关键词]` | 各平台已安装的技能 |
 
@@ -231,7 +237,8 @@ crew discuss D1 --members codex:gpt-6.3-astra/max,claude:opus/high,agy:gemini-4-
   EXPERIMENTS.md       实验总表的总览（可选，建了才启用）；分页在 experiments/<问题组>.md
   worktrees/T1/        任务 worktree（分支 crew/T1）
   discussions/D1/      讨论组各轮发言 r1-A.md …，以及 summary.md
-  outbox/              待送消息
+  outbox/              待送消息；太长的消息全文在 messages/
+  rules/               每个会话的规则卡送到哪了
   log.jsonl            所有消息和事件
 ```
 
@@ -261,14 +268,15 @@ crew discuss D1 --members codex:gpt-6.3-astra/max,claude:opus/high,agy:gemini-4-
 - `DESIGN.md`：设计思路、踩过的坑和实测记录。
 - `references/models.md`：平台、模型、effort 匹配表。
 - `references/coord-*.md`：协调会话按需读的手册，分别是讨论组、方向和实验总表、会话轮换。
-- `templates/`：任务卡、开工包、交付报告、讨论组的模板。
+- `references/ideas.md`：提新想法的流程，叩门人和守门者都读。
+- `references/discuss.md`：执行会话和负责人自己开讨论组的步骤。
+- `templates/`：任务卡、开工包、规则卡、交付报告、讨论组的模板。
 
 ## 测试
 
-`npm test` 包括三部分，后两部分由 `test/run.sh` 分段并行跑，约 1 分钟：
-- 截屏解析和实验总表生成的单元测试；
+`npm test` 先跑单元测试 `test/*.test.mjs`，再由 `test/run.sh` 并行跑下面几项命令行自测：
 - 会话轮换自测 `test/rotation-probe.mjs` 通过 CLI 在隔离 tmux 里测试提问、交接、原位重试、同窗补建、裁决与唤醒。`npm test` 会传入对应检查参数。无参数运行只演示 tmux 机制。
-- 机制自测 `test/mechanics.sh`：用 `cat` 代替 agent，覆盖 spawn、done 检查、依据变更提醒、打回存档、接续、GPU 提醒、讨论组（协调会话发起和子会话发起）、路线负责人层级（升降、派下级、上报）、决定账本和原话核对、编号和授权、结论索引、归档已结束的路线、长消息上限、方向。单独运行时可以只跑一段：`test/mechanics.sh basic|discuss|question|subdiscuss|levels|numbers|grants|archive|direction|direction2|direction3`；
+- 机制自测 `test/mechanics.sh`：用 `cat` 代替 agent，覆盖 spawn、done 检查、依据变更提醒、打回存档、接续、GPU 提醒、讨论组（协调会话发起和子会话发起）、路线负责人层级（升降、派下级、上报）、决定账本和原话核对、编号和授权、结论索引、归档已结束的路线、长消息上限、方向、规则卡重送、按角色分发约束、协调会话换新会话。单独运行时可以只跑一段：`test/mechanics.sh basic|discuss|question|subdiscuss|levels|numbers|grants|archive|direction|direction2|direction3|direction4|rules|roles|coord`；
 - 实验总表故障自测 `test/table-faults.sh`：写表时有人在改、关闭或写表中断、缺项混过去、取代关系矛盾；
 - 实验总表自测 `test/table.sh`：不启用时什么都不加、缺项不让交付、关闭写表、旧行标取代、重复生成逐字节相同、程序块损坏不影响关闭。
 
