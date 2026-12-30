@@ -7,7 +7,7 @@ cleanup() { tmux kill-session -t "$S" 2>/dev/null || true; rm -rf "$T"; }
 trap cleanup EXIT
 fail() { echo "FAIL: $*"; exit 1; }
 export CREW_TEST_CLI=1
-unset CREW_TASK CREW_DIR
+unset CREW_TASK CREW_DIR CREW_INSTANCE
 
 mkdir "$T/work"
 tmux new-session -d -s "$S" -n coord -c "$T" cat

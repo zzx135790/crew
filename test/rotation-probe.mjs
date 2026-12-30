@@ -179,9 +179,19 @@ async function probe() {
     assert.equal(health().closed, 1);
     assert.match(crew(null, 'rotate', 'T3'), /R1/);
     assert.match(crew(null, 'rotate', 'T3'), /未重复/);
+    assert.throws(() => crew(null, 'init', dir, '--pane', pane), /受管任务/);
     assert.throws(() => crew('T3', 'rotate', 'T3', '--ready', 'R1'), /交接现状/);
     fs.writeFileSync(state().tasks.T3.progress, '等待协作。');
+    const between = promisify(execFile)(bin, ['send', 'up', '切换前完整一条'], {
+      env: { ...env, CREW_TASK: 'T3-1', CREW_DIR: dir },
+    });
+    await waitFor(() => mux('capture-pane', '-p', '-t', pane).includes('切换前完整一条'), '文字已输入');
+    assert.ok(fs.existsSync(path.join(dir, 'outbox/T3.lock')), '输入中仍持有收件锁');
     crew('T3', 'rotate', 'T3', '--ready', 'R1');
+    await between;
+    const events = fs.readFileSync(path.join(dir, 'log.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+    const delivered = events.findIndex(e => e.type === 'delivered' && e.text.includes('切换前完整一条'));
+    assert.ok(delivered > 0 && delivered < events.findIndex(e => e.action === '--ready'));
     const received = health().received;
     const sent = state().tasks['T3-1'].health.sent;
     assert.match(crew('T3-1', 'send', 'up', '拦住测试'), /交接中/);
@@ -227,6 +237,7 @@ async function probe() {
     })));
     assert.deepEqual(new Set(Object.values(state().asks).map(a => a.text)), new Set([ask, long, '并发提问']));
     assert.equal(state().seq.A, 3);
+    assert.match(crew(null, 'pending', 'T3'), /全文见 crew.json 的 asks.A[23].text/);
     crew(null, 'close', 'T3');
     crew(null, 'reply', 'A2', '协调接管');
     assert.equal(state().asks.A2.by, 'coord');
@@ -272,6 +283,8 @@ async function probe() {
     const updated = mux('new-window', '-d', '-P', '-F', '#{pane_id}', 'cat');
     crew(null, 'init', dir, '--pane', updated, '--agent', 'other');
     assert.ok(mux('capture-pane', '-p', '-t', updated).includes('换协调者时积压'));
+    crew(null, 'close', 'T3');
+    assert.equal(info(sibling, '#{pane_id} #{pane_pid}'), before.neighbor);
     report('原 pane 消失后同窗补建，协调者重绑恢复投递', { window, pane, next: t.pane });
     return;
   }
@@ -299,6 +312,12 @@ async function probe() {
     const archive = () => ['PROJECT.md', 'results/INDEX.md', 'DECISIONS.md', 'EXPERIMENTS.md', 'directions/F1.md'].map(f =>
       fs.existsSync(path.join(dir, f)) ? fs.readFileSync(path.join(dir, f), 'utf8') : null);
     const archived = archive();
+    mux('send-keys', '-t', pane, '-l', '> 草稿');
+    assert.throws(() => sw('R2'), /草稿/);
+    assert.ok(mux('capture-pane', '-p', '-t', pane).includes('> 草稿'));
+    // 测试进程自行清理自己的模拟输入，crew 不得替用户清空。
+    mux('send-keys', '-t', pane, 'C-u');
+    await waitFor(() => !mux('capture-pane', '-p', '-t', pane).includes('> 草稿'), '清除模拟草稿');
     const idle = state();
     assert.throws(() => run(bin, ['rotate', 'T3', '--switch', 'R2'], { CREW_DIR: dir, CREW_TEST_CLI: 'fail' }), /启动失败/);
     assert.equal(state().tasks.T3.rotation.phase, 'failed');
@@ -321,7 +340,14 @@ async function probe() {
     assert.deepEqual(snapshot(), before);
     pids.push(info(pane, '#{pane_pid}'));
     assert.equal(new Set(pids).size, 3);
+    // 模拟 tmux 已经换进程、状态文件还停留在换进程前的提交。
+    const torn = state();
+    torn.tasks.T3.binding = prev.binding;
+    torn.tasks.T3.rotation.phase = 'starting';
+    fs.writeFileSync(path.join(dir, 'crew.json'), JSON.stringify(torn));
     assert.match(sw('R2'), /未重复/);
+    assert.equal(state().tasks.T3.rotation.phase, 'waiting');
+    assert.equal(state().tasks.T3.binding.pid, pids.at(-1));
     assert.equal(info(pane, '#{pane_pid}'), pids.at(-1));
     const brief = fs.readFileSync(next.brief, 'utf8');
     for (const item of ['--accept R2', 'pending', 'F1.md', 'A1', 'Q1', '待批讨论', '待审交付', 'CREW_INSTANCE=' + next.instance]) assert.ok(brief.includes(item), item);

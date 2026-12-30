@@ -13,7 +13,7 @@ cleanup() { tmux kill-session -t "$S" 2>/dev/null || true; rm -rf "$T"; }
 trap cleanup EXIT
 fail() { echo "FAIL: $*"; exit 1; }
 export CREW_TEST_CLI=1
-unset CREW_TASK CREW_DIR   # 在 crew 子会话里跑测试时，不要继承它的身份
+unset CREW_TASK CREW_DIR CREW_INSTANCE   # 在 crew 子会话里跑测试时，不要继承它的身份
 
 git init -q "$T/repo"
 git -C "$T/repo" checkout -q -b main
