@@ -305,7 +305,18 @@ async function probe() {
     fs.appendFileSync(prev.progress, '变化');
     assert.throws(() => sw('R1'), /依据已变/);
     assert.deepEqual(snapshot(), before);
+    fs.writeFileSync(prev.progress, '最近纠正见账本，先核对待办。');
+    const mock = path.join(tmp, 'mock');
+    fs.mkdirSync(mock);
+    const tmuxPath = run('sh', ['-c', 'command -v tmux']);
+    fs.writeFileSync(path.join(mock, 'tmux'), `#!/bin/sh\nif [ "$1" = respawn-pane ]; then echo '模拟替换前中断' >&2; exit 1; fi\nexec "${tmuxPath}" "$@"\n`, { mode: 0o755 });
+    const oldBrief = fs.readFileSync(prev.brief, 'utf8');
+    assert.throws(() => run(bin, ['rotate', 'T3', '--switch', 'R1'], { CREW_DIR: dir, PATH: mock + ':' + env.PATH }), /模拟替换前中断/);
+    assert.equal(state().tasks.T3.rotation.phase, 'starting');
+    assert.equal(info(pane, '#{pane_pid}'), pids[0]);
     crew(null, 'rotate', 'T3', '--cancel', 'R1');
+    assert.equal(prev.instance, state().tasks.T3.instance);
+    assert.equal(fs.readFileSync(prev.brief, 'utf8'), oldBrief);
     request('R2');
     assert.throws(() => run(bin, ['rotate', 'T3', '--switch', 'R2'], { CREW_DIR: dir, TMUX_PANE: pane, CREW_TASK: 'coord' }), /之外/);
     assert.match(crew('T3-1', 'ask', '等接管'), /交接中/);

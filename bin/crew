@@ -65,7 +65,7 @@ const USAGE = `用法: crew <命令>
   rebrief <ID>                    按当前规则重写开工包，通知会话重读（长期会话用）
   reopen <ID> <原因>              打回：把原因发回原窗口，状态改回 running
   close <ID> [--keep-window] [--archive]
-                                  收尾：关窗口，记下恢复命令，结论追加到 results/INDEX.md（ID 是讨论组时关闭全部成员），结果记进它的方向页；
+                                  收尾：关任务 pane，记下恢复命令，结论追加到 results/INDEX.md（ID 是讨论组时关闭全部成员），结果记进它的方向页；
                                   --archive：路线结束了，把项目页“路线 <ID>”一节原样移到 history/routes.md（已关闭的也能用）
   discuss <ID> --members 平台[:模型[/effort]],… [--rounds 2]
                                   讨论组：每个成员一个只读窗口，按轮次讨论议题卡；发言结束后由你派子 agent 写总结；
@@ -1354,12 +1354,18 @@ function switchRotation(dir, id, key, sameWindow, wake = false) {
       const p = switchTarget(t, sameWindow);
       if (!p.neighbor && p.instance === t.instance && r.phase !== 'ready' && !p.dead && !shellOnly(p.pane)) {
         t.binding = p;
+        delete r.before;
         r.phase = 'waiting';
         delete r.error;
         return null;
       }
       if (p.neighbor) r.repair = true;
       else checkIdle(t, p);
+      // 仅在还没有替换过进程的阶段保存旧前缀。核实原进程仍在时才允许撤回。
+      if (r.phase === 'ready' && !p.neighbor && !p.dead) {
+        const { instance, strictInstance, sessionId, instanceStartedAt, allow } = t;
+        r.before = { instance, strictInstance, sessionId, instanceStartedAt, allow, brief: read(t.brief) };
+      }
       if (r.phase === 'ready' && r.basis !== handoffBasis(dir, s, id).stamp) {
         throw new Error(`交接依据已变，先 --cancel ${key}，核对后重新交接`);
       }
@@ -1395,12 +1401,16 @@ function switchRotation(dir, id, key, sameWindow, wake = false) {
         const next = verifiedPane(t);
         if (next.instance !== plan.instance) throw new Error('未确认新进程，先核对状态');
         t.binding = next;
+        delete r.before;
         r.phase = 'waiting';
         return next;
       });
     } catch (e) {
       // 不能假定 tmux 失败时旧进程仍在。保留 starting，下一次先核对启动标记。
-      updateState(dir, s => { rotationAt(s.tasks[id], key, 'starting').error = e.message; });
+      updateState(dir, s => {
+        const r = s.tasks[id].rotation;
+        if (r?.key === key && r.phase === 'starting') r.error = e.message;
+      });
       throw e;
     }
   });
@@ -1472,7 +1482,7 @@ function cmdRotate([name, op, key, ...extra]) {
       r.basis = handoffBasis(dir, s, id).stamp;
     });
   }
-  const change = () => updateState(dir, (s) => {
+  const change = () => updateState(dir, (s, tx) => {
     const t = task(s, id);
     if (op === '--ready') {
       const r = rotationAt(t, key, 'draining', 'ready');
@@ -1482,7 +1492,17 @@ function cmdRotate([name, op, key, ...extra]) {
     }
     requireManager(s, id);
     if (op === '--cancel') {
-      rotationAt(t, key, 'preparing', 'draining', 'ready');
+      const r = rotationAt(t, key, 'preparing', 'draining', 'ready', 'starting');
+      if (r.phase === 'starting') {
+        const p = verifiedPane(t);
+        if (!r.before || p.dead || p.pid !== t.binding.pid || p.command !== t.binding.command || p.instance !== r.before.instance) {
+          throw new Error('未确认原进程仍在，不能取消。请核对后用相同轮换编号重试切换');
+        }
+        const { brief, ...prior } = r.before;
+        for (const k of ['instance', 'strictInstance', 'sessionId', 'instanceStartedAt', 'allow']) delete t[k];
+        Object.assign(t, prior);
+        swapIn(tx, t.brief, brief);
+      }
       delete t.rotation;
       return { to: id, key, body: '轮换已取消，核对 pending 后继续原任务。' };
     }
@@ -1494,7 +1514,8 @@ function cmdRotate([name, op, key, ...extra]) {
       body: `请停在安全边界，完成用户决定记账和现状更新。覆盖写 1–20 行到 ${t.progress}（当前判断、最近纠正和决定编号、待办与下一步）。若有草稿、后台工作或写入未结束先告知上级。可以停工时运行 ${commandPrefix(dir, id, t.instance)} rotate ${id} --ready ${rid}，之后停止操作。`,
     };
   });
-  const action = op === '--ready' ? withMailbox(dir, id, change) : change();
+  const action = op === '--ready' ? withMailbox(dir, id, change)
+    : op === '--cancel' ? withLock(path.join(dir, `.switch.${id}.lock`), change) : change();
   if (action.phase) { console.log(`${action.key} ${phases[action.phase]}，未重复发起`); return; }
   console.log(`${id} ${action.key} ${op || '已发起交接'}`);
   log(dir, { type: 'rotation', id, by: who, key: action.key, action: op || 'request' });

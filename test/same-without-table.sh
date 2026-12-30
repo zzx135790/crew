@@ -51,6 +51,11 @@ scenario() {   # scenario <old|new>
 }
 norm() {   # 目录名 old/new 等长，换掉后其余逐字比较
   sed -E "s#$T/(old|new)#<W>#g; s#$T/#<T>/#g; s#$S-(old|new)#<S>#g; s/%[0-9]+/%N/g; s/@[0-9]+/@N/g;
+    s/CREW_INSTANCE=[a-f0-9]{20}/CREW_INSTANCE=<instance>/g;
+    s/\"(instance|tag)\": \"[a-f0-9]{20}\"/\"\1\": \"<id>\"/g;
+    s/\"(pid|server)\": \"[0-9]+\"/\"\1\": \"<pid>\"/g;
+    s/\"session\": \"[$][0-9]+\"/\"session\": \"<session>\"/g;
+    s/\"command\": \"[a-f0-9]{16}\"/\"command\": \"<startup>\"/g;
     s/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/<uuid>/g; s/\b[0-9a-f]{40}\b/<sha40>/g; s/\b[0-9a-f]{64}\b/<sha64>/g;
     s/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z/<time>/g; s/[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}(:[0-9]{2})?/<time>/g;
     s/\b[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}\b/<time>/g; s/\b1[0-9]{12}(-[0-9a-f]{6}|-)?/<ms>/g"
@@ -68,7 +73,7 @@ done
 grep -c '^\$ ' "$T/new.out" | sed 's/^/比较的命令数：/'; grep -c '^文件 ' "$T/new.files" | sed 's/^/比较的文件数：/'
 diff "$T/old.out" "$T/new.out" > "$T/out.diff" || fail=1
 diff "$T/old.files" "$T/new.files" > "$T/files.diff" || fail=1
-echo "crew help 的差异（与项目无关，预期只多 table 一条）："
+echo "crew help 的差异（单独列出）："
 diff <("$T/old/pkg/bin/crew" help) <("$T/new/pkg/bin/crew" help) || true
 [[ $fail == 0 ]] || { cat "$T/out.diff" "$T/files.diff" | head -60; echo "FAIL: 输出有变化"; exit 1; }
 echo "same-without-table: 命令输出和文件逐字相同"
