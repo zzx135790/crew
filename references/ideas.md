@@ -99,4 +99,5 @@
 - 总 idea 者不当提想法的人的下级，免得由被判的人写卡、管窗口。
 - 已配置 `--judge` 的项目，协调者或负责人用 `crew judge "一句话问题｜方向页、报告和录像路径"` 登记。总 idea 者用 `crew judge J1` 看本议题原件位置，再用 `crew judge --reply J1 "判断、理由、依据"`。意见保留在该议题，不能代替用户决定或授权。
 - 原请求方可 `crew judge --again J1 "理由和新证据路径"` 复议，仍对照同一批原件。处理另一议题前由协调者手动 `crew rotate <总 idea 者任务号>`，交接只记未决编号、原件位置、有效用户纠正，不带旧 AI 意见。
+- 暂时无事时，协调者发起 `crew rotate Ideas`。总 idea 者交接并 `--ready R1` 后，由协调者 `crew rotate Ideas --sleep R1`。保留原 pane，不保留模型进程。未决裁决、用户问题和积压消息先处理。新请求先记为 J 编号，只唤醒一个实例，仍须核对 `pending` 并 `--accept R1`。普通 `send` 不触发唤醒。启动失败或通知中断，核对 `crew status` 后由协调者 `crew rotate Ideas --switch R1` 恢复。永久撤销才用 `close`。
 - 没有配置 `--judge` 时，仍按项目页约定 `crew send <任务号> "问题和路径"` 或交上级找用户。

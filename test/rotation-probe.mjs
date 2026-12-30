@@ -81,7 +81,7 @@ async function probe() {
     用户问题在状态页: status.includes('用户提问样例'), 下级交付: state().tasks['T3-2'].state,
     方向负责人: state().directions.F1.owner, 待批讨论由谁审批: state().discussions['T3-3-D1'].approver,
   });
-  if (process.argv.includes('--check-judge')) {
+  if (process.argv.includes('--check-judge') || process.argv.includes('--check-wake')) {
     assert.throws(() => crew('T3', 'judge', '未配置'), /未配置/);
     crew(null, 'new', 'Ideas', '裁决');
     fill('tasks/Ideas.md', ['目标', '方向', '主线对应', '只做', '不做', '完成标准', '停下来问']);
@@ -97,6 +97,46 @@ async function probe() {
     assert.throws(() => crew('T3', 'rotate', 'Ideas'), /直属负责人/);
     assert.throws(() => crew('T3', 'close', 'Ideas'), /只能关闭/);
     assert.throws(() => crew(null, 'lead', 'Ideas'), /独立/);
+    if (process.argv.includes('--check-wake')) {
+      crew(null, 'new', 'T4', '另一负责人');
+      fill('tasks/T4.md', ['目标', '方向', '主线对应', '只做', '不做', '完成标准', '停下来问']);
+      crew(null, 'spawn', 'T4', 'codex', '--lead', '--readonly');
+      const sleep = key => crew(null, 'rotate', 'Ideas', '--sleep', key);
+      const orig = state().tasks.Ideas;
+      rotate('R1');
+      sleep('R1');
+      assert.equal(state().tasks.Ideas.rotation.phase, 'asleep');
+      assert.equal(info(orig.pane, '#{pane_current_command}'), 'sleep');
+      assert.throws(() => run(bin, ['judge', '失败测试｜F1.md'], { CREW_DIR: dir, CREW_TASK: 'T3', CREW_TEST_CLI: 'fail' }), /启动失败/);
+      assert.equal(state().judgments.J1.state, 'open');
+      assert.equal(state().tasks.Ideas.rotation.phase, 'failed');
+      crew(null, 'rotate', 'Ideas', '--switch', 'R1');
+      judge('rotate', 'Ideas', '--accept', 'R1');
+      judge('ask', '--user', '还需用户裁决');
+      judge('judge', '--reply', 'J1', '请用户定');
+      rotate('R2');
+      assert.throws(() => sleep('R2'), /待办/);
+      assert.equal(state().questions.Q2.from, 'Ideas');
+      crew(null, 'rotate', 'Ideas', '--cancel', 'R2');
+      crew(null, 'decide', '暂停', '--for', 'Q2', '--scope', '这项暂停');
+      rotate('R3');
+      sleep('R3');
+      await Promise.all(['T3', 'T4'].map(id => promisify(execFile)(bin, ['judge', id + '的请求｜原件路径'], {
+        env: { ...env, CREW_TASK: id, CREW_DIR: dir },
+      })));
+      const j = state().tasks.Ideas;
+      assert.equal(j.rotation.phase, 'waiting');
+      assert.equal(j.pane, orig.pane);
+      const events = fs.readFileSync(path.join(dir, 'log.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+      assert.equal(events.filter(e => e.action === 'switch' && e.key === 'R3').length, 1);
+      assert.match(judge('pending'), /J2[\s\S]*J3/);
+      judge('rotate', 'Ideas', '--accept', 'R3');
+      const screen = mux('capture-pane', '-p', '-t', orig.pane);
+      for (const who of ['T3', 'T4']) assert.ok(screen.includes(who + '的请求'));
+      assert.equal(state().tasks.Ideas.starts, orig.starts);
+      report('休眠后并发唤醒，失败恢复及用户问题归属', { pane: j.pane, J: state().seq.J });
+      return;
+    }
     crew('T3', 'judge', '议题1｜directions/F1.md');
     assert.match(crew(null, 'status'), /待裁决 J1/);
     assert.throws(() => crew(null, 'close', 'Ideas'), /未决/);
