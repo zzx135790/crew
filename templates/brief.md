@@ -15,7 +15,7 @@
 - 工作目录：{{WORKDIR}}（{{WORKDIR_NOTE}}）
 - 协作目录：{{CREW_DIR}}
 - GPU：{{GPU_NOTE}}
-{{RESUME_NOTE}}
+{{RESUME_NOTE}}{{JUDGE}}
 ## 1. 先读（读完再动手）
 1. {{PROJECT}} —— 项目页，只读这几节：{{PROJECT_SECTIONS}}。“用户硬约束”一节已原样抄在下面第 3 节，不用再去读；其余各节是别的路线的，与你无关。
 2. {{CARD}} —— 你的任务卡

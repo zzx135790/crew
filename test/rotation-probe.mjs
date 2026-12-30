@@ -81,6 +81,44 @@ async function probe() {
     用户问题在状态页: status.includes('用户提问样例'), 下级交付: state().tasks['T3-2'].state,
     方向负责人: state().directions.F1.owner, 待批讨论由谁审批: state().discussions['T3-3-D1'].approver,
   });
+  if (process.argv.includes('--check-judge')) {
+    assert.throws(() => crew('T3', 'judge', '未配置'), /未配置/);
+    crew(null, 'new', 'Ideas', '裁决');
+    fill('tasks/Ideas.md', ['目标', '方向', '主线对应', '只做', '不做', '完成标准', '停下来问']);
+    assert.throws(() => crew('T3', 'spawn', 'T3-judge', 'codex', '--judge', '--readonly'), /协调会话/);
+    crew(null, 'spawn', 'Ideas', 'codex', '--judge', '--readonly');
+    assert.equal(state().judge, 'Ideas');
+    const judge = (...args) => run(bin, args, { CREW_DIR: dir, CREW_TASK: 'Ideas', CREW_INSTANCE: state().tasks.Ideas.instance });
+    const rotate = key => {
+      crew(null, 'rotate', 'Ideas');
+      fs.writeFileSync(state().tasks.Ideas.progress, '核对未决 J 编号和原件');
+      judge('rotate', 'Ideas', '--ready', key);
+    };
+    assert.throws(() => crew('T3', 'rotate', 'Ideas'), /直属负责人/);
+    assert.throws(() => crew('T3', 'close', 'Ideas'), /只能关闭/);
+    assert.throws(() => crew(null, 'lead', 'Ideas'), /独立/);
+    crew('T3', 'judge', '议题1｜directions/F1.md');
+    assert.match(crew(null, 'status'), /待裁决 J1/);
+    assert.throws(() => crew(null, 'close', 'Ideas'), /未决/);
+    assert.throws(() => crew('T3', 'judge', '--reply', 'J1', '代判'), /总 idea/);
+    judge('judge', '--reply', 'J1', '旧AI意见');
+    crew('T3', 'judge', '--again', 'J1', '新证据');
+    assert.match(judge('judge', 'J1'), /F1\.md[\s\S]*旧AI意见[\s\S]*新证据/);
+    judge('judge', '--reply', 'J1', '再次核对');
+    crew('T3', 'judge', '议题2｜results/T3-2.md');
+    assert.throws(() => judge('judge', '--reply', 'J2', '另一议题'), /跨议题/);
+    rotate('R1');
+    crew(null, 'rotate', 'Ideas', '--switch', 'R1');
+    const brief = fs.readFileSync(state().tasks.Ideas.brief, 'utf8');
+    assert.match(brief, /议题2/);
+    assert.doesNotMatch(brief, /旧AI意见|议题1/);
+    judge('rotate', 'Ideas', '--accept', 'R1');
+    judge('judge', '--reply', 'J2', '重新核对');
+    assert.equal(state().seq.U, undefined);
+    assert.ok(!fs.readFileSync(path.join(dir, 'DECISIONS.md'), 'utf8').includes('旧AI意见'));
+    report('同议题复议、跨议题新会话', { J1: state().judgments.J1.turns.length, J2: state().judgments.J2.state });
+    return;
+  }
   if (process.argv.includes('--check-gate')) {
     assert.match(crew(null, 'rotate', 'T3'), /R1/);
     assert.match(crew(null, 'rotate', 'T3'), /未重复/);

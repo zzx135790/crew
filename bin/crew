@@ -49,10 +49,11 @@ const USAGE = `用法: crew <命令>
                                   --ledger：项目自己的决定记录，crew done 核对原话时一起查
   new <ID> <标题> [--discuss]     按模板新建任务卡 tasks/<ID>.md（--discuss：讨论组的议题卡）
   spawn <ID> <claude|codex|agy> [--readonly | --dir 目录] [--gpu 0,1] [--allow U1,U2]
-        [--model 模型] [--effort 级别] [--lead]
+        [--model 模型] [--effort 级别] [--lead | --judge]
                                   检查任务卡 → 准备 worktree → 新 tmux 窗口启动子会话；
                                   --allow 引用决定账本编号，写了就只带写的；没写时自动带 decide --card 为这张卡记的
                                   （负责人给下级 GPU 一定要写）；--lead 作为路线负责人启动
+                                  --judge 由协调者配合 --readonly 指定全项目唯一的总 idea 者
   lead <ID> [--off]               把一个任务设为路线负责人，或撤销（重写开工包并通知它；撤销时下级转给协调会话）
   rotate <ID>                     请求原会话交接，保留身份和任务。上级可 --cancel R编号
   rotate <ID> --ready R编号       原会话写好进度并停工后确认
@@ -104,6 +105,9 @@ const USAGE = `用法: crew <命令>
                                   --owner 换由谁带，也可以单独用
   direction F<n> --ask <哪里想不通> --good <文件> --bad <文件>
                                   带一次成功和一次失败的录像（没有录像就用图或原始日志）去问用户，登记成 Q<n>
+  judge "问题｜原件路径"           协调者或负责人登记裁决请求 J编号。judge J编号 查原件和同议题往返
+  judge --again J编号 "理由"      原请求方就同一议题复议
+  judge --reply J编号 "意见"      由总 idea 者独立答复，不产生授权
   pending [ID]                    查看当前身份或指定任务的交接待办
   status                          待用户决定的问题、任务、窗口、积压消息一览
   table                           从已关闭实验的交付报告重新生成实验总表里的程序块（协作目录里有 EXPERIMENTS.md 才有用；
@@ -882,7 +886,7 @@ function handleStartup(pane) {
 }
 
 function cmdSpawn(argv) {
-  const { pos, opt } = parse(argv, ['readonly', 'lead']);
+  const { pos, opt } = parse(argv, ['readonly', 'lead', 'judge']);
   const id = checkId(pos[0]);
   const agent = pos[1];
   if (pos.length > 2) die(`多出来的参数：${pos.slice(2).join(' ')}。--allow 的编号之间只用逗号，不加空格`);
@@ -906,6 +910,9 @@ function cmdSpawn(argv) {
   const parent = prev?.parent || (who === 'coord' ? 'coord' : who);
   const role = opt.lead || prev?.role === 'lead' ? 'lead' : null;
   if (role && parent !== 'coord') die('路线负责人只能直属协调会话');
+  if (opt.judge && (who !== 'coord' || parent !== 'coord' || role || !opt.readonly || opt.dir || opt.gpu || opt.allow)) {
+    die('总 idea 者只能由协调会话用 --readonly 独立派出，不兼任负责人、不分 GPU 或特许');
+  }
 
   // 1. 前置检查
   const cardPath = path.join(dir, 'tasks', `${id}.md`);
@@ -922,6 +929,7 @@ function cmdSpawn(argv) {
   if (flag === 'bad') die(`任务卡“是不是实验”一节以“是”或“不是”开头（${cardPath}）`);
   checkCardNumbers(st, id, cardPath);
   const { allow, note: grants } = grantsFor(st, { id, prev, spec: opt.allow, parent, cardPath });
+  if (opt.judge && allow) die('总 idea 者不能携带任务特许');
   projectBasics(dir);
 
   // 2. 工作目录
@@ -971,7 +979,7 @@ function cmdSpawn(argv) {
   const instance = instanceTag();
   const info = {
     instance, agent, mode, workdir, branch, base: st.base, gpu: opt.gpu || null, allow, role, parent, route, card: cardPath, way, report, progress,
-    resume: prev
+    resume: prev && !opt.judge
       ? `\n**接续：这是 ${id} 的第 ${starts} 次启动，之前的会话已结束。** 读完第 1 节后，再读进度快照 ${progress}（如有）和已有报告 ${report}，从断点接着做，不要重做已完成的部分${mode === 'worktree' ? `；工作目录里已有之前的提交（git log ${st.base}..HEAD 查看）` : ''}。\n`
       : '',
   };
@@ -983,6 +991,10 @@ function cmdSpawn(argv) {
     if ((now && now.state !== 'closed') || now?.starts !== prev?.starts) throw new Error(`${id} 刚被另一处启动了，这次没有启动（看 crew status）`);
     const late = oldCard ? '' : wayIssue(dir, s, id, way, marked);
     if (late) throw new Error(`${late}（${cardPath}）`);
+    if (opt.judge) {
+      if (s.judge && s.judge !== id) throw new Error(`已有总 idea 者 ${s.judge}`);
+      s.judge = id;
+    }
     const brief = writeBrief(dir, s, id, info, tx);
     const first = `[crew 开工] 你是 crew 任务 ${id} 的${role ? '路线负责人' : '执行会话'}。先完整读取 ${brief} ，然后严格按其中的步骤执行。（这一行是 crew 发的，不是用户说的话）`;
     const win = launch(s, { dir, id, instance, agent, model: opt.model, effort: opt.effort, workdir, first, gpu: opt.gpu });
@@ -1068,6 +1080,10 @@ function writeBrief(dir, st, id, info, tx) {
     GPU_NOTE: gpu ? `允许使用 GPU ${gpu}（已设置 CUDA_VISIBLE_DEVICES=${gpu}）` : '未分配（CUDA_VISIBLE_DEVICES 已设为空）',
     PROJECT: projPath, PROJECT_SECTIONS: keys.filter((k) => k !== hardKey).map((k) => `“${k}”`).join('、'), CARD: info.card, DISCUSS: path.join(PKG, 'references', 'discuss.md'), LEDGER: ledgerPath(dir),
     RECEIPT: receipt,
+    JUDGE: st.judge === id
+      ? `\n你是全项目的总 idea 者。按 ${path.join(PKG, 'references', 'ideas.md')} 独立核对主线、用户判例、方向页、报告和原始录像。只处理 J 编号的议题。\n`
+        + `用 \`${crew} judge J编号\` 查本议题的原件和复议，\`${crew} judge --reply J编号 "判断、理由、依据"\` 回报。其他议题请协调者轮换后再判，不读上次 AI 裁决。不答复资源授权。\n`
+      : '',
     EXTRA_READS: handoff
       ? `3. ${progress} —— 本轮交接现状，重点核对最近纠正和下一步。\n`
         + directionNote(dir, st, required) + tableNote(dir)
@@ -1348,6 +1364,7 @@ function acceptRotation(dir, id, key) {
     }
     t.basis = basisOf(dir, routeOf(s, id), t.card, wayOf(t), t.role === 'lead');
     t.lastRotation = key;
+    delete t.judged;
     t.instanceAt = nowIso();
     delete t.rotation;
     return { to: r.by, withheld: r.withheld };
@@ -1433,6 +1450,7 @@ function cmdLead(argv) {
   if (me() !== 'coord') die('只有协调会话能设定或撤销路线负责人');
   const t = task(st, id);
   if (t.group) die('讨论组成员不能当负责人');
+  if (st.judge === id) die('总 idea 者独立于路线负责人');
   const live = t.state !== 'closed';
   if (!opt.off) {
     if (t.role === 'lead') die(`${id} 已经是路线负责人`);
@@ -1541,6 +1559,10 @@ function closeTask(dir, id, keep) {
     const t = { ...x };
     if (t.rotation) throw new Error(`${id} 正在轮换，不能关闭`);
     if (t.state === 'closed') return { t, resume: t.resume, again: true };
+    if (s.judge === id) {
+      if (judgeOpen(s, id)) throw new Error('还有未决裁决或用户问题，不能关闭总 idea 者');
+      delete s.judge;
+    }
     for (const a of Object.values(s.asks || {})) {
       if (a.from === id && a.state === 'open') Object.assign(a, { state: 'closed', closedAt: nowIso() });
     }
@@ -2460,10 +2482,60 @@ function cmdSend(argv) {
   post(dir, to, `[crew ${from}→${to}]`, rest.join(' '));
 }
 
+function judgeOpen(s, id) {
+  return Object.values(s.judgments || {}).some(j => j.to === id && j.state === 'open') ||
+    Object.values(s.questions || {}).some(q => q.from === id && q.state === 'open');
+}
+
+function cmdJudge([op, ...args]) {
+  const dir = crewDir();
+  const who = me();
+  if (/^J\d+$/.test(op) && !args.length) {
+    const j = readState(dir).judgments?.[op];
+    if (!j) die('没有这条裁决请求');
+    console.log(`${op} ${j.from} → ${j.to}｜${j.text}`);
+    for (const e of j.turns) console.log(`${e.by} ${e.at}｜${e.text}`);
+    return;
+  }
+  const reply = op === '--reply';
+  const again = op === '--again';
+  const key = reply || again ? args.shift() : null;
+  const text = (reply || again ? args : [op, ...args]).join(' ').trim();
+  if (!text || (reply || again ? !/^J\d+$/.test(key) : op.startsWith('--'))) die('用法: crew judge "问题｜原件路径" 或 judge --reply/--again J编号 "内容"');
+  const event = updateState(dir, s => {
+    const id = s.judge;
+    if (!id) throw new Error('项目未配置 --judge，照项目页约定询问上级或用户');
+    const t = task(s, id);
+    if (reply ? who !== id : who !== 'coord' && !isLead(s, who)) throw new Error('只有负责人或协调者可以提交，只有总 idea 者可以答复');
+    const at = nowIso();
+    if (!key) {
+      s.seq ||= {};
+      const k = 'J' + (s.seq.J = (s.seq.J || 0) + 1);
+      (s.judgments ||= {})[k] = { from: who, to: id, text, state: 'open', at, turns: [] };
+      return { key: k, to: id, action: '裁决请求' };
+    }
+    const j = s.judgments?.[key];
+    if (!j || j.to !== id || (again && who !== j.from)) throw new Error('裁决编号或原请求方不符');
+    if (reply && t.judged && t.judged !== key) throw new Error('跨议题先请协调会话轮换总 idea 者');
+    if (reply !== (j.state === 'open')) throw new Error('该议题已处理或仍在等答复，未重复登记');
+    if (reply) t.judged = key;
+    j.turns.push({ by: who, text, at });
+    j.state = reply ? 'answered' : 'open';
+    const to = reply ? (j.from !== 'coord' && !isLead(s, j.from) ? 'coord' : j.from) : id;
+    return { key, to, action: reply ? 'AI 裁决' : '复议' };
+  });
+  log(dir, { type: 'judge', ...event, by: who });
+  console.log(`已登记 ${event.key} ${event.action}，用 crew judge ${event.key} 核对`);
+  post(dir, event.to, `[crew ${who} ${event.action} ${event.key}]`, text);
+}
+
 // 待办不做第二份可变账本。所有权按当前路由计算，轮换时也读这个视图。
 function pendingLines(st, id) {
   const lines = [];
   const mine = from => from === id || parentOf(st, from) === id;
+  for (const [key, j] of Object.entries(st.judgments || {})) {
+    if (j.state === 'open' && [j.from, j.to, 'coord'].includes(id)) lines.push(`${key} 待裁决 ${j.from} → ${j.to}｜${j.text}`);
+  }
   for (const [key, a] of Object.entries(st.asks || {})) {
     if (a.state === 'open' && (a.from === id || parentOf(st, a.from) === id)) {
       lines.push(`${key} ${a.from} → ${parentOf(st, a.from)}｜${a.text}`);
@@ -2514,6 +2586,10 @@ function cmdStatus() {
     console.log(`待用户决定（${open.length}）：`);
     for (const [k, x] of open) console.log(`  ${k}（${x.from} 问，${new Date(x.askedAt).toLocaleString('sv-SE').slice(5, 16)}）：${x.text}${x.consent ? `｜同意句：${x.consent}` : ''}`);
     console.log('  回答后：crew decide "用户原话" --for Q编号\n');
+  }
+  if (st.judge) {
+    const ids = Object.keys(st.judgments || {}).filter(k => st.judgments[k].state === 'open');
+    console.log(`总 idea 者 ${st.judge}｜待裁决 ${ids.join('、') || '无'}`);
   }
   const asks = Object.entries(st.asks || {}).filter(([, a]) => a.state === 'open');
   if (asks.length) {
@@ -2787,13 +2863,13 @@ function cmdDirection(argv) {
 
 const [cmd, ...rest] = process.argv.slice(2);
 const table = {
-  init: cmdInit, rotate: cmdRotate, new: cmdNew, spawn: cmdSpawn, lead: cmdLead, rebrief: cmdRebrief, reopen: cmdReopen, close: cmdClose,
+  init: cmdInit, rotate: cmdRotate, judge: cmdJudge, new: cmdNew, spawn: cmdSpawn, lead: cmdLead, rebrief: cmdRebrief, reopen: cmdReopen, close: cmdClose,
   discuss: cmdDiscuss, ask: cmdAsk, reply: cmdReply, done: cmdDone, decide: cmdDecide, send: cmdSend, status: cmdStatus, pending: cmdPending, table: cmdTable, direction: cmdDirection, skills: cmdSkills, _flush: cmdFlushDaemon,
 };
 if (!cmd || cmd === 'help' || cmd === '-h' || cmd === '--help') { console.log(USAGE); process.exit(0); }
 if (!table[cmd]) die(`未知命令 ${cmd}\n\n${USAGE}`);
 try {
-  if (!['status', 'skills', 'pending', '_flush'].includes(cmd) && (cmd !== 'init' || process.env.CREW_TASK)) {
+  if (!['status', 'skills', 'pending', '_flush'].includes(cmd) && !(cmd === 'judge' && rest.length === 1 && /^J\d+$/.test(rest[0])) && (cmd !== 'init' || process.env.CREW_TASK)) {
     caller = me();
     checkWriter(readState(crewDir()));
     if (caller !== 'coord') {
