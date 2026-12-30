@@ -11,7 +11,7 @@ import {
   stripAnsi, inputText, boxEmpty, hasDialog, dialogClosableByEsc, isBusy, pickOption,
   sections, findSection, firstLine, cutSection,
 } from '../lib/text.mjs';
-import { guardActor, instanceTag } from '../lib/lifecycle.mjs';
+import { guardActor, instanceTag, guardTransition, prepareRotation, phases, rotationAt } from '../lib/lifecycle.mjs';
 import { listSkills } from '../lib/skills.mjs';
 import {
   LIMIT as DIR_LIMIT, MISSES, VERDICTS, TRIED, SAID, named, cardDirection, keepWay, sameWay, wayName, readPage, appendTo, caseLine, readOutcome, addTry, stateName, directionTable,
@@ -54,6 +54,8 @@ const USAGE = `用法: crew <命令>
                                   --allow 引用决定账本编号，写了就只带写的；没写时自动带 decide --card 为这张卡记的
                                   （负责人给下级 GPU 一定要写）；--lead 作为路线负责人启动
   lead <ID> [--off]               把一个任务设为路线负责人，或撤销（重写开工包并通知它；撤销时下级转给协调会话）
+  rotate <ID>                     请求原会话交接，保留身份和任务。上级可 --cancel R编号
+  rotate <ID> --ready R编号       原会话写好进度并停工后确认
   rebrief <ID>                    按当前规则重写开工包，通知会话重读（长期会话用）
   reopen <ID> <原因>              打回：把原因发回原窗口，状态改回 running
   close <ID> [--keep-window] [--archive]
@@ -657,6 +659,7 @@ function post(dir, to, header, body) {
 // 记录本次命令的调用方，排队等锁期间即使 pane 已被替换也不重新猜身份。
 let caller;
 function checkWriter(s) {
+  if (caller) guardTransition(s, caller, cmd, rest);
   if (caller && caller !== 'coord') guardActor(caller, s.tasks[caller], process.env.CREW_INSTANCE);
 }
 function me() {
@@ -1085,6 +1088,43 @@ function newWay(dir, st, id) {
 
 // 开工后卡上补标了是实验，却没挂方向：结果会没处记
 const loose = (t) => !!t.way && t.way.state !== 'ok' && cardFlag(t) === true;
+
+function cmdRotate([name, op, key, ...extra]) {
+  const id = checkId(name);
+  const dir = crewDir();
+  const who = me();
+  if (extra.length || (op && (!['--ready', '--cancel'].includes(op) || !/^R\d+$/.test(key)))) {
+    die('用法: crew rotate ID [--ready R编号 | --cancel R编号]');
+  }
+  const action = updateState(dir, (s) => {
+    const t = task(s, id);
+    if (op === '--ready') {
+      if (id !== who) throw new Error('只有原会话可以确认交接');
+      const r = rotationAt(t, key, 'preparing', 'ready');
+      const snapshot = fs.existsSync(t.progress) ? read(t.progress).trim() : '';
+      if (!snapshot || snapshot.split(/\r?\n/).length > 20) throw new Error(`请先覆盖写 1–20 行交接现状到 ${t.progress}`);
+      r.phase = 'ready';
+      r.snapshot = digest(snapshot);
+      return { to: r.by, key, body: `已停工并交接。确认没有草稿、后台作业或未落盘工作后，运行 crew rotate ${id} --switch ${key}` };
+    }
+    if (!canManage(s, who, id)) throw new Error('只有协调会话或直属负责人可以轮换任务');
+    if (op === '--cancel') {
+      rotationAt(t, key, 'preparing', 'ready');
+      delete t.rotation;
+      return { to: id, key, body: '轮换已取消，核对 pending 后继续原任务。' };
+    }
+    const rid = prepareRotation(s, id, who, nowIso());
+    if (!rid) return { key: t.rotation.key, phase: t.rotation.phase };
+    return {
+      key: rid, to: id,
+      body: `请停在安全边界，完成用户决定记账和现状更新。覆盖写 1–20 行到 ${t.progress}（当前判断、最近纠正和决定编号、待办与下一步）。若有草稿、后台工作或写入未结束先告知上级。可以停工时运行 ${commandPrefix(dir, id, t.instance)} rotate ${id} --ready ${rid}，之后停止操作。`,
+    };
+  });
+  if (action.phase) { console.log(`${action.key} ${phases[action.phase]}，未重复发起`); return; }
+  console.log(`${id} ${action.key} ${op || '已发起交接'}`);
+  log(dir, { type: 'rotation', id, by: who, key: action.key, action: op || 'request' });
+  post(dir, action.to, `[crew ${id} 轮换 ${action.key}]`, action.body);
+}
 
 function cmdRebrief(argv) {
   const id = checkId(argv[0]);
@@ -2220,6 +2260,7 @@ function cmdStatus() {
     const win = t.state === 'closed' ? '' : paneAlive(t.pane) ? '窗口在' : '窗口已不存在';
     const changed = t.state === 'closed' ? [] : basisChanged(dir, st, id);
     const mdl = [t.model || '默认模型', t.effort].filter(Boolean).join('/');
+    if (t.rotation) console.log(`  ${id} · ${t.rotation.key} ${phases[t.rotation.phase]}${t.rotation.error ? '｜' + t.rotation.error : ''}`);
     const rank = t.role === 'lead' ? '负责人 ' : t.parent && t.parent !== 'coord' && !t.group ? `↳${t.parent} ` : '';
     console.log(`${id.padEnd(8)} ${t.agent.padEnd(6)} ${mdl.padEnd(14)} ${t.state.padEnd(7)} ${win.padEnd(6)} ${rank}${changed.length ? `${changed.join('、')}开工后改过 ` : ''}${pending(id)}${t.state === 'closed' ? ` 恢复：${t.resume}` : ''}`);
   }
@@ -2462,7 +2503,7 @@ function cmdDirection(argv) {
 
 const [cmd, ...rest] = process.argv.slice(2);
 const table = {
-  init: cmdInit, new: cmdNew, spawn: cmdSpawn, lead: cmdLead, rebrief: cmdRebrief, reopen: cmdReopen, close: cmdClose,
+  init: cmdInit, rotate: cmdRotate, new: cmdNew, spawn: cmdSpawn, lead: cmdLead, rebrief: cmdRebrief, reopen: cmdReopen, close: cmdClose,
   discuss: cmdDiscuss, ask: cmdAsk, reply: cmdReply, done: cmdDone, decide: cmdDecide, send: cmdSend, status: cmdStatus, pending: cmdPending, table: cmdTable, direction: cmdDirection, skills: cmdSkills, _flush: cmdFlushDaemon,
 };
 if (!cmd || cmd === 'help' || cmd === '-h' || cmd === '--help') { console.log(USAGE); process.exit(0); }
@@ -2470,8 +2511,8 @@ if (!table[cmd]) die(`未知命令 ${cmd}\n\n${USAGE}`);
 try {
   if (!['status', 'skills', 'pending', '_flush'].includes(cmd) && (cmd !== 'init' || process.env.CREW_TASK)) {
     caller = me();
+    checkWriter(readState(crewDir()));
     if (caller !== 'coord') {
-      checkWriter(readState(crewDir()));
       if (cmd === 'init') die('只有协调会话能重新绑定协调窗口');
     }
   }
