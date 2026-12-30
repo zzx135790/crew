@@ -1,81 +1,70 @@
 # crew
 
-**用一个 AI 会话指挥多个 AI 会话干活。** 在 tmux 里，一个“协调会话”把任务拆开，派给 Claude Code、Codex、agy（Antigravity）三个平台的子会话分头执行。项目大了，每条技术路线可以交给一个“路线负责人”会话主持，由它派自己的下级。理解回执、提问、交付都会自动回到上级的窗口；你切换 tmux 窗口就能看到每个会话在做什么，随时可以插话。
+**在 tmux 里用一个 AI 会话指挥多个 AI 会话并行干活。**
 
-```
+一个“协调会话”负责拆解任务，派给 Claude Code、Codex、agy（Antigravity）三个平台的子会话分头执行；规模大了，还可以把单条技术路线交给“路线负责人”主持。理解回执、提问、交付都会自动投递回上级窗口（避开正在输入、弹窗或裸 shell，后台排队重试）；你随时切换 tmux 窗口就能观看进展或直接插话。
+
+---
+
+## 架构与角色层级
+
+一个项目对应**一个 tmux 会话 + 一个仓库外的协作目录**（如 `<仓库>-crew`）：
+
+```text
 tmux 会话 myproj
-├── 窗口 0  coord        协调会话：和你对话、管全局、审查交付，自己不动手
-├── 窗口 1  T1-codex     子会话：在独立 worktree 里写代码
-├── 窗口 2  T2-claude    路线负责人：主持一条路线，和你讨论、派下级、审查
-├── 窗口 3  T2-1-codex   T2 的下级：交付发给 T2
-└── 窗口 4  D1-A …       讨论组成员：几个不同模型就同一个问题辩论
+├── 窗口 0  coord        协调会话：和你对话、管全局、记账、审查与合入，自己不动手
+├── 窗口 1  T1-codex     执行任务：在独立 git worktree (crew/T1) 里写代码
+├── 窗口 2  T2-claude    路线负责人：主持一条技术路线，与你讨论、派下级、审交付
+├── 窗口 3  T2-1-codex   T2 的下级：提问与交付直接发给 T2
+└── 窗口 4  D1-A …       讨论组成员：多个不同模型在只读窗口里匿名辩论
 ```
 
-## 功能
+```mermaid
+flowchart TD
+    User["用户 (随时切 tmux 窗口观看 / 插话)"]
 
-**派任务**
-- 每个任务一张任务卡（目标、方向、主线对应、只做、不做、完成标准、什么时候停下来问）。crew 检查卡写完整了，才启动子会话。
-- 写代码的任务各自在独立的 git worktree 和分支（`crew/T1`）里工作，互不干扰；只读任务和仓库外的工作也支持。
-- 启动时自动生成“开工包”，内容包括它这个角色要守的项目硬约束、禁止事项、要用的技能、交付格式。子会话先读开工包，再发一条“理解回执”，协调会话据此确认它没理解偏。
-- 可以给每个任务指定平台、模型和 effort，也可以分配 GPU（会设置 `CUDA_VISIBLE_DEVICES`，和其他任务的 GPU 重叠时会提醒）。
+    subgraph Truth["项目真值 (协作目录)"]
+        Proj["PROJECT.md (现状与分角色硬约束)"]
+        Dec["DECISIONS.md (用户决定账本 U1, U2...)"]
+        Idx["results/INDEX.md (已关闭结论索引)"]
+    end
 
-**消息自动往返**
-- 子会话用 `crew ask` 提问、用 `crew done` 交付，消息直接出现在协调窗口里，协调会话不用轮询。
-- 投递时会避开对方正在打字、有对话框、或只有 shell 的时候，消息先排队，后台自动重试，不会被当成命令执行。
+    Coord["协调会话 (coord：管全局 / 记账 / 派单 / 合入)"]
+    Lead["路线负责人 (lead：主持单条路线 / 派下级 / 审交付)"]
+    Worker1["执行任务 T1 (独立 worktree / 只读 / 指定 GPU)"]
+    Worker2["下级任务 T2-1 (归属 T2)"]
+    Discuss["讨论组 D1 (多模型匿名盲评)"]
 
-**交付、审查、返工**
-- `crew done` 会检查交付报告的各节是否填写完整，写代码的任务还要求改动全部提交。
-- 按项目约定安排独立只读审查。没有内置子会话时，建一次性只读审查任务，交 10 行以内两栏意见后关闭，审查任务不再派审。
-- 实质问题由上级 `crew reopen` 发回原窗口，修改后补审，上一轮报告自动存档。只有小错时上级用 `crew send` 交原执行者修正并自查，收到提交号或报告位置后再关闭，无需补审。
-- `crew close` 收掉任务 pane 时会记下恢复命令。同窗的其他 pane 继续运行。之后再 `crew spawn` 同一个任务，会沿用原 worktree 和报告，从断点接着做。
-- 项目页或任务卡在开工后被改过时，交付通知和 `crew status` 会提醒。
+    subgraph Research["研究项目扩展 (可选)"]
+        Ideator["叩门人 (循环查文献 / 提问法与想法)"]
+        Judge["守门者 (--judge：守项目目标，只判不提，空闲休眠)"]
+    end
 
-**讨论组**
-- 想听不同模型的意见时（idea、方案取舍、实验设计），开一个讨论组。每个成员是一个只读窗口，比如 Codex + Claude + agy 各一个。
-- 第 1 轮各自独立作答。之后每轮 crew 自动把其他人的发言发给每个成员，最后一轮结束后写总结。成员之间只用字母称呼，不知道彼此是什么模型。
-- 为了防止礼貌性附和，成员第 1 轮要写“什么论据会让我改立场”（先定问法的讨论写在第 2 轮）；之后改立场必须引用触发它的原文。总结里要逐条审计每处立场变化，共识不按人数认定。
-- 协调会话可以开讨论组。执行任务的子会话遇到拿不准的取舍，可以向上级申请；批准后由它自己启动、推进（最多 3 个成员，轮数自己定，看完发言还能加轮）、派子 agent 总结、把结论用进任务。路线负责人觉得某个申请涉及全局路线，可以转给协调会话定。
+    User <-->|"对话 / 拍板决定"| Coord
+    User -.->|"进窗口直接讨论"| Lead
+    Coord -->|"crew decide / 更新现状"| Truth
+    Coord <-->|"派单 / 回执 / 交付"| Worker1
+    Coord <-->|"授权路线 / 跨路线审批"| Lead
+    Coord <-->|"发起讨论 / 审计总结"| Discuss
+    Lead <-->|"派单 / 提问 / 审查"| Worker2
+    Ideator -->|"提交问法与提案"| Judge
+    Lead <-->|"crew judge 申请裁决"| Judge
+    Judge -.->|"拿不准时上报"| User
+```
 
-**方向（做研究的项目用）**
-- 一件说不通的事一页：怪事、盯哪一个数、现在猜的原因、试过什么、你说过什么。最多同时做 3 个，其余排队；开始、放下、停掉都由你定。
-- 做实验、分析结果的任务必须挂在一个方向上，写清验证哪条猜测、两种结果各会让你改做什么，没写不让启动。关闭任务时，结果自动记进那一页。
-- 一个方向连着两次没答案，就开不了新任务；会话要挑一次成功和一次失败的录像来问你，由你定换猜测、放一放还是换方向。
-- 你只用看一张表（`crew direction`，`crew status` 也会打印），一个方向一行。
+### 核心设计约束
 
-**找新想法**
-- 叩门人提想法，守门者判想法，分成两个会话。全项目的叩门人常驻，你可以随时找它聊，平时它自己一轮轮推进，攒了 3 个没人看过的想法就停下等。叩门人一圈一圈地走：从项目目标往下写一句问法，找论文，回来改问法，问法稳了才写想法。论文按“别人怎么过这一关、在我们这里卡在哪”排成一张表，想法从卡住的那一列来；选定以后分出的子想法，每个都要直接回答总问题。守门者守项目目标，只判断不提想法。
-- 新想法好不好，你在场就由你判；你不在时由守门者代看，标“AI 代看”，等你回来改判。你说过的“对”“烦”都原样记下来给它学。流程见 `references/ideas.md`。
-- 还没想好该怎么问时，讨论组的议题卡“先定问法”写“是”：第 1 轮每人只交问题，交齐后停下，问法定了再接着找论文、提想法，走 2 轮。
+- **用户决定逐字入账，杜绝假传圣旨**：用户的拍板用 `crew decide` 逐字记入 `DECISIONS.md`（编号 `U1, U2…`）。特权操作须通过 `--allow U3` 或 `decide --card` 显式带入开工包；交付报告中用 `「」` 引用的用户原话，`crew done` 会自动查账核验，对不上拒绝交付。
+- **长会话不丢规则**：`PROJECT.md` 只写现状（公共节 + 各路线节，超 30 行提醒），硬约束可用 `###` 按角色分发（所有人、负责人、执行任务、守门者、叩门人），避免无关变更打扰其他路线。会话上下文压缩后，下一条 `crew` 命令会自动重送该角色的规则卡（也可随时 `crew rules` 查看）；上下文过长时支持 `crew rotate` 原位换新会话。
+- **按技能与模型选平台**：`crew skills` 列出三个平台各自安装的技能，`spawn` 时校验目标平台确实具备任务卡点名的技能；模型与 effort 匹配策略见 `references/models.md`。
 
-**层级**
-- 协调会话 → 路线负责人 → 执行任务。负责人直接和你讨论它那条路线，在你授权的范围内派下级、审查交付、批下级的讨论申请；跨路线、改约束、要资源才上报协调会话。
-- 做研究的项目可以再设一个守门者守主线，每个负责人带自己的叩门人：普通问题负责人自己定；换猜的原因、改盯的数问守门者；开始、停掉、换方向和改主线由你定。守门者拿不准的会来问你，你直接看方向页和录像，不看层层转述的总结。
-- 角色可以切换：一个本来在和你讨论 idea 的普通任务，讨论定了就能 `crew lead T2` 升为负责人（crew 重写它的开工包并通知它）；`crew lead T2 --off` 撤销，下级转回协调会话。
-- `ask`、`done`、`send up` 自动发给当前上级，上级换了命令不用改。
+---
 
-**用户的决定和项目记录**
-- 用户的决定逐字记在 `DECISIONS.md`（`crew decide`，编号 U1、U2…）。派任务时 `--allow U3` 只接受账本编号，开工包里写出原话和范围。任务卡里先写 `U?`，`crew decide … --card T3` 记账时填上真编号，派出时自动带上这条授权；写了 `--allow` 就只带写的那几条。
-- 子会话要你决定的事用 `crew ask --user` 登记，可以附一句写全范围的同意句；`crew status` 最上面列出所有待你决定的问题，回答后 crew 通知提问的会话。
-- 交付报告里用「」括起来的“用户原话”，`crew done` 会到账本里核对，找不到就拒绝交付。
-- `PROJECT.md` 只写现状：公共各节加每条路线一节，超过 30 行会提醒。任务只读和自己有关的几节，别的路线改了不会打扰它。
-- `crew close` 把每个任务和讨论的结论、主线、证据状态记进 `results/INDEX.md`。
-- 可选的实验总表：协作目录里建了 `EXPERIMENTS.md` 才启用，见下面“实验总表”。没建的项目，开工包和各命令不受影响。
-- `crew init` 会提示往会话里注入内容的钩子（比如另一套协作系统的看板），不替你改。
+## 安装与快速上手
 
-**长会话不丢规则**
-- 项目页的硬约束可以用 `###` 小标题按角色分（所有人、负责人、执行任务、守门者、叩门人等），每个会话只收到“所有人”加自己的，审查任务拿全部。没分小标题就整份发给每个人。
-- 会话压缩过上下文后，crew 在它下一条命令后面自动附上这个角色的规则卡，随时可用 `crew rules` 看。三个平台都支持，不用装钩子。
-- 会话太长时可以换新会话，任务、窗口和未办事项都保留，协调会话也能自己换，见下面“保留任务，原位轮换”。
+### 1. 安装
 
-**选平台、选技能**
-- `crew skills` 列出三个平台各自装了哪些技能。协调会话按任务需要的技能选平台，spawn 时会检查目标平台确实装了这些技能。
-- `references/models.md` 是一张匹配表：什么任务用哪个平台、哪个模型、多高的 effort，附依据和来源。
-
-## 安装
-
-依赖：
-- tmux、git、node ≥ 18；
-- 至少一个 agent 平台：[Claude Code](https://docs.claude.com/en/docs/claude-code)、Codex CLI 或 agy。
+依赖：`tmux`、`git`、`node ≥ 18`，以及至少一个 agent 平台（[Claude Code](https://docs.claude.com/en/docs/claude-code)、Codex CLI 或 agy）。
 
 ```bash
 git clone https://github.com/zzx135790/crew.git ~/code/crew
@@ -83,206 +72,234 @@ cd ~/code/crew && ./install.sh
 crew help
 ```
 
-`install.sh` 只建软链接，不复制文件：
+`install.sh` 只建软链接（更新只需 `git pull`，卸载用 `./install.sh --uninstall`，替换旧链接加 `--force`）：
 
-| 链接 | 指向 | 什么时候装 |
+| 软链接 | 指向 | 安装条件 |
 |---|---|---|
-| `~/.local/bin/crew` | `bin/crew` | 总是 |
+| `~/.local/bin/crew` | `bin/crew` | 总是（若不在 `PATH` 中会有提示） |
 | `~/.agents/skills/crew` | 仓库目录 | 总是 |
-| `~/.claude/skills/crew` | 仓库目录 | 装了 Claude Code 时 |
-| `~/.codex/skills/crew` | 仓库目录 | 装了 Codex 时 |
-
-- 已有同名的真实文件或目录不会被覆盖；指向别处的旧链接要加 `--force` 才会替换。
-- `~/.local/bin` 不在 PATH 里时，脚本会提示你加上。
-- 更新：`git pull`，不用重装。卸载：`./install.sh --uninstall`。
+| `~/.claude/skills/crew` | 仓库目录 | 检测到 `~/.claude` 时 |
+| `~/.codex/skills/crew` | 仓库目录 | 检测到 `~/.codex` 时 |
 
 装完先做两件事：
-1. 按你自己账号能用的模型，修改 `references/models.md`（见下面“配置模型”）；
-2. 运行 `npm test` 自测。它用 `cat` 代替真实 agent，不消耗任何模型额度。
+1. 按你账号可用的模型修改 `references/models.md`（可用 `agy models` 或 Codex 模型列表核对；模型不可用时协调会话会报错而非擅自换型号）。
+2. 运行 `npm test` 自测（用 `cat` 模拟 agent，不消耗模型额度）。
 
-## 快速上手
+### 2. 三步上手
 
-1. 开一个 tmux 会话，在窗口 0 启动你想用来协调的 agent：
+1. **启动协调窗口**：
    ```bash
    tmux new -s myproj
    claude        # 或 codex / agy
    ```
-2. 对它说：“用 crew 管理这个项目，协作目录放 `<仓库>-crew`”。它会按 crew 技能：
-   - `crew init <协作目录> --repo <仓库>`，并和你一起填写项目页 `PROJECT.md`（目标、硬约束、已否定的方案、当前范围）；
-   - 每个任务 `crew new T1 <标题>` → 填任务卡 → `crew spawn T1 codex`；
-   - 收到交付后审查，合格就 `crew close T1`，不合格就 `crew reopen T1 "原因"`。
-3. 你这边：
-   - `Ctrl-b w` 列出所有窗口，选中就能看；
-   - 想插话就切到那个窗口直接打字，你的话优先于开工包；
-   - `crew status` 看总览。
+2. **交给协调会话初始化**：对它说 *“用 crew 管理这个项目，协作目录放 `<仓库>-crew`”*。它会执行 `crew init`、与你共同填好 `PROJECT.md`，之后自动按需 `new` → `spawn` → 审查 → `close / reopen`。
+3. **日常操控**：主要在窗口 0 和协调会话对话；用 `Ctrl-b w` 随时切去子窗口围观或直接打字插话（你的话优先于开工包）；用 `crew status` 看全局待办与状态。
 
-之后你主要和协调会话对话就行，具体工作由子会话完成。
+---
 
-## 保留任务，原位轮换
+## 核心工作流
 
-负责人刚升任并写好路线节、猜测改变，或 `crew status` 提醒上下文可能过长时，可以手动轮换。原任务号、上级、分支、授权范围、下级和方向归属继续保留。任务交付轮次和实验尝试次数不增加。执行者在验收和返修完成前尽量保持原对话。
+### 1. 任务派发、审查与闭环
 
-| 顺序 | 谁操作 | 命令与核对事项 |
-|---|---|---|
-| 1 | 协调者或直属负责人 | `crew rotate T3` 取得轮换编号，以下以 R1 为例 |
-| 2 | 原会话 | 记好用户决定，更新相关路线和方向。覆盖写 1–20 行 `results/T3.progress.md`，核对没有待写内容或后台作业后，带原开工包前缀运行 `crew rotate T3 --ready R1` 并停工 |
-| 3 | 上级 | 目视确认没有草稿、对话框、用户输入或未完作业。在另一 pane 运行 `crew rotate T3 --switch R1`，该命令会终止原 pane 内的进程 |
-| 4 | 新会话 | 只读最新开工包和点名的现状材料，带新前缀运行 `crew pending`，核对后 `crew rotate T3 --accept R1`。接管成功才恢复消息和业务操作 |
+每个写代码的任务默认在独立 worktree（分支 `crew/<ID>`）中隔离运行；也支持只读任务（`--readonly`）、仓库外目录（`--dir`）与 GPU 分配（`--gpu`，重叠自动提醒）。
 
-- 上级用 `crew pending T3` 看未答的普通提问 A、用户问题 Q、下级交付、审批、裁决 J 和方向。普通问题用 `crew reply A1 "答复"`，通知中断可核对后加 `--resend`。普通消息不自动销项。旧版提问请对照日志。
-- 准备或已交接阶段可 `crew rotate T3 --cancel R1`。若切换中断，程序也可在核实原进程仍在后撤回。替换后不能找回旧进程。看 `crew status` 核对进度，启动失败重试同一 `--switch R1`，已经启动的会话不会重复启动。原 pane 已消失、同窗还有邻格时可明确加 `--same-window` 补建，布局可能改变。原窗口或服务无法核实时停止，保留队列。
-- 负责人和执行者运行 crew 命令必须照新开工包带齐 `CREW_INSTANCE`、`CREW_DIR`、`CREW_TASK`。它能拒绝迟到的 crew 操作，不能隔离进程直接写文件。终端消息可能重复，按编号核实。交接中所有进程要使用同一版 crew。
-- 协调会话用 `crew rotate coord` 自己换：写好交接后 `--ready R1` 并结束本轮，crew 等窗口空下来就清空对话，新会话 `--accept R1` 接管。窗格、模型和权限不变。你在打字它会等，又说了话它会取消。窗口没了就开新会话，用 `crew init <协作目录> --pane %编号` 重新绑定。
-- `status` 按实例统计收发、重写开工包、已关闭下级和观察到的依据变更。收发合计达到 25、重写或变更各达到 3、关闭达到 6 时提示。阈值是试用建议，不会自动重启。两次观察之间的文件改动可能合并为一次。
+```mermaid
+flowchart TD
+    New["1. crew new 填写任务卡 (目标 / 方向 / 边界 / 完成标准)"]
+    Spawn["2. crew spawn 校验任务卡 -> 建独立 worktree -> 生成角色开工包"]
+    Ack["3. 子会话读开工包 -> 发理解回执 (理解偏离则上级立即 send 纠偏)"]
+    Work["4. 子会话执行任务"]
+    Ask["遇阻停工：crew ask 问上级 / crew ask --user 登记 Q 问用户"]
+    Done["5. crew done 校验报告完整性、账本原话与 Git 提交"]
+    Review["6. 独立只读审查 (核对主线 / 硬约束 / 证据边界，输出两栏意见)"]
+    Minor["仅小错：上级 crew send 交原执行者直修自查并回报 (免补审)"]
+    Reopen["必须先改：上级 crew reopen 打回原窗口 (旧报告自动存为 r1.md)"]
+    Close["7. 审查通过：合并分支 -> crew close 归档结论并记录断点恢复命令"]
 
-## 按需裁决
+    New --> Spawn --> Ack --> Work
+    Work -.->|"提问等待"| Ask
+    Ask -.->|"crew reply / crew decide"| Work
+    Work --> Done --> Review
+    Review -->|"无问题"| Close
+    Review -->|"不影响结论的小错"| Minor --> Close
+    Review -->|"结论站不住 / 违背硬约束"| Reopen --> Work
+```
 
-方向的叩门人按提案开新只读任务，验收后关闭。协调者可用 `crew spawn Ideas codex --readonly --judge` 配置独立守门者。原有项目不配置时保留原路由。议题和用户决定分开记录，AI 裁决不授予任何权限。
+- **断点接续与角色升降**：`crew close` 只收掉任务 pane（同窗其他 pane 不受影响）并记录恢复命令；之后再次 `crew spawn <ID>` 会沿用原 worktree 和报告接着做。讨论成熟的任务可用 `crew lead <ID>` 原地升为路线负责人（`--off` 撤销，下级转回协调会话）。
+- **依据变更提醒**：开工后若 `PROJECT.md` 相关小节或任务卡被修改，交付通知和 `crew status` 会醒目标注。
 
-- `crew judge "问题｜方向页及原件路径"` 登记请求，`crew judge J1` 查看。守门者用 `crew judge --reply J1 "判断、理由和依据"` 回报，原请求方可 `crew judge --again J1 "理由和新证据"` 复议。换议题前由协调者轮换。
-- 无待办时按上面前两步交接，协调者用 `crew rotate Ideas --sleep R1` 让它休眠。原 pane 只留占位进程。有裁决请求先登记再自动唤醒，仍须完成接管。普通 `send` 只排队。失败时由协调者 `--switch R1` 重试。
-- `crew direction F1 --compare 猜2` 对照已排除猜测和带决定编号的用户判例。词面相似只提示，条件改变时注明旧记录、新证据和区分办法。原编号已排除仍会拒绝派单。
+### 2. 多模型盲评讨论组
 
-## 命令一览
+遇到方案取舍、实验设计或新 idea 需要听不同模型碰撞时，开启只读讨论组。成员间仅以匿名代号 `A / B / C` 互称，屏蔽模型身份，且强制审计立场变化以防礼貌性附和。
 
-协调会话用（标 * 的路线负责人也能对自己的下级用）：
+```mermaid
+flowchart TD
+    Init["新建议题卡 crew new D1 --discuss"]
+    Apply{"谁发起？"}
+    SubApply["子会话申请 -> 上级 --approve 批准 (涉及全局则 --escalate 上报)"]
+    Mode{"议题卡：先定问法？"}
+    AskRound["先交问法：各成员只交一句问法后暂停 -> 定好问法后 --more 下发"]
+    Indep["独立立论：匿名成员 A / B / C 各自作答，并声明『什么论据会让我改立场』"]
+    Cross["交叉盲评：crew 自动匿名分发他人发言；改立场必须引用触发原文"]
+    Sum["立场审计：派未参辩子 agent 写 summary.md -> crew done 揭晓模型对照"]
+    More{"是否讲透？"}
+    End["转交结论 / 用户拍板 -> crew close 关闭讨论组"]
 
-| 命令 | 作用 |
-|---|---|
-| `crew init <协作目录> [--pane %编号] [--repo 仓库] [--base 分支] [--ledger 文件,…]` | 在当前 tmux 窗口登记为协调会话；`--ledger` 登记项目已有的决定记录，核对原话时一起查 |
-| `crew new <ID> <标题> [--discuss]` * | 按模板新建任务卡（`--discuss`：讨论组议题卡）；负责人的下级编号是 `<负责人>-1`… |
-| `crew spawn <ID> <claude\|codex\|agy> [--readonly \| --dir 目录] [--gpu 0,1] [--allow U3,…] [--model 模型] [--effort 级别] [--lead \| --judge]` * | 检查任务卡，准备 worktree，在新窗口启动子会话；`--allow` 只接受账本编号，写了就只带写的；没写时自动带 `decide --card` 为这张卡记的（负责人给下级 GPU 一定要写）；`--lead` 按路线负责人启动 |
-| `crew lead <ID> [--off]` | 把任务升为路线负责人，或撤销（下级转回协调会话） |
-| `crew rotate coord` | 协调会话自己换新会话，见上文 |
-| `crew rotate <ID>` * | 保留任务，在原 pane 交接。步骤和恢复方式见上文 |
-| `crew rebrief <ID>` * | 按当前规则重写运行中任务的开工包，并通知它重读 |
-| `crew reopen <ID> <原因>` * | 打回，把原因发回原窗口 |
-| `crew close <ID> [--keep-window] [--archive]` * | 收尾，关任务 pane、记下恢复命令，结论记进 `results/INDEX.md`；`--archive`：路线结束了，把项目页它那一节原样移到 `history/routes.md`（已关闭的也能用） |
-| `crew discuss <ID> --members 平台[:模型[/effort]],… [--rounds 2]` | 开讨论组 |
-| `crew discuss <ID> --approve` / `--reject <原因>` / `--escalate <原因>` * | 批准、驳回下级的讨论申请，或转给自己的上级定 |
-| `crew discuss <ID> --more <这一轮要讲清什么>` | 发起者给讨论加一轮（总共最多 5 轮）；已经写了总结的，加的轮结束后重写。先定问法的讨论，第一次用是发定下的问法，接着走 2 轮 |
-| `crew direction new <名称>` * | 建一个方向（先排队） |
-| `crew direction F1 --start\|--pause\|--stop --by U3 [--owner <ID>]` * | 开始、放一放、停掉，写明是用户哪句话定的；最多同时做 3 个。`--owner` 换由谁带，可以单独用 |
-| `crew direction F1 --ask <哪里想不通> --good <文件> --bad <文件>` * | 带一次成功和一次失败的录像去问用户 |
+    Init --> Apply
+    Apply -->|"协调会话直开"| Mode
+    Apply -->|"执行会话 / 负责人 (≤3 成员)"| SubApply --> Mode
+    Mode -->|"是"| AskRound --> Indep
+    Mode -->|"否 (默认共 2 轮)"| Indep
+    Indep --> Cross --> Sum --> More
+    More -->|"未讲透：--more 加一轮 (上限 5 轮，旧总结另存)"| Cross
+    More -->|"已讲透"| End
+```
 
-子会话用（命令前缀由开工包给出）：
-
-| 命令 | 作用 |
-|---|---|
-| `crew ask <问题>` | 登记 A 编号并向上级提问，然后停下等回复 |
-| `crew done` | 检查交付报告、「」原话和提交，通知上级 |
-| `crew new <ID>-D1 … --discuss`、`crew discuss <ID>-D1 …` | 向上级申请开讨论组；批准后再运行一次启动 |
-| `crew done <ID>-D1`、`crew discuss <ID>-D1 --more …`、`crew close <ID>-D1` | 交讨论总结、加轮（同上）、关闭自己开的讨论 |
-
-都能用：
-
-| 命令 | 作用 |
-|---|---|
-| `crew ask --user <问题> [--consent <同意句>]` | 登记一个要用户决定的问题（Q1…），`crew status` 置顶 |
-| `crew decide <用户原话> --scope <决定了什么> [--for Q1,…] [--no] [--card <ID>] [--case "F1 退回：交上来的是什么"]` | 把用户在自己窗口里说的决定逐字记进 `DECISIONS.md`（U1…）；回答登记过的问题时通知提问者；`--case` 把用户的评价连同当时交上来的东西记进那个方向的页；`--no` 表示没有同意（不同意或暂缓），不是回答登记过的问题时用 `--scope` 写没同意什么；原话要用引号括成一个参数；`--card` 把没在跑的任务卡里的 `U?` 填成这个编号，派出时自动带上（只有协调会话和这张卡的负责人能用） |
-| `crew decide --for Q1,… --as U3` | 问题早已在 U3 里答过：补挂上去，不新记一条（只有协调会话能用） |
-| `crew reply A1 "答复"` | 当前处理者答复普通提问。通知不确定可 `crew reply A1 --resend` |
-| `crew pending [ID]` | 当前或指定角色的待办 |
-| `crew judge J1` | 查单一议题的原件位置、复议与答复 |
-| `crew direction` | 方向总表，一个方向一行 |
-| `crew direction F1 --compare 猜2` | 核对相近旧证据和最近的用户判例 |
-| `crew send <coord\|up\|ID> <消息>` | 往对方窗口输入一行；`up` 是自己的上级；ID 是讨论组时发给全体成员 |
-| `crew status` | 待用户决定的问题、项目页提醒、任务和讨论组、窗口、积压消息、轮换建议一览 |
-| `crew rules` | 当前身份的规则卡 |
-| `crew table` | 从已关闭实验的交付报告重新生成实验总表里的程序块；没有总表的项目会提示怎么启用 |
-| `crew skills [平台] [--grep 关键词]` | 各平台已安装的技能 |
-
-## 讨论组示例
+最小示例（agy 的 effort 写在模型名后缀里，不另加 `/effort`）：
 
 ```bash
 crew new D1 "数据增强该用哪种方案" --discuss
-# 填写 tasks/D1.md：议题、主线对应、要产出
+# 填好 tasks/D1.md 的议题、主线对应、要产出
 crew discuss D1 --members codex:gpt-6.3-astra/max,claude:opus/high,agy:gemini-4-carbon-high
 ```
 
-- 成员写法是 `平台[:模型[/effort]]`。agy 的档位写在模型名后缀里（如 `gemini-4-carbon-high`），不要再加 `/effort`。
-- 默认 2 轮。议题卡“先定问法”写“是”的不写 `--rounds`：第 1 轮后停下，用 `--more "定下的问法"` 接着走 2 轮。
-- 发言结束后，发起讨论的会话收到 `[crew D1 总结]`，派一个没参加讨论的子 agent 按 `templates/discuss-summary.md` 写总结，并提炼自己要用的要点。参加辩论的成员不写总结，免得给自己做立场审计。
-- 看完觉得还没讲透：`crew discuss D1 --more "这一轮要讲清什么"` 再来一轮。旧总结另存，这一轮结束后重写。
-- 各轮发言在 `<协作目录>/discussions/D1/`。想追问某个观点，就去那个成员的窗口问。
-- 讨论组只出建议，不替你做决定。总结里有单独一节“需要用户决定的问题”。
+- 各轮发言保存在 `<协作目录>/discussions/D1/`；想追问某个观点可直接切去对应成员窗口。
+- 讨论组只出建议、不替你拍板，总结中单独列出“需要用户决定的问题”。
 
-## 实验总表（可选）
+---
 
-让“做过哪些实验”不靠谁记得补。三层：`EXPERIMENTS.md` 是一页总览，`experiments/<问题组>.md` 按问题分页，再往下是原来的交付报告。在协作目录里建一个 `EXPERIMENTS.md`（哪怕只有标题）就启用。
+## 进阶机制（按需展开）
 
-启用后：
-1. **开工先查表。** 每份开工包多一行：说“做过”或“没做过”之前先查总表，再翻报告核对。
-2. **任务卡标明是不是实验。** `crew new` 建的卡多一节“是不是实验”，写“是”或“不是”，空着不能 `spawn`。旧卡没有这一节的按“不是”处理，只提醒。
-3. **实验没填登记不算交付。** 报告开头多一节“实验登记”，六项：问题组、想回答什么、对象（模型、层、L 几、数据、种子数）、一句话结果、能信到哪、取代了谁。缺哪项 `crew done` 就说哪项，不让交付；被取代的编号不存在、两个实验没写范围就互相取代，也不让交付。问题组只能写现有分页，要新开就写“新开：组名”。
-4. **关闭时自动写表。** `crew close` 把登记写进对应分页的程序块，总览里列出新增的任务号。写了“取代了谁”的，旧行的任务格会加上 `【crew：T76 已被 T160 取代：范围】`。
+<details>
+<summary><b>1. 研究项目：方向追踪、叩门人与守门者（按需裁决）</b></summary>
 
-程序只写 `<!-- crew:begin … -->` 到 `<!-- crew:end -->` 之间的内容和上面那种标记，其余人工写的文字一字不动。改了报告的登记后运行 `crew table` 重新生成，同样的报告每次结果逐字节相同。正在重做或登记被改坏的实验，保留原来那行。写回前发现有人刚改过文件，会重读重算，不盖掉别人的内容。只要分页或总览和已关闭实验的报告对不上，`crew status` 就一直提醒，写齐才停。
+详细流程见 `references/coord-research.md` 与 `references/ideas.md`。
 
-总览里的名词、覆盖表、各组现状由人（或协调会话）维护，程序不改写。
+- **方向追踪（`directions/F1.md`）**：一件说不通的怪事一页（盯哪个数、当前猜测、试过什么、用户评价），全项目最多同时开启 3 个，其余排队；启停由用户决定（`--by U编号`）。所有实验与分析任务必须挂在某个方向上，写清正反两种结果各自触发什么动作，否则拒绝 `spawn`；`close` 时结果自动写入方向页。**同一方向连续两次无答案会自动锁死新派单**，会话必须挑一好一坏两份录像用 `crew direction F1 --ask … --good … --bad …` 请你定夺。`crew direction` 可单行总览所有方向。
+- **叩门人与守门者分离**：
+  - **叩门人（提想法）**：围绕项目目标循环“写问法 → 查文献排卡点表 → 从卡点提想法”。全项目常驻叩门人攒够 3 个未看想法即停下等待；各方向的叩门人按提案开只读任务，验收即关。新猜测可用 `crew direction F1 --compare 猜2` 对照已排除记录与用户判例。
+  - **守门者（判想法）**：协调者用 `crew spawn Ideas codex --readonly --judge` 派出，只判断不提想法（你在场由你判，你不在时可标“AI 代看”，你的“对/烦”原样记入判例供其学习）。通过 `crew judge` 登记议题、`--reply` 答复、`--again` 复议（AI 裁决不授予任何执行权限；换议题前轮换）。无待办时可用 `crew rotate Ideas --sleep R1` 休眠，有新裁决请求自动唤醒。
 
-## 协作目录
+</details>
 
-```
+<details>
+<summary><b>2. 保留任务，原位轮换会话（<code>crew rotate</code>）</b></summary>
+
+详细操作见 `references/coord-rotate.md`。当任务刚升任负责人写好路线、更换猜测，或 `crew status` 提示单实例上下文过长（试用提醒阈值：收发合计 ≥ 25、重写开工包或依据变更 ≥ 3、已关闭下级 ≥ 6，不会自动重启）时，可在保留原任务号、分支、授权、下级和方向归属的前提下原位换新对话（不增加交付轮次与实验尝试次数）：
+
+| 步骤 | 操作方 | 命令与核对事项 |
+|---|---|---|
+| 1. 发起 | 协调者或直属负责人 | `crew rotate T3` 取得轮换号（如 `R1`）；切换前可随时 `--cancel R1` |
+| 2. 交接 | 原会话 | 记好用户决定、更新路线与方向，写 1–20 行 `results/T3.progress.md`；确认无待写文件或后台作业后，带原开工包前缀运行 `crew rotate T3 --ready R1` 并停工 |
+| 3. 切换 | 上级 | 目视确认原窗口无草稿/弹窗/用户输入后，在另一 pane 运行 `crew rotate T3 --switch R1` 终止旧进程并原位拉起新会话（启动失败可幂等重试；仅原 pane 已消失且同窗有邻格时可加 `--same-window` 补建） |
+| 4. 接班 | 新会话 | 只读最新开工包与现状材料，带新前缀运行 `crew pending` 核对未决事项后执行 `crew rotate T3 --accept R1`，恢复消息投递 |
+
+- **实例隔离**：子会话命令须按开工包带齐 `CREW_INSTANCE`、`CREW_DIR`、`CREW_TASK`，用于拦截旧实例迟到的 `crew` 操作（不隔离进程直接写文件）。
+- **协调会话自轮换**：运行 `crew rotate coord` → 写好 `results/coord.progress.md` 后 `--ready R1` 并结束本轮 → 窗口空闲后 crew 自动清空对话（用户在打字会等待，你又开口会自动取消）→ 新会话 `--accept R1` 接班。若窗口已毁，在新窗口用 `crew init <协作目录> --pane %编号` 重新绑定。
+
+</details>
+
+<details>
+<summary><b>3. 实验总表（可选：创建 <code>EXPERIMENTS.md</code> 启用）</b></summary>
+
+详细规范见 `references/coord-research.md`。在协作目录创建 `EXPERIMENTS.md`（哪怕只有标题）即启用三层实验台账：`EXPERIMENTS.md` 一页总览 → `experiments/<问题组>.md` 分页 → 各任务交付报告（未创建的项目完全不受影响）。
+
+启用后的四条自动约束：
+1. **开工先查表**：开工包自动要求宣称“做过/没做过”前先查总表并翻原报告核对。
+2. **任务卡必填属性**：新卡增加“是不是实验”（填“是”或“不是”，留空禁止 `spawn`）。
+3. **缺项拒绝交付**：实验报告开头必须填齐六项“实验登记”（问题组、想回答什么、对象、一句话结果、能信到哪、取代了谁），缺项或取代编号矛盾时 `crew done` 直接拦截。
+4. **关闭自动写表**：`crew close` 自动更新对应分页与总览的 `<!-- crew:begin … -->` 程序块（人工文字分字不动），并在被取代的旧行标注 `【crew：T76 已被 T160 取代：范围】`。事后修改报告登记可运行 `crew table` 幂等重算；台账与报告不一致时 `crew status` 持续提醒。
+
+</details>
+
+---
+
+## 命令速查
+
+### 协调会话（标 `*` 的命令，路线负责人也可对自己的下级 `<负责人>-1…` 使用）
+
+| 命令 | 作用 |
+|---|---|
+| `crew init <协作目录> [--pane %编号] [--repo 仓库] [--base 分支] [--ledger 文件,…]` | 在当前 tmux 窗口登记协调会话；`--ledger` 登记外部决定记录供 `done` 核对原话 |
+| `crew new <ID> <标题> [--discuss]` * | 按模板新建任务卡（`--discuss` 为讨论组议题卡） |
+| `crew spawn <ID> <claude\|codex\|agy> [--readonly \| --dir 目录] [--gpu 0,1] [--allow U3,…] [--model 模型] [--effort 级别] [--lead \| --judge]` * | 校验任务卡、准备 worktree 并在新窗口启动子会话；`--allow` 指定携带的账本授权（未写时自动带 `decide --card` 绑定的条目，负责人给下级分 GPU 必写）；`--lead` 设为负责人；`--judge`（仅协调者配合 `--readonly`）设为守门者 |
+| `crew lead <ID> [--off]` | 将任务升为路线负责人，或撤销（下级与待批申请转回协调会话） |
+| `crew rotate coord` / `crew rotate <ID>` * | 协调会话自轮换，或保留任务在原 pane 轮换子会话（含 `--ready / --switch / --sleep / --accept / --cancel`） |
+| `crew rebrief <ID>` * | 按最新规则重写运行中任务的开工包，并通知其重读 |
+| `crew reopen <ID> <原因>` * | 打回交付，保存旧报告并将原因发回原窗口 |
+| `crew close <ID> [--keep-window] [--archive]` * | 关闭任务 pane、记录恢复命令、归档结论到 `results/INDEX.md`；`--archive` 将已结束路线从 `PROJECT.md` 移入 `history/routes.md` |
+| `crew discuss <ID> --members 平台[:模型[/effort]],… [--rounds 2]` | 启动多模型讨论组 |
+| `crew discuss <ID> --approve \| --reject <原因> \| --escalate <原因>` * | 批准、驳回下级的讨论组申请，或上报给协调会话 |
+| `crew discuss <ID> --more <本轮要求>` | 给讨论加一轮（上限 5 轮，完结后重写总结）；“先定问法”讨论首次调用用于下发定好的问法并继续走 2 轮 |
+| `crew direction new <名称>` * | 新建研究方向页（初始进入排队） |
+| `crew direction F1 --start\|--pause\|--stop --by U3 [--owner <ID>]` * | 凭用户决定编号启停或暂缓方向（最多同时跑 3 个）；`--owner` 变更负责人 |
+| `crew direction F1 --ask <卡点> --good <文件> --bad <文件>` * | 连续无果或卡住时，带一好一坏两份原始录像/日志登记问题请用户拍板 |
+
+### 子会话（命令前缀 `CREW_INSTANCE=… CREW_DIR=… CREW_TASK=…` 由开工包给出）
+
+| 命令 | 作用 |
+|---|---|
+| `crew ask <问题>` | 登记普通提问 `A1…` 并通知上级，随后停工等回复 |
+| `crew done` | 校验交付报告、`「」` 原话与 Git 提交，通知上级审查 |
+| `crew new <ID>-D1 <标题> --discuss`、`crew discuss <ID>-D1 …` | 向上级申请开讨论组（≤3 成员）；获批后再执行一次即启动 |
+| `crew done <ID>-D1`、`crew discuss <ID>-D1 --more …`、`crew close <ID>-D1` | 提交讨论总结、加轮、关闭自己发起的讨论组 |
+
+### 通用命令
+
+| 命令 | 作用 |
+|---|---|
+| `crew status` | 全局总览：待用户决定的问题（置顶）、项目页与总表提醒、方向、任务与讨论组、窗口状态、积压消息、轮换建议 |
+| `crew pending [ID]` | 查看当前身份或指定任务未处理的提问 `A`、用户问题 `Q`、交付、讨论审批、裁决 `J` 与方向 |
+| `crew ask --user <问题> [--consent <同意句>]` | 登记需用户拍板的问题 `Q1…`（`crew status` 置顶），可附写全范围的同意句 |
+| `crew decide <用户原话> --scope <范围> [--for Q1,…] [--no] [--card <ID>] [--case "F1 退回：内容"]` | 将用户原话逐字记入 `DECISIONS.md`（`U1…`）；`--for` 答复问题并通知提问者；`--no` 记不同意/暂缓；`--card` 将未启动任务卡中的 `U?` 填为该编号；`--case` 将用户评价记入方向页或 `cases.md` |
+| `crew decide --for Q1,… --as U3` | 将问题补挂到已有的 `U3` 决定上，不重复记账（仅协调会话可用） |
+| `crew reply A1 "答复"` / `--resend` | 答复普通提问并销项；通知中断时加 `--resend` 重送 |
+| `crew send <coord\|up\|ID> <消息>` | 向目标窗口发送一行消息（`up` 为直属上级；讨论组 ID 则广播给全体成员） |
+| `crew judge "问题｜原件路径"` / `crew judge J1` | 登记裁决请求 `J1…` 或查看详情（守门者用 `--reply` 答复，请求方用 `--again` 复议） |
+| `crew direction` / `crew direction F1 --compare 猜2` | 查看方向单行总表，或核对相近的已排除猜测与用户判例 |
+| `crew rules` | 输出当前身份的规则卡 |
+| `crew table` | 从已关闭实验的交付报告重新生成 `EXPERIMENTS.md` 及分页程序块 |
+| `crew skills [平台] [--grep 关键词]` | 查询各平台已安装的技能 |
+
+---
+
+## 协作目录结构
+
+```text
 <协作目录>/
-  crew.json            状态（tmux 会话、协调窗口、各任务及上级、讨论组、待决问题）
-  PROJECT.md           项目页：只写现状，公共各节 + 每条路线一节
-  DECISIONS.md         用户决定账本（crew decide 追加，U1、U2…）
-  directions/F1.md     一个方向一页：怪事、盯的数、猜的原因、试过什么、用户怎么说（不属于哪个方向的评价在 cases.md）
-  tasks/T1.md          任务卡（上级写）
-  tasks/T1.brief.md    开工包（spawn 生成）
-  results/INDEX.md     结论索引（crew close 追加）
-  history/routes.md    已结束路线的项目页小节（crew close --archive 移来；移之前的整页也留在 history/）
-  results/T1.md        交付报告；T1.progress.md 进度快照；T1.r1.md 打回前的上一轮报告
-  EXPERIMENTS.md       实验总表的总览（可选，建了才启用）；分页在 experiments/<问题组>.md
-  worktrees/T1/        任务 worktree（分支 crew/T1）
-  discussions/D1/      讨论组各轮发言 r1-A.md …，以及 summary.md
-  outbox/              待送消息；太长的消息全文在 messages/
-  rules/               每个会话的规则卡送到哪了
-  log.jsonl            所有消息和事件
+├── crew.json            运行状态（tmux 会话、窗口映射、层级归属、讨论组、待决问题）
+├── PROJECT.md           项目现状页：公共各节 + 每条路线一节（各自 ≤30 行）
+├── DECISIONS.md         用户决定账本（U1, U2…）
+├── tasks/               T1.md 任务卡 + T1.brief.md 生成的开工包
+├── worktrees/           T1/ 独立代码工作树（分支 crew/T1）
+├── results/             INDEX.md 结论索引；T1.md 交付报告；T1.progress.md 轮换快照；T1.r1.md 历史打回报告
+├── discussions/D1/      讨论组各轮发言 r1-A.md… 及 summary.md
+├── directions/          F1.md 研究方向页；cases.md 跨方向用户评价判例
+├── EXPERIMENTS.md       可选实验总表总览（分页在 experiments/<问题组>.md）
+├── history/             已归档路线的项目页小节（routes.md）与历史快照
+├── outbox/ & messages/  排队待投递消息与超长消息正文
+├── rules/               各会话规则卡投递进度
+└── log.jsonl            全量消息与事件日志
 ```
 
-协作目录建议放在代码仓库外面，比如 `<仓库>-crew`。
-
-## 配置模型
-
-`references/models.md` 是作者账号上的配置和经验。例如：
-- Codex 一律用 `gpt-6.3-astra`，写代码和审查用 ultra，讨论组里用 max；
-- 讨论 idea 优先用 agy `gemini-4-carbon-high`。
-
-你的账号能用的模型可能不一样：
-- 查 agy 的可用模型：`agy models`；
-- 查 Codex 的可用模型：看 Codex 的模型列表。
-
-把文件里的型号改成你自己的即可。协调会话派任务时按这个文件选型号；模型不可用时，它会报告原因，不会自动换型号。
+---
 
 ## 使用前须知
 
-- **子会话以免确认模式运行**（Claude `--dangerously-skip-permissions`、Codex `--dangerously-bypass-approvals-and-sandbox`、agy `--dangerously-skip-permissions`），能直接执行命令、改文件。
-- 默认禁止 push、下载、安装、训练、用 GPU、修改工作目录外的文件、修改全局配置。但这些**只是写在开工包里的文字约束**，靠模型自己遵守，没有工具拦截。只在你愿意让 agent 自主操作的机器和仓库上用。
-- 每开一个子会话或讨论组成员，都会消耗对应平台的额度。
+- **子会话默认以免确认模式运行**（Claude `--dangerously-skip-permissions`、Codex `--dangerously-bypass-approvals-and-sandbox`、agy `--dangerously-skip-permissions`），可直接改文件、跑命令。
+- 默认禁止 push、下载、安装、训练、用 GPU、改工作目录外文件与全局配置——但**这些只是开工包里的文字约束**，依赖模型自觉遵守，无底层沙箱拦截。请仅在允许 agent 自主操作的机器与仓库上使用。
+- 每启动一个子会话或讨论组成员，均会消耗对应平台的模型额度。
 
-## 文档
+---
 
-- `SKILL.md`：给 agent 看的使用规则（协调会话和子会话各自该做什么）。
-- `DESIGN.md`：设计思路、踩过的坑和实测记录。
-- `references/models.md`：平台、模型、effort 匹配表。
-- `references/coord-*.md`：协调会话按需读的手册，分别是讨论组、方向和实验总表、会话轮换。
-- `references/ideas.md`：提新想法的流程，叩门人和守门者都读。
-- `references/discuss.md`：执行会话和负责人自己开讨论组的步骤。
-- `templates/`：任务卡、开工包、规则卡、交付报告、讨论组的模板。
+## 文档导航与测试
 
-## 测试
-
-`npm test` 先跑单元测试 `test/*.test.mjs`，再由 `test/run.sh` 并行跑下面几项命令行自测：
-- 会话轮换自测 `test/rotation-probe.mjs` 通过 CLI 在隔离 tmux 里测试提问、交接、原位重试、同窗补建、裁决与唤醒。`npm test` 会传入对应检查参数。无参数运行只演示 tmux 机制。
-- 机制自测 `test/mechanics.sh`：用 `cat` 代替 agent，覆盖 spawn、done 检查、依据变更提醒、打回存档、接续、GPU 提醒、讨论组（协调会话发起和子会话发起）、路线负责人层级（升降、派下级、上报）、决定账本和原话核对、编号和授权、结论索引、归档已结束的路线、长消息上限、方向、规则卡重送、按角色分发约束、协调会话换新会话。单独运行时可以只跑一段：`test/mechanics.sh basic|discuss|question|subdiscuss|levels|numbers|grants|archive|direction|direction2|direction3|direction4|rules|roles|coord`；
-- 实验总表故障自测 `test/table-faults.sh`：写表时有人在改、关闭或写表中断、缺项混过去、取代关系矛盾；
-- 实验总表自测 `test/table.sh`：不启用时什么都不加、缺项不让交付、关闭写表、旧行标取代、重复生成逐字节相同、程序块损坏不影响关闭。
-
-改动 crew 后想确认没有总表的项目不受影响，运行 `test/same-without-table.sh <旧版本提交>`：新旧两版各跑同一套命令，逐字比较输出和协作目录里的文件。
-
-真实运行的端到端测试记录见 `DESIGN.md`。
+- **文档**：
+  - `SKILL.md`：给 agent 读的主规则（协调会话与子会话职责）。
+  - `references/`：按需加载的操作手册——模型匹配表（`models.md`）、讨论组（`coord-discuss.md` / `discuss.md`）、方向与实验总表（`coord-research.md`）、找新想法（`ideas.md`）、原位轮换（`coord-rotate.md`）。
+  - `templates/`：项目页、任务卡、开工包、规则卡、交付报告、讨论总结模板。
+  - `DESIGN.md`：设计取舍、踩坑记录与真实端到端实测归档。
+- **测试**：运行 `npm test` 会依次执行单元测试（`test/*.test.mjs`）及并行 CLI 自测（`test/rotation-probe.mjs` 轮换/唤醒探测、`test/mechanics.sh` 全机制模拟、`test/table.sh` 与 `test/table-faults.sh` 实验总表及故障注入）。修改代码后可用 `test/same-without-table.sh <旧提交>` 验证未启用实验总表的项目行为逐字兼容。
 
 ## 许可
 
