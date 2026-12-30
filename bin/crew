@@ -88,6 +88,7 @@ const USAGE = `用法: crew <命令>
          --case "[F<n> ]<继续|退回|换问法>：<当时交上来的是什么>"
                                   用户在评价交上来的东西时加上：和原话一起记进那个方向的页（不写 F<n> 就记进 directions/cases.md）
   decide --for Q<n>,… --as U<n>   问题早已在 U<n> 里答过：补挂上去，不新记一条（只有协调会话能用）
+  reply A<n> <答复>               明确答复普通提问。通知中断后可 reply A<n> --resend 重送
   send <coord|up|ID> <消息>       往对方窗口输入一行（up = 自己的上级；对方忙或在打字时排队重试；ID 是讨论组时发给全体成员）
   direction                       方向总表，一个方向一行：怪事、现在猜的原因、盯的数、试过几次
   direction new <名称>            建一页 directions/F<n>.md，先排队（这条和下面几条只有协调会话和路线负责人能用）
@@ -1199,6 +1200,9 @@ function closeTask(dir, id, keep) {
     const x = s.tasks[id];
     const t = { ...x };
     if (t.state === 'closed') return { t, resume: t.resume, again: true };
+    for (const a of Object.values(s.asks || {})) {
+      if (a.from === id && a.state === 'open') Object.assign(a, { state: 'closed', closedAt: nowIso() });
+    }
     const tried = t.group ? null : recordTry(dir, s, tx, id, t);
     const ways = t.role === 'lead' ? handOver(s, id) : [];
     Object.assign(x, { ...(hasTable(dir) && !x.group && x.state !== 'done' ? { undelivered: true } : {}), state: 'closed', closedAt: nowIso(), resume });
@@ -1795,7 +1799,7 @@ function cmdAsk(argv) {
     });
     log(dir, { type: 'ask', id, to, aid });
     console.log(`已登记 ${aid}，由 ${to} 处理`);
-    post(dir, to, `[crew ${id} 提问]`, `${text}｜${aid}`);
+    post(dir, to, `[crew ${id} 提问]`, `${text}｜crew reply ${aid} "答复"`);
     return;
   }
   return askUser(dir, st, id, text, opt.consent);
@@ -2060,6 +2064,33 @@ function cmdDone(argv) {
 
 // ---------- 命令：双方 ----------
 
+// 答复与通知分两步。答复一经持久化就可查询，重复运行不会再次通知。
+function cmdReply([aid, ...args]) {
+  const answer = args.join(' ').trim();
+  const resend = args.length === 1 && args[0] === '--resend';
+  if (!/^A\d+$/.test(aid) || !answer) die('用法: crew reply A<n> "答复" 或 crew reply A<n> --resend');
+  const dir = crewDir();
+  const by = me();
+  const reply = updateState(dir, (s) => {
+    const a = s.asks?.[aid];
+    if (!a) throw new Error(`没有普通提问 ${aid}，用户问题用 crew decide --for Q…`);
+    if (a.state === 'closed' || task(s, a.from).state === 'closed') throw new Error('提问任务已关闭');
+    if (parentOf(s, a.from) !== by) throw new Error(`只有当前处理者 ${parentOf(s, a.from)} 能答复 ${aid}`);
+    if (a.state === 'answered') {
+      if (resend) return a;
+      if (answer !== a.answer) throw new Error(`${aid} 已经答复，不能改写原答复`);
+      return null;
+    }
+    if (resend) throw new Error(`${aid} 尚未答复`);
+    Object.assign(a, { state: 'answered', answer, by, answeredAt: nowIso() });
+    return a;
+  });
+  if (!reply) { console.log(`${aid} 已答复，未重复通知。必要时 crew reply ${aid} --resend`); return; }
+  log(dir, { type: 'reply', aid, by, to: reply.from, resend });
+  post(dir, reply.from, `[crew ${by} 答复 ${aid}]`, reply.answer);
+  updateState(dir, s => { s.asks[aid].notifiedAt = nowIso(); });
+}
+
 function cmdSend(argv) {
   let [to, ...rest] = argv;
   if (!to) die('用法: crew send <coord|up|ID> <消息>');
@@ -2100,8 +2131,13 @@ function cmdStatus() {
   }
   const asks = Object.entries(st.asks || {}).filter(([, a]) => a.state === 'open');
   if (asks.length) {
-    console.log(`待上级答复（${asks.length}）：`);
+    console.log(`待上级答复（${asks.length}，crew reply A编号 "答复"）：`);
     for (const [k, a] of asks) console.log(`  ${k}（${a.from} → ${parentOf(st, a.from)}）：${a.text.replace(/\s+/g, ' ')}`);
+  }
+  for (const [k, a] of Object.entries(st.asks || {})) {
+    if (a.state === 'answered' && !a.notifiedAt && st.tasks[a.from]?.state !== 'closed') {
+      console.log(`${k} 已答复，通知结果未知。核实后可 crew reply ${k} --resend`);
+    }
   }
   if (Object.keys(st.directions || {}).length) console.log(`${allDirections(dir, st)}\n`);
   for (const w of projectWarnings(dir)) console.log(`提醒：${w}`);
@@ -2365,7 +2401,7 @@ function cmdDirection(argv) {
 const [cmd, ...rest] = process.argv.slice(2);
 const table = {
   init: cmdInit, new: cmdNew, spawn: cmdSpawn, lead: cmdLead, rebrief: cmdRebrief, reopen: cmdReopen, close: cmdClose,
-  discuss: cmdDiscuss, ask: cmdAsk, done: cmdDone, decide: cmdDecide, send: cmdSend, status: cmdStatus, table: cmdTable, direction: cmdDirection, skills: cmdSkills, _flush: cmdFlushDaemon,
+  discuss: cmdDiscuss, ask: cmdAsk, reply: cmdReply, done: cmdDone, decide: cmdDecide, send: cmdSend, status: cmdStatus, table: cmdTable, direction: cmdDirection, skills: cmdSkills, _flush: cmdFlushDaemon,
 };
 if (!cmd || cmd === 'help' || cmd === '-h' || cmd === '--help') { console.log(USAGE); process.exit(0); }
 if (!table[cmd]) die(`未知命令 ${cmd}\n\n${USAGE}`);

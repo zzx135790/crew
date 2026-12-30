@@ -16,7 +16,7 @@ const repo = path.join(tmp, 'repo');
 const env = { ...process.env, TMUX_TMPDIR: tmp, CREW_TEST_CLI: '1' };
 for (const k of ['TMUX', 'TMUX_PANE', 'CREW_TASK', 'CREW_DIR']) delete env[k];
 const run = (cmd, args, vars = {}) => execFileSync(cmd, args, {
-  cwd: tmp, env: { ...env, ...vars }, encoding: 'utf8', timeout: 20000,
+  cwd: tmp, env: { ...env, ...vars }, encoding: 'utf8', timeout: 20000, stdio: 'pipe',
 }).trim();
 const mux = (...args) => run('tmux', args);
 const crew = (task, ...args) => run(bin, args, {
@@ -85,6 +85,14 @@ async function probe() {
     assert.ok(status.includes(ask), '普通未答提问在送达后仍应出现在 status 中');
     assert.equal(state().asks.A1.to, 'T3');
     assert.equal(state().questions.Q1.state, 'open');
+    crew('T3', 'send', 'T3-1', '另一个问题');
+    assert.equal(state().asks.A1.state, 'open');
+    assert.throws(() => crew('T3-2', 'reply', 'A1', '无关'), /只有当前处理者/);
+    crew('T3', 'reply', 'A1', '原答复');
+    assert.match(crew('T3', 'reply', 'A1', '原答复'), /未重复通知/);
+    assert.throws(() => crew('T3', 'reply', 'A1', '另一答复'), /不能改写/);
+    assert.equal(state().asks.A1.answer, '原答复');
+    assert.ok(!crew(null, 'status').includes(ask));
     mux('kill-pane', '-t', pane);
     const long = '长问题'.repeat(400);
     await Promise.all([long, '并发提问'].map(text => promisify(execFile)(bin, ['ask', text], {
@@ -92,6 +100,11 @@ async function probe() {
     })));
     assert.deepEqual(new Set(Object.values(state().asks).map(a => a.text)), new Set([ask, long, '并发提问']));
     assert.equal(state().seq.A, 3);
+    crew(null, 'close', 'T3');
+    crew(null, 'reply', 'A2', '协调接管');
+    assert.equal(state().asks.A2.by, 'coord');
+    crew(null, 'close', 'T3-1');
+    assert.equal(state().asks.A3.state, 'closed');
     return;
   }
 
