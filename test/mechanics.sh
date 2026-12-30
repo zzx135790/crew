@@ -352,6 +352,7 @@ out=$(CREW_TASK=T9-D1-A "$CREW" discuss T9-D1-A-D1 --members codex,claude 2>&1) 
 grep -q '成员不能再开讨论' <<<"$out" || fail "递归提示: $out"
 out=$(CREW_TASK=T9 "$CREW" close T1 2>&1) && fail "执行会话不能关别的任务"
 CREW_TASK=T9-D1-A "$CREW" ask 背景是什么
+[[ $(dec "asks.A1.to") == '"T9"' ]] || fail "普通提问应登记在讨论发起人名下"
 grep -q '"to":"T9".*T9-D1-A 提问' "$(logx)" || fail "成员提问应发给发起者"
 DD9=$CREW_DIR/discussions/T9-D1
 if CREW_TASK=T9 "$CREW" done T9-D1 2>/dev/null; then fail "发言没结束不能交总结"; fi

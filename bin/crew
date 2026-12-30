@@ -70,7 +70,7 @@ const USAGE = `用法: crew <命令>
 路线负责人：对自己的下级（编号 <自己>-…）可以用 new、spawn、rebrief、reopen、close，批准它们的讨论申请。
 
 执行会话：
-  ask <问题>                      向上级提问（讨论组成员：问发起讨论的会话）
+  ask <问题>                      先登记普通提问 A…，再通知上级（讨论成员通知发起者）
   ask --user <问题> [--consent <同意句>]
                                   登记一个要用户决定的问题（crew status 置顶显示）；授权类问题附一句写全范围的同意句
   done                            检查交付报告、提交和报告里的「原话」，通知上级
@@ -1784,9 +1784,18 @@ function cmdAsk(argv) {
   const id = me();
   if (!opt.user) {
     if (id === 'coord') die('crew ask 是向上级提问，协调会话没有上级（转达消息用 crew send；问用户用 crew ask --user）');
-    const to = parentOf(st, id);
-    log(dir, { type: 'ask', id, to });
-    post(dir, to, `[crew ${id} 提问]`, text);
+    const { aid, to } = updateState(dir, (s) => {
+      if (task(s, id).state === 'closed') throw new Error(`${id} 已关闭`);
+      s.seq ||= {};
+      s.asks ||= {};
+      const aid = 'A' + (s.seq.A = (s.seq.A || 0) + 1);
+      const to = parentOf(s, id);
+      s.asks[aid] = { from: id, to, text, state: 'open', askedAt: nowIso() };
+      return { aid, to };
+    });
+    log(dir, { type: 'ask', id, to, aid });
+    console.log(`已登记 ${aid}，由 ${to} 处理`);
+    post(dir, to, `[crew ${id} 提问]`, `${text}｜${aid}`);
     return;
   }
   return askUser(dir, st, id, text, opt.consent);
@@ -2088,6 +2097,11 @@ function cmdStatus() {
     console.log(`待用户决定（${open.length}）：`);
     for (const [k, x] of open) console.log(`  ${k}（${x.from} 问，${new Date(x.askedAt).toLocaleString('sv-SE').slice(5, 16)}）：${x.text}${x.consent ? `｜同意句：${x.consent}` : ''}`);
     console.log('  回答后：crew decide "用户原话" --for Q编号\n');
+  }
+  const asks = Object.entries(st.asks || {}).filter(([, a]) => a.state === 'open');
+  if (asks.length) {
+    console.log(`待上级答复（${asks.length}）：`);
+    for (const [k, a] of asks) console.log(`  ${k}（${a.from} → ${parentOf(st, a.from)}）：${a.text.replace(/\s+/g, ' ')}`);
   }
   if (Object.keys(st.directions || {}).length) console.log(`${allDirections(dir, st)}\n`);
   for (const w of projectWarnings(dir)) console.log(`提醒：${w}`);
