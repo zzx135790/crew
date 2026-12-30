@@ -11,7 +11,7 @@ import {
   stripAnsi, inputText, boxEmpty, hasDialog, dialogClosableByEsc, isBusy, pickOption,
   sections, findSection, firstLine, cutSection,
 } from '../lib/text.mjs';
-import { buildCli, guardActor, instanceTag, guardTransition, prepareRotation, phases, rotationAt } from '../lib/lifecycle.mjs';
+import { buildCli, healthFor, healthLine, guardActor, instanceTag, guardTransition, prepareRotation, phases, rotationAt } from '../lib/lifecycle.mjs';
 import { listSkills } from '../lib/skills.mjs';
 import {
   LIMIT as DIR_LIMIT, MISSES, VERDICTS, TRIED, SAID, named, cardDirection, keepWay, sameWay, wayName, readPage, appendTo, caseLine, readOutcome, addTry, stateName, directionTable,
@@ -110,7 +110,7 @@ const USAGE = `用法: crew <命令>
   judge --again J编号 "理由"      原请求方就同一议题复议
   judge --reply J编号 "意见"      由总 idea 者独立答复，不产生授权
   pending [ID]                    查看当前身份或指定任务的交接待办
-  status                          待用户决定的问题、任务、窗口、积压消息一览
+  status                          待用户决定的问题、任务、窗口、积压消息和本次会话轮换建议
   table                           从已关闭实验的交付报告重新生成实验总表里的程序块（协作目录里有 EXPERIMENTS.md 才有用；
                                   crew close 会自动做，改了报告的“实验登记”之后手动跑一次）
   skills [claude|codex|agy] [--grep 关键词]
@@ -573,6 +573,11 @@ function target(st, to) {
   return { pane: t.pane, agent: t.agent };
 }
 
+function countEvent(s, id, event) {
+  const h = (id === 'coord' ? s.coord : s.tasks[id])?.health;
+  if (h) h[event]++;
+}
+
 const outbox = (dir, to) => path.join(dir, 'outbox', to);
 const REDRAW_MS = 3 * 60 * 1000; // 因为输入框有字排了这么久，就让对方重画一次；重画过还送不出去，隔这么久再画
 
@@ -617,6 +622,7 @@ function flush(dir, to) {
       typeLine(pane, agent, text);
       fs.unlinkSync(path.join(box, f));
       log(dir, { type: 'delivered', to, text });
+      updateState(dir, s => countEvent(s, to, 'received'));
       sent++;
       if (sent < files.length) sleep(1500);
     }
@@ -670,11 +676,12 @@ function post(dir, to, header, body) {
   const f = path.join(box, `${Date.now()}-${randomBytes(3).toString('hex')}.txt`);
   fs.writeFileSync(`${f}.tmp`, text);
   const publish = () => fs.renameSync(`${f}.tmp`, f);
-  if (cmd === 'send') {
-    try {
-      withLock(path.join(dir, '.state.lock'), () => { checkWriter(readState(dir)); publish(); });
-    } finally { fs.rmSync(`${f}.tmp`, { force: true }); }
-  } else publish();
+  try {
+    updateState(dir, (s, tx) => {
+      countEvent(s, me(), 'sent');
+      tx.commit.push(publish);
+    });
+  } finally { fs.rmSync(`${f}.tmp`, { force: true }); }
   log(dir, { type: 'queued', to, text });
   const r = flush(dir, to);
   if (r.left === 0) { console.log(`已送达 ${to}`); return; }
@@ -722,7 +729,7 @@ function cmdInit(argv) {
 
   if (fs.existsSync(statePath(dir))) {
     withMailbox(dir, 'coord', () => updateState(dir, (s) => {
-      s.session = session; s.coord = { pane, agent };
+      s.session = session; s.coord = { pane, agent, health: healthFor() };
       if (repo) s.repo = repo;
       if (opt.base) s.base = opt.base;
       if (ledgers) s.ledgers = ledgers;
@@ -732,7 +739,7 @@ function cmdInit(argv) {
     if (repo && !opt.base && spawnSync('git', ['-C', repo, 'rev-parse', '--verify', '--quiet', 'HEAD']).status !== 0)
       die(`${repo} 还没有任何提交，没法从它建 worktree。先提交一次再 init；或者用 --base <分支> 指定基线`);
     const base = opt.base || (repo ? git(repo, 'rev-parse', '--abbrev-ref', 'HEAD') : null);
-    const st = { version: 1, created: nowIso(), session, coord: { pane, agent }, repo, base, tasks: {}, ...(ledgers ? { ledgers } : {}) };
+    const st = { version: 1, created: nowIso(), session, coord: { pane, agent, health: healthFor() }, repo, base, tasks: {}, ...(ledgers ? { ledgers } : {}) };
     fs.writeFileSync(statePath(dir), JSON.stringify(st, null, 2) + '\n');
     console.log(`已建立协作目录 ${dir}\ntmux 会话 ${session}，协调窗口 ${pane}（${agent}）${repo ? `\n代码仓库 ${repo}，worktree 基线 ${base}` : ''}`);
   }
@@ -1011,6 +1018,7 @@ function cmdSpawn(argv) {
       card: cardPath, brief, report, progress, spawnedAt: nowIso(), parent, ...(role ? { role } : {}), allow,
       rounds: prev?.rounds || 0, starts, ...(oldCard ? {} : { way: keepWay(way) }), basis: basisOf(dir, route, cardPath, way, !!role), cardAtSpawn: fingerprint(cardPath), history,
     };
+    s.tasks[id].health = healthFor(s.tasks[id].basis);
     if (s.cardAllow) delete s.cardAllow[id];
     return { ...win, brief };
   });
@@ -1126,6 +1134,10 @@ function briefAgain(dir, s, id, tx) {
   const legacyAllow = !t.allow && fs.existsSync(t.brief) ? (read(t.brief).match(/^本任务特许（协调会话已获用户同意.*$/m) || [])[0] : null;
   writeBrief(dir, s, id, { ...t, parent: t.parent || 'coord', route, resume: '', legacyAllow }, tx);
   t.basis = basisOf(dir, route, t.card, wayOf(t), t.role === 'lead');
+  if (t.health) {
+    t.health.rebrief++;
+    observeBasis(t, t.basis);
+  }
   return t.brief;
 }
 
@@ -1393,6 +1405,7 @@ function acceptRotation(dir, id, key) {
       return { refresh: true };
     }
     t.basis = basisOf(dir, routeOf(s, id), t.card, wayOf(t), t.role === 'lead');
+    t.health = healthFor(t.basis);
     t.lastRotation = key;
     delete t.judged;
     t.instanceAt = nowIso();
@@ -1600,6 +1613,7 @@ function closeTask(dir, id, keep) {
     for (const a of Object.values(s.asks || {})) {
       if (a.from === id && a.state === 'open') Object.assign(a, { state: 'closed', closedAt: nowIso() });
     }
+    if (!t.group) countEvent(s, parentOf(s, id), 'closed');
     const tried = t.group ? null : recordTry(dir, s, tx, id, t);
     const ways = t.role === 'lead' ? handOver(s, id) : [];
     Object.assign(x, { ...(hasTable(dir) && !x.group && x.state !== 'done' ? { undelivered: true } : {}), state: 'closed', closedAt: nowIso(), resume });
@@ -2608,9 +2622,33 @@ function cmdPending(args) {
   if (!st.asks) console.log('旧版普通提问未登记，请对照 log.jsonl 核实未答事项。');
 }
 
+// 指纹变化才记一次。与判断“开工后改过”的 t.basis 分开，查询不替代重新交底。
+function observeBasis(t, next) {
+  if (JSON.stringify(t.health.seen) === JSON.stringify(next)) return;
+  t.health.changes++;
+  t.health.seen = next;
+}
+function observedState(dir) {
+  const s = readState(dir);
+  const live = t => t.health && !t.rotation && t.state !== 'closed';
+  const basis = (st, id, t) => basisOf(dir, routeOf(st, id), t.card, wayOf(t), t.role === 'lead');
+  const changed = Object.keys(s.tasks).filter(id => {
+    const t = s.tasks[id];
+    return live(t) && JSON.stringify(t.health.seen) !== JSON.stringify(basis(s, id, t));
+  });
+  if (!changed.length) return s;
+  return updateState(dir, state => {
+    for (const id of changed) {
+      const t = state.tasks[id];
+      if (t && live(t)) observeBasis(t, basis(state, id, t));
+    }
+    return state;
+  });
+}
+
 function cmdStatus() {
   const dir = crewDir();
-  const st = readState(dir);
+  const st = observedState(dir);
   const pending = (to) => {
     const box = outbox(dir, to);
     const n = fs.existsSync(box) ? fs.readdirSync(box).filter((f) => f.endsWith('.txt')).length : 0;
@@ -2643,6 +2681,7 @@ function cmdStatus() {
   for (const w of projectWarnings(dir)) console.log(`提醒：${w}`);
   if (hasTable(dir)) for (const w of tableWarnings(dir)) console.log(`提醒：${w}`);
   console.log(`协作目录 ${dir}\ntmux 会话 ${st.session}\n协调窗口 ${st.coord.pane}（${st.coord.agent}）${paneAlive(st.coord.pane) ? '' : ' 已不存在！请在新的协调窗口里重新 crew init'} ${pending('coord')}`);
+  if (st.coord.health) console.log(`  ${healthLine(st.coord.health, process.stdout.isTTY)}`);
   for (const [g, d] of Object.entries(st.discussions || {})) {
     if (d.phase === 'closed') continue;
     const waiting = d.phase === 'discuss' ? d.members.filter((m) => st.tasks[m].state !== 'closed' && !d.submitted.includes(m)) : [];
@@ -2661,6 +2700,7 @@ function cmdStatus() {
     if (t.rotation) console.log(`  ${id} · ${t.rotation.key} ${phases[t.rotation.phase]}${t.rotation.error ? '｜' + t.rotation.error : ''}`);
     const rank = t.role === 'lead' ? '负责人 ' : t.parent && t.parent !== 'coord' && !t.group ? `↳${t.parent} ` : '';
     console.log(`${id.padEnd(8)} ${t.agent.padEnd(6)} ${mdl.padEnd(14)} ${t.state.padEnd(7)} ${win.padEnd(6)} ${rank}${changed.length ? `${changed.join('、')}开工后改过 ` : ''}${pending(id)}${t.state === 'closed' ? ` 恢复：${t.resume}` : ''}`);
+    if (t.state !== 'closed' && t.health) console.log(`  ${healthLine(t.health, process.stdout.isTTY)}`);
   }
 }
 

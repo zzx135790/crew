@@ -160,17 +160,39 @@ async function probe() {
     return;
   }
   if (process.argv.includes('--check-gate')) {
+    const health = () => state().tasks.T3.health;
+    const base = health();
+    assert.equal(base.received, 3);
+    assert.equal(base.sent, 0);
+    const proj = path.join(dir, 'PROJECT.md');
+    for (let i = 1; i <= 3; i++) {
+      fs.appendFileSync(proj, '\n## 公共约束' + i + '\n测试');
+      crew(null, 'status');
+      crew(null, 'status');
+      assert.equal(health().changes, i);
+    }
+    assert.match(crew(null, 'status'), /建议轮换/);
+    crew(null, 'rebrief', 'T3');
+    assert.equal(health().rebrief, 1);
+    assert.equal(health().changes, 3);
+    crew('T3', 'close', 'T3-2');
+    assert.equal(health().closed, 1);
     assert.match(crew(null, 'rotate', 'T3'), /R1/);
     assert.match(crew(null, 'rotate', 'T3'), /未重复/);
     assert.throws(() => crew('T3', 'rotate', 'T3', '--ready', 'R1'), /交接现状/);
     fs.writeFileSync(state().tasks.T3.progress, '等待协作。');
     crew('T3', 'rotate', 'T3', '--ready', 'R1');
+    const received = health().received;
+    const sent = state().tasks['T3-1'].health.sent;
     assert.match(crew('T3-1', 'send', 'up', '拦住测试'), /交接中/);
+    assert.equal(health().received, received);
     assert.ok(!mux('capture-pane', '-p', '-t', pane).includes('拦住测试'));
     assert.throws(() => crew(null, 'close', 'T3'), /轮换/);
     assert.throws(() => crew('T3', 'send', 'up', '迟到'), /交接/);
     crew(null, 'rotate', 'T3', '--cancel', 'R1');
     assert.ok(mux('capture-pane', '-p', '-t', pane).includes('拦住测试'));
+    assert.equal(health().received, received + 2); // 业务消息和轮换取消各一次
+    assert.equal(state().tasks['T3-1'].health.sent, sent + 1);
     return;
   }
   if (process.argv.includes('--check-ask')) {
@@ -280,6 +302,7 @@ async function probe() {
     const idle = state();
     assert.throws(() => run(bin, ['rotate', 'T3', '--switch', 'R2'], { CREW_DIR: dir, CREW_TEST_CLI: 'fail' }), /启动失败/);
     assert.equal(state().tasks.T3.rotation.phase, 'failed');
+    assert.deepEqual(state().tasks.T3.health, idle.tasks.T3.health);
     assert.match(crew('T3-1', 'send', 'up', '失败期间'), /交接中/);
     assert.ok(!mux('capture-pane', '-p', '-t', pane).includes('失败期间'));
     assert.deepEqual(snapshot(), before);
@@ -308,9 +331,13 @@ async function probe() {
     assert.equal(state().tasks.T3.rotation.phase, 'waiting');
     assert.match(accept('R2'), /接管成功/);
     assert.match(accept('R2'), /未重复/);
+    assert.equal(state().tasks.T3.health.received, 2); // 接班后才投的提问、普通消息
+    assert.equal(state().tasks.T3.health.sent, 1); // 本次接班回执
     assert.ok(mux('capture-pane', '-p', '-t', pane).includes('失败期间'));
     assert.deepEqual(archive(), archived);
     for (const key of ['directions', 'discussions', 'questions', 'asks']) assert.deepEqual(state()[key], idle[key]);
+    // 唯一来自下级的变化是失败期间 T3-1 又发了一条消息。
+    idle.tasks['T3-1'].health.sent++;
     for (const id of ['T3-1', 'T3-2', 'T3-3']) assert.deepEqual(state().tasks[id], idle.tasks[id]);
     for (const key of ['parent', 'role', 'allow', 'branch', 'mode', 'workdir', 'starts', 'rounds', 'state', 'agent', 'model', 'effort']) assert.equal(next[key], prev[key]);
     report('crew rotate 原位重试及接班成功', { ...before, pids, briefLength: brief.length });
