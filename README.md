@@ -288,7 +288,7 @@ crew discuss D1 --members codex:gpt-6.3-astra/max,claude:opus/high,agy:gemini-4-
 ## 使用前须知
 
 - **子会话默认以免确认模式运行**（Claude `--dangerously-skip-permissions`、Codex `--dangerously-bypass-approvals-and-sandbox`、agy `--dangerously-skip-permissions`），可直接改文件、跑命令。
-- 默认禁止 push、下载、安装、训练、用 GPU、改工作目录外文件与全局配置——但**这些只是开工包里的文字约束**，依赖模型自觉遵守，无底层沙箱拦截。请仅在允许 agent 自主操作的机器与仓库上使用。
+- 默认禁止 push、下载、安装、训练、用 GPU、改工作目录外文件与全局配置、`tmux kill-server`——但**这些只是开工包里的文字约束**，依赖模型自觉遵守，无底层沙箱拦截。请仅在允许 agent 自主操作的机器与仓库上使用。
 - 每启动一个子会话或讨论组成员，均会消耗对应平台的模型额度。
 
 ---
@@ -300,7 +300,7 @@ crew discuss D1 --members codex:gpt-6.3-astra/max,claude:opus/high,agy:gemini-4-
   - `references/`：按需加载的操作手册——模型匹配表（`models.md`）、讨论组（`coord-discuss.md` / `discuss.md`）、方向与实验总表（`coord-research.md`）、找新想法（`ideas.md`）、原位轮换（`coord-rotate.md`）。
   - `templates/`：项目页、任务卡、开工包、规则卡、交付报告、讨论总结模板。
   - `DESIGN.md`：设计取舍、踩坑记录与真实端到端实测归档。
-- **测试**：运行 `npm test` 会依次执行单元测试（`test/*.test.mjs`）及并行 CLI 自测（`test/rotation-probe.mjs` 轮换/唤醒探测、`test/mechanics.sh` 全机制模拟、`test/table.sh` 与 `test/table-faults.sh` 实验总表及故障注入）。修改代码后可用 `test/same-without-table.sh <旧提交>` 验证未启用实验总表的项目行为逐字兼容。
+- **测试**：自测都在各自临时的 tmux 服务里跑，不碰你正在用的窗口。运行 `npm test` 会依次执行单元测试（`test/*.test.mjs`）及并行 CLI 自测（`test/rotation-probe.mjs` 轮换/唤醒探测、`test/mechanics.sh` 全机制模拟、`test/table.sh` 与 `test/table-faults.sh` 实验总表及故障注入）。修改代码后可用 `test/same-without-table.sh <旧提交>` 验证未启用实验总表的项目行为逐字兼容。
 
 ## 许可
 

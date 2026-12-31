@@ -847,6 +847,9 @@ function checkChildId(lead, id) {
   if (!id.startsWith(`${lead}-`) || /-D\d+(-[A-Z])?$/.test(id)) die(`你的下级任务编号要写成 ${lead}-1、${lead}-2…（不能以 -D<数字> 或 -D<数字>-<字母> 结尾，那是讨论和讨论成员的编号）`);
 }
 
+// 2026-12-31 事故：子会话只设 TMUX_TMPDIR 就跑 kill-server，关掉了用户的全部 tmux 会话
+const NO_KILL_SERVER = '不运行 `tmux kill-server`，不关不是自己建的 tmux 会话和窗口。要测 tmux，先 `unset TMUX TMUX_PANE`，再设 `TMUX_TMPDIR` 或用 `tmux -L <自己起的名字>`，收尾只 `kill-session` 自己建的；'
+  + '不 unset 的话 `TMUX_TMPDIR` 不起作用，命令会打到用户正在用的 tmux';
 function defaultForbid({ id, mode, workdir, dir, gpu, lead }) {
   const own = `${path.join(dir, 'results', `${id}.md`)} 和 ${path.join(dir, 'results', `${id}.progress.md`)}`;
   return [
@@ -865,6 +868,7 @@ function defaultForbid({ id, mode, workdir, dir, gpu, lead }) {
       ? `crew spawn / reopen / close / rebrief 只用于你的下级（编号 ${id}-…）；不用别的方式启动 agent 会话`
       : '不运行 crew spawn / reopen，也不用别的方式启动 agent 会话；crew discuss / close 只按开工包“讨论组”一节用于你自己发起的讨论',
     '不修改全局配置（~/.claude、~/.codex、~/.gemini、~/.agents、shell 配置等）',
+    NO_KILL_SERVER,
   ];
 }
 
@@ -2254,6 +2258,7 @@ function cmdDiscuss(argv) {
         '不修改 PROJECT.md、议题卡和其他成员的文件',
         '不启动其他 agent 会话，不运行 crew spawn / discuss / reopen / close',
         '不修改全局配置（~/.claude、~/.codex、~/.gemini、~/.agents、shell 配置等）',
+        NO_KILL_SERVER,
       ];
       fs.writeFileSync(brief, tpl('discuss-brief.md', {
         OPENING: tpl(askFirst ? 'discuss-open-question.md' : 'discuss-open.md', { GROUP: g, LETTER: letters[i], DDIR: ddir }),
