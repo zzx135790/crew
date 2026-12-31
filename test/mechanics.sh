@@ -7,9 +7,10 @@ ONLY=${1:-}
 case $ONLY in ''|basic|discuss|question|subdiscuss|levels|numbers|grants|archive|direction|direction2|direction3|direction4|rules|roles|coord) ;; *) echo "没有这一段: $ONLY"; exit 2;; esac
 part() { [[ -z $ONLY || $ONLY == "$1" ]]; }
 CREW="$(cd "$(dirname "$0")/.." && pwd)/bin/crew"
+source "$(dirname "${BASH_SOURCE[0]}")/tmux-isolate.sh"
 T=$(mktemp -d "${TMPDIR:-/tmp}/crew-mech.XXXXXX")
 S="crew-mech-$$"
-cleanup() { tmux kill-session -t "$S" 2>/dev/null || true; rm -rf "$T"; }
+cleanup() { tmux kill-session -t "$S" 2>/dev/null || true; rm -rf "$T" "$TMUX_TMPDIR"; }
 trap cleanup EXIT
 fail() { echo "FAIL: $*"; exit 1; }
 export CREW_TEST_CLI=1
@@ -23,7 +24,8 @@ printf -- '---\nname: demo-skill\ndescription: 测试用项目级技能\n---\n�
 git -C "$T/repo" add f.txt .agents
 git -C "$T/repo" -c user.name=t -c user.email=t@t commit -qm init
 
-tmux new-session -d -s "$S" -n coord -c "$T" cat
+tmux -f /dev/null new-session -d -s "$S" -n coord -c "$T" cat
+own_tmux "$S"
 P=$(tmux display -p -t "$S:coord" '#{pane_id}')
 TMUX_PANE=$P "$CREW" init "$T/crew" --repo "$T/repo" --agent other >/dev/null
 export CREW_DIR=$T/crew
@@ -57,6 +59,7 @@ card T1
 WT=$CREW_DIR/worktrees/T1
 [[ -d $WT ]] || fail worktree
 grep -q "CREW_TASK\|T1" "$CREW_DIR/tasks/T1.brief.md" || fail brief
+grep -q '^- 不运行 `tmux kill-server`' "$CREW_DIR/tasks/T1.brief.md" || fail "开工包应禁止 kill-server"
 if CREW_TASK=T1 "$CREW" done 2>/dev/null; then fail "空报告应被拒绝"; fi
 fill_report T1 第一轮结论
 echo b > "$WT/f.txt"
@@ -201,6 +204,7 @@ out=$("$CREW" discuss D1 --members 'agy:gemini-4-carbon-high/high,claude' 2>&1) 
 grep -q 'summary.md' "$CREW_DIR/tasks/D1-B.brief.md" && fail "成员开工包不应让成员写总结"
 out=$("$CREW" discuss D2 --members claude,codex --summary B 2>&1) && fail "--summary 应拒绝"
 grep -q "CREW_TASK=D1-C crew done" "$CREW_DIR/tasks/D1-C.brief.md" || fail "成员开工包前缀"
+grep -q '^- 不运行 `tmux kill-server`' "$CREW_DIR/tasks/D1-C.brief.md" || fail "成员开工包应禁止 kill-server"
 DD=$CREW_DIR/discussions/D1
 if CREW_TASK=D1-A "$CREW" done 2>/dev/null; then fail "没写发言应拒绝"; fi
 echo 观点A > "$DD/r1-A.md"

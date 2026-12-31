@@ -5,9 +5,10 @@
 set -euo pipefail
 OLD=${1:?用法：test/same-without-table.sh <旧版本提交>}
 PKG="$(cd "$(dirname "$0")/.." && pwd)"
+source "$(dirname "${BASH_SOURCE[0]}")/tmux-isolate.sh"
 T=$(mktemp -d "${TMPDIR:-/tmp}/crew-same.XXXXXX")
 S="crew-same-$$"
-cleanup() { for v in old new; do tmux kill-session -t "$S-$v" 2>/dev/null || true; done; if [[ -z ${KEEP:-} ]]; then rm -rf "$T"; else echo "保留 $T"; fi; }
+cleanup() { for v in old new; do tmux kill-session -t "$S-$v" 2>/dev/null || true; done; rm -rf "$TMUX_TMPDIR"; if [[ -z ${KEEP:-} ]]; then rm -rf "$T"; else echo "保留 $T"; fi; }
 trap cleanup EXIT
 export CREW_TEST_CLI=1
 unset CREW_TASK CREW_DIR CREW_INSTANCE CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID ANTIGRAVITY_CONVERSATION_ID
@@ -23,7 +24,7 @@ scenario() {   # scenario <old|new>
   git init -q "$W/repo"; git -C "$W/repo" checkout -q -b main
   echo a > "$W/repo/f.txt"; git -C "$W/repo" add f.txt; "${g[@]}" -C "$W/repo" commit -qm init
   mkdir "$W/work"
-  tmux new-session -d -s "$S-$v" -n coord -c "$W" cat
+  tmux -f /dev/null new-session -d -s "$S-$v" -n coord -c "$W" cat; own_tmux "$S-$v"
   P=$(tmux display -p -t "$S-$v:coord" '#{pane_id}')
   r() { local who=$1 c=0; shift; echo "\$ [$who] crew $*"; if [[ $who == coord ]]; then "$crew" "$@" 2>&1 || c=$?; else CREW_TASK=$who "$crew" "$@" 2>&1 || c=$?; fi; echo "→ $c"; }
   fillcard() { sed -i 's/^## \(目标\|主线对应\|只做\|不做\|完成标准\|停下来问\|议题\|要产出\)$/&\nx/; s/^## 方向$/&\n不涉及/' "$CREW_DIR/tasks/$1.md"; }

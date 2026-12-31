@@ -1,16 +1,18 @@
 # 实验总表两份自测共用的准备（被 source，不单独运行）：独立临时目录和 tmux 会话，cat 代替 agent，建卡填报告的小函数。
 set -euo pipefail
 CREW="$(cd "$(dirname "$0")/.." && pwd)/bin/crew"
+source "$(dirname "${BASH_SOURCE[0]}")/tmux-isolate.sh"
 T=$(mktemp -d "${TMPDIR:-/tmp}/crew-table.XXXXXX")
 S="crew-table-$$"
-cleanup() { tmux kill-session -t "$S" 2>/dev/null || true; rm -rf "$T"; }
+cleanup() { tmux kill-session -t "$S" 2>/dev/null || true; rm -rf "$T" "$TMUX_TMPDIR"; }
 trap cleanup EXIT
 fail() { echo "FAIL: $*"; exit 1; }
 export CREW_TEST_CLI=1
 unset CREW_TASK CREW_DIR CREW_INSTANCE CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID ANTIGRAVITY_CONVERSATION_ID
 
 mkdir "$T/work"
-tmux new-session -d -s "$S" -n coord -c "$T" cat
+tmux -f /dev/null new-session -d -s "$S" -n coord -c "$T" cat
+own_tmux "$S"
 P=$(tmux display -p -t "$S:coord" '#{pane_id}')
 TMUX_PANE=$P "$CREW" init "$T/crew" --agent other >/dev/null
 export CREW_DIR=$T/crew
