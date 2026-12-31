@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # crew 机制自测：用 cat 代替真实 agent（CREW_TEST_CLI=1），不消耗任何模型额度。
 # 覆盖：spawn / done / 依据变更提醒 / reopen 保留上一轮报告 / close / 接续 spawn / GPU 重叠提醒 / 讨论组（协调会话发起、执行会话发起）/ 路线负责人层级 / 决定账本与原话核对 / 结论索引。
-# 用法：test/mechanics.sh [basic|discuss|question|subdiscuss|levels|numbers|grants|archive|direction|direction2|direction3|direction4|rules|roles|coord]；不带参数按顺序全跑。各段互不依赖，npm test 用 test/run.sh 并行跑。
+# 用法：test/mechanics.sh [basic|discuss|question|subdiscuss|levels|numbers|grants|archive|direction|direction2|direction3|direction4|rules|roles|coord|names]；不带参数按顺序全跑。各段互不依赖，npm test 用 test/run.sh 并行跑。
 set -euo pipefail
 ONLY=${1:-}
-case $ONLY in ''|basic|discuss|question|subdiscuss|levels|numbers|grants|archive|direction|direction2|direction3|direction4|rules|roles|coord) ;; *) echo "没有这一段: $ONLY"; exit 2;; esac
+case $ONLY in ''|basic|discuss|question|subdiscuss|levels|numbers|grants|archive|direction|direction2|direction3|direction4|rules|roles|coord|names) ;; *) echo "没有这一段: $ONLY"; exit 2;; esac
 part() { [[ -z $ONLY || $ONLY == "$1" ]]; }
 CREW="$(cd "$(dirname "$0")/.." && pwd)/bin/crew"
 T=$(mktemp -d "${TMPDIR:-/tmp}/crew-mech.XXXXXX")
@@ -1284,5 +1284,51 @@ until_ seen '新一轮对话' || fail "应说明取消原因"
 co new rotate coord; co new rotate coord --cancel R4; is 无 || fail 取消
 co new rotate coord; "$CREW" init "$CREW_DIR" --pane "$P" --agent claude >/dev/null; is 无 || fail "重新绑定应清掉轮换"
 echo "协调会话换会话: 通过"
+fi
+
+if part names; then
+# 窗口名“任务号-短名”
+B=$CREW_DIR/tasks
+wname() { tmux -u display -p -t "$(dec "tasks['$1'].pane" | tr -d '"')" '#{window_name}'; }
+is() { [[ $(wname "$1") == "$2" ]] || fail "$1 的窗口应叫 $2，实际 $(wname "$1")"; }
+row() { "$CREW" status > "$T/st"; grep -q "^$1  *$2 " "$T/st" || fail "status 里 $1 应写 $2: $(grep "^$1 " "$T/st")"; }
+named() { sed -i "s/^## 窗口名（可选）\$/&\n$2/" "$B/$1.md"; }
+# 1. 卡里写了用卡里的，会让 tmux 认错的字符去掉；没写取标题；不写平台
+card N1; named N1 '“审: 读出.代码”'; "$CREW" spawn N1 codex --readonly > "$T/o"; is N1 N1-审读出代码; row N1 审读出代码
+"$CREW" new N2 '审 N1：折角的代码' >/dev/null; sed -i 's/^## \(目标\|主线对应\|只做\|不做\|完成标准\|停下来问\)$/&\nx/; s/^## 方向$/&\n不涉及/' "$B/N2.md"
+"$CREW" spawn N2 claude --readonly >/dev/null; is N2 N2-审N1; row N2 审N1
+card N3; sed -i '1s/.*/# N3：……/' "$B/N3.md"; "$CREW" spawn N3 claude --readonly >/dev/null || fail "取不出短名也不应拦"; is N3 N3
+# 2. 打印的“看它”命令原样粘贴就能用，改名以后也一样
+look=$(sed -n 's/.*\(tmux select-window -t [^；）]*\).*/\1/p' "$T/o"); [[ -n $look ]] || fail "应打印看它的命令: $(cat "$T/o")"
+bash -c "$look"; [[ $(tmux -u display -p -t "$S:" '#{window_name}') == N1-审读出代码 ]] || fail "“看它”命令没切到 N1"
+# 3. 中途改名：上级和自己能改，别人不能；非 UTF-8 环境也不会变成下划线；空的、太长的
+CREW_TASK=N1 "$CREW" name N1 '改 "读出": 代码' >/dev/null; is N1 N1-改读出代码; row N1 改读出代码
+LC_ALL=C LANG=C "$CREW" name N1 写判据 >/dev/null; is N1 N1-写判据; LC_ALL=C LANG=C "$CREW" status | grep -q '^N1  *写判据 ' || fail "LC_ALL=C 时 status 的短名不对"
+CREW_TASK=N2 "$CREW" name N1 乱改 2>/dev/null && fail "别的任务不能改"; "$CREW" name N1 '：“”.' 2>/dev/null && fail "没有能用的字应报错"; is N1 N1-写判据
+"$CREW" name N1 '#(touch '"$T"'/bad)#{pane_id}' >/dev/null; [[ ! -e $T/bad && $(wname N1) != *[#%{]* ]] || fail "短名不能被 tmux 当格式"
+"$CREW" name N1 一二三四五六七八 | grep -q '超过 6 个汉字' || fail "太长应说明"; bash -c "$look"; [[ $(tmux display -p -t "$S:" '#{window_id}') == "$(dec tasks.N1.window | tr -d '"')" ]] || fail "改名后“看它”命令应仍有效"
+"$CREW" name N1 >/dev/null; is N1 N1-审读出代码
+# 4. 改名不影响收消息和关闭；用户手工改的名，status 照窗口写
+"$CREW" name N1 写判据 >/dev/null; "$CREW" send N1 你好 | grep -q 已送达 || fail "改名后应照常收消息"
+tmux rename-window -t "$(dec tasks.N2.window | tr -d '"')" N2-手工改的; row N2 手工改的
+# 5. 关了再接续：卡没改就沿用改过的名，卡改了用卡上的；关着时也能先改
+"$CREW" close N1 >/dev/null; tmux -u list-windows -t "$S" -F '#W' | grep -q '^N1-' && fail "改名后应能关掉窗口"; row N1 写判据
+"$CREW" spawn N1 codex --readonly >/dev/null; is N1 N1-写判据; "$CREW" close N1 >/dev/null
+sed -i 's/^“审: 读出.代码”$/跑实验/' "$B/N1.md"; "$CREW" spawn N1 codex --readonly >/dev/null; is N1 N1-跑实验; "$CREW" close N1 >/dev/null
+"$CREW" name N1 先定名 | grep -q 先记下 || fail "没窗口应说明"; "$CREW" spawn N1 claude --readonly >/dev/null; is N1 N1-先定名
+# 6. 改这个功能之前启动的任务：没有登记短名，窗口是旧名字
+node -e 'const f=process.argv[1],fs=require("fs"),s=JSON.parse(fs.readFileSync(f));for(const k of ["short","cardShort","binding"])delete s.tasks.N2[k];fs.writeFileSync(f,JSON.stringify(s))' "$CREW_DIR/crew.json"
+W2=$(dec tasks.N2.window | tr -d '"'); tmux set-option -wu -t "$W2" @crew_window; tmux rename-window -t "$W2" N2-claude; row N2 claude
+"$CREW" name N2 >/dev/null; is N2 N2-审N1; row N2 审N1
+# 编号被别的窗口占了：不改别人的窗口
+tmux rename-window -t "$W2" 别人的; "$CREW" name N2 新名 | grep -q 先记下 || fail "认不准的窗口不应改名"; is N2 别人的
+# 7. 讨论组：成员用议题卡的短名，用讨论编号一起改
+"$CREW" new ND 用哪种头 --discuss >/dev/null; sed -i 's/^## \(议题\|主线对应\|要产出\)$/&\nx/' "$B/ND.md"; named ND 选哪种头
+"$CREW" discuss ND --members claude,agy | grep -q 'ND-A-选哪种头' || fail "讨论启动应报窗口名"; is ND-A ND-A-选哪种头; is ND-B ND-B-选哪种头
+"$CREW" name ND 比两种头 >/dev/null; is ND-A ND-A-比两种头; is ND-B ND-B-比两种头; row ND-B 比两种头
+"$CREW" name ND >/dev/null; is ND-A ND-A-选哪种头
+# 以前关掉的成员没登记短名：从议题卡标题取，不把讨论编号当名字
+"$CREW" close ND >/dev/null; sed -i '/^选哪种头$/d' "$B/ND.md"
+node -e 'const f=process.argv[1],fs=require("fs"),s=JSON.parse(fs.readFileSync(f));for(const k of ["short","cardShort"])delete s.tasks["ND-A"][k];fs.writeFileSync(f,JSON.stringify(s))' "$CREW_DIR/crew.json"; row ND-A 用哪种头
 fi
 echo "mechanics${ONLY:+ $ONLY}: 全部通过"

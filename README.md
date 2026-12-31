@@ -12,11 +12,11 @@
 
 ```text
 tmux 会话 myproj
-├── 窗口 0  coord        协调会话：和你对话、管全局、记账、审查与合入，自己不动手
-├── 窗口 1  T1-codex     执行任务：在独立 git worktree (crew/T1) 里写代码
-├── 窗口 2  T2-claude    路线负责人：主持一条技术路线，与你讨论、派下级、审交付
-├── 窗口 3  T2-1-codex   T2 的下级：提问与交付直接发给 T2
-└── 窗口 4  D1-A …       讨论组成员：多个不同模型在只读窗口里匿名辩论
+├── 窗口 0  coord           协调会话：和你对话、管全局、记账、审查与合入，自己不动手
+├── 窗口 1  T1-写读出代码   执行任务：在独立 git worktree (crew/T1) 里写代码
+├── 窗口 2  T2-提想法       路线负责人：主持一条技术路线，与你讨论、派下级、审交付
+├── 窗口 3  T2-1-找论文     T2 的下级：提问与交付直接发给 T2
+└── 窗口 4  D1-A-选哪种头   讨论组成员：多个不同模型在只读窗口里匿名辩论
 ```
 
 ```mermaid
@@ -226,6 +226,7 @@ crew discuss D1 --members codex:gpt-6.3-astra/max,claude:opus/high,agy:gemini-4-
 | `crew lead <ID> [--off]` | 将任务升为路线负责人，或撤销（下级与待批申请转回协调会话） |
 | `crew rotate coord` / `crew rotate <ID>` * | 协调会话自轮换，或保留任务在原 pane 轮换子会话（含 `--ready / --switch / --sleep / --accept / --cancel`） |
 | `crew rebrief <ID>` * | 按最新规则重写运行中任务的开工包，并通知其重读 |
+| `crew name <ID> [短名]` * | 改窗口名里的短名（窗口叫“任务号-短名”，2 到 6 个汉字，说它在做什么）；不写短名就按任务卡的“窗口名”或标题重取。任务自己也能改自己的，讨论组编号则全体成员一起改 |
 | `crew reopen <ID> <原因>` * | 打回交付，保存旧报告并将原因发回原窗口 |
 | `crew close <ID> [--keep-window] [--archive]` * | 关闭任务 pane、记录恢复命令、归档结论到 `results/INDEX.md`；`--archive` 将已结束路线从 `PROJECT.md` 移入 `history/routes.md` |
 | `crew discuss <ID> --members 平台[:模型[/effort]],… [--rounds 2]` | 启动多模型讨论组 |
@@ -248,7 +249,7 @@ crew discuss D1 --members codex:gpt-6.3-astra/max,claude:opus/high,agy:gemini-4-
 
 | 命令 | 作用 |
 |---|---|
-| `crew status` | 全局总览：待用户决定的问题（置顶）、项目页与总表提醒、方向、任务与讨论组、窗口状态、积压消息、轮换建议 |
+| `crew status` | 全局总览：待用户决定的问题（置顶）、项目页与总表提醒、方向、任务（带窗口短名）与讨论组、窗口状态、积压消息、轮换建议 |
 | `crew pending [ID]` | 查看当前身份或指定任务未处理的提问 `A`、用户问题 `Q`、交付、讨论审批、裁决 `J` 与方向 |
 | `crew ask --user <问题> [--consent <同意句>]` | 登记需用户拍板的问题 `Q1…`（`crew status` 置顶），可附写全范围的同意句 |
 | `crew decide <用户原话> --scope <范围> [--for Q1,…] [--no] [--card <ID>] [--case "F1 退回：内容"]` | 将用户原话逐字记入 `DECISIONS.md`（`U1…`）；`--for` 答复问题并通知提问者；`--no` 记不同意/暂缓；`--card` 将未启动任务卡中的 `U?` 填为该编号；`--case` 将用户评价记入方向页或 `cases.md` |

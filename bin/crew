@@ -19,6 +19,7 @@ import { sessionOf, due, markFresh, boundSession, platformHelper } from '../lib/
 import {
   LIMIT as DIR_LIMIT, MISSES, VERDICTS, TRIED, SAID, named, cardDirection, keepWay, sameWay, wayName, readPage, appendTo, caseLine, relatedGuesses, linkedCases, readOutcome, addTry, stateName, directionTable,
 } from '../lib/direction.mjs';
+import { clean, shorten, nameFromCard, windowName, pad } from '../lib/winname.mjs';
 import { FIELDS, experimentFlag, readRecord, linksOf, cycleOf, dropCycles, hasTaskRow, build as buildTable } from '../lib/table.mjs';
 
 const BIN = fileURLToPath(import.meta.url);
@@ -69,6 +70,8 @@ const USAGE = `用法: crew <命令>
                                   新会话 --accept R编号 接管。接管前都可以 --cancel R编号
   rebrief <ID>                    按当前规则重写开工包，通知会话重读（长期会话用）
   reopen <ID> <原因>              打回：把原因发回原窗口，状态改回 running
+  name <ID> [短名]                改窗口名里的短名（2 到 6 个汉字，说它在做什么）；不写短名就按任务卡重取。任务自己也能改自己的；
+                                  ID 是讨论组时全体成员一起改
   close <ID> [--keep-window] [--archive]
                                   收尾：关任务 pane，记下恢复命令，结论追加到 results/INDEX.md（ID 是讨论组时关闭全部成员），结果记进它的方向页；
                                   --archive：路线结束了，把项目页“路线 <ID>”一节原样移到 history/routes.md（已关闭的也能用）
@@ -81,7 +84,7 @@ const USAGE = `用法: crew <命令>
                                   发起者加一轮（总共最多 5 轮）：发言中就把总轮数加一；已在总结或已完成就重开一轮，之后重写总结；
                                   先定问法的讨论，第 1 轮后用它把定下的问法发给成员，再走 2 轮
 
-路线负责人：对自己的下级（编号 <自己>-…）可以用 new、spawn、rebrief、reopen、close，批准它们的讨论申请。
+路线负责人：对自己的下级（编号 <自己>-…）可以用 new、spawn、name、rebrief、reopen、close，批准它们的讨论申请。
 
 执行会话：
   ask <问题>                      先登记普通提问 A…，再通知上级（讨论成员通知发起者）
@@ -117,7 +120,7 @@ const USAGE = `用法: crew <命令>
   judge --reply J编号 "意见"      由守门者独立答复，不产生授权
   pending [ID]                    查看当前身份或指定任务的交接待办
   rules                           当前身份的规则卡。会话压缩过上下文后，crew 会在它下一条命令后面自动附上
-  status                          待用户决定的问题、任务、窗口、积压消息和本次会话轮换建议
+  status                          待用户决定的问题、任务（编号后面是窗口的短名）、窗口、积压消息和本次会话轮换建议
   table                           从已关闭实验的交付报告重新生成实验总表里的程序块（协作目录里有 EXPERIMENTS.md 才有用；
                                   crew close 会自动做，改了报告的“实验登记”之后手动跑一次）
   skills [claude|codex|agy] [--grep 关键词]
@@ -903,7 +906,7 @@ function launchCommand({ dir, id, agent, model, effort, workdir, first, gpu, ins
 function launch(st, spec) {
   const { id, agent, workdir } = spec;
   const { shell, sid } = launchCommand(spec);
-  const winName = `${id}-${agent}`;
+  const winName = windowName(id, spec.short);
   const [pane, window] = tmux('new-window', '-d', '-t', `${st.session}:`, '-n', winName, '-c', workdir,
     '-P', '-F', '#{pane_id} #{window_id}', shell).split(' ');
   try {
@@ -916,6 +919,44 @@ function launch(st, spec) {
     throw e;
   }
 }
+// 任务卡给的短名。short 是现在用的，cardShort 是定名时卡上的：卡没改过，crew name 改的名字在接续时保留
+const cardShort = (t, id) => (fs.existsSync(t.card) ? nameFromCard(read(t.card), t.group || id) : '');
+function listWindows() {
+  let out;
+  try { out = tmux('-u', 'list-windows', '-a', '-F', '#{window_id} #{@crew_window} #{window_name}'); } catch { return []; } // -u：语言环境不是 UTF-8 时汉字会变成下划线
+  return out.split('\n').map((l) => l.match(/^(@\d+) (\S*) (.*)$/)).filter(Boolean).map(([, window, tag, name]) => ({ window, tag, name }));
+}
+// 靠 crew 打在窗口上的标记找，不靠名字；旧任务没有标记，只认编号对得上、名字以任务号开头的
+const windowOf = (windows, t, id) => windows.find((w) => (t.binding?.tag ? w.tag === t.binding.tag
+  : !w.tag && w.window === t.window && (w.name === id || w.name.startsWith(`${id}-`))));
+
+function cmdName(argv) {
+  const g = checkId(argv[0]);
+  const typed = argv.slice(1).join(' ').trim();
+  if (typed && !clean(typed)) die(`“${typed}”里没有能当窗口名的字`);
+  const dir = crewDir();
+  const who = me();
+  const done = updateState(dir, (s, tx) => {
+    const windows = listWindows();
+    return (s.discussions?.[g]?.members || [g]).map((id) => {
+      const t = task(s, id);
+      if (!['coord', id, parentOf(s, id)].includes(who)) throw new Error(`只有协调会话、${id} 的上级和它自己能改它的窗口名`);
+      t.cardShort = cardShort(t, id);
+      t.short = typed ? shorten(clean(typed)) : t.cardShort;
+      const name = windowName(id, t.short);
+      const w = t.state === 'closed' ? null : windowOf(windows, t, id);
+      if (w && w.name !== name) {
+        tx.undo.push(() => tmux('rename-window', '-t', w.window, w.name));
+        tmux('rename-window', '-t', w.window, name);
+      }
+      return { id, name, short: t.short, found: !!w };
+    });
+  });
+  log(dir, { type: 'name', id: g, short: done[0].short, by: who });
+  for (const x of done) console.log(x.found ? `${x.id} 的窗口现在叫 ${x.name}` : `${x.id} 没有开着的窗口，名字先记下：${x.name}`);
+  if (typed && done[0].short !== typed) console.log(`“${typed}”里有 tmux 会认错的字符，或超过 6 个汉字，改成了“${done[0].short}”。`);
+}
+
 const startupNote = (pane, spec) => {
   if (process.env.CREW_TEST_CLI) return '已启动（测试模式）';
   const note = handleStartup(pane);
@@ -1068,7 +1109,9 @@ function cmdSpawn(argv) {
     }
     const brief = writeBrief(dir, s, id, info, tx);
     const first = `[crew 开工] 你是 crew 任务 ${id} 的${role ? '路线负责人' : '执行会话'}。先完整读取 ${brief} ，然后严格按其中的步骤执行。（这一行是 crew 发的，不是用户说的话）`;
-    const win = launch(s, { dir, id, instance, agent, model: opt.model, effort: opt.effort, workdir, first, gpu: opt.gpu });
+    const fromCard = nameFromCard(read(cardPath), id);
+    const short = now?.cardShort === fromCard ? now.short : fromCard;
+    const win = launch(s, { dir, id, short, instance, agent, model: opt.model, effort: opt.effort, workdir, first, gpu: opt.gpu });
     const { pane, window, sid } = win;
     tx.undo.push(() => tmux('kill-pane', '-t', pane));
     const history = prev ? [...(prev.history || []), {
@@ -1076,7 +1119,7 @@ function cmdSpawn(argv) {
     }] : [];
     s.tasks[id] = {
       instance, ...(prev?.strictInstance ? { strictInstance: true } : {}),
-      agent, state: 'running', pane, window, binding: win.binding, mode, workdir, branch, base: st.base,
+      agent, state: 'running', pane, window, short, cardShort: fromCard, binding: win.binding, mode, workdir, branch, base: st.base,
       gpu: opt.gpu || null, model: opt.model || null, effort: opt.effort || null, sessionId: sid,
       card: cardPath, brief, report, progress, spawnedAt: nowIso(), parent, ...(role ? { role } : {}), allow,
       rounds: prev?.rounds || 0, starts, ...(oldCard ? {} : { way: keepWay(way) }), basis: basisOf(dir, route, cardPath, way, !!role), cardAtSpawn: fingerprint(cardPath), history,
@@ -1087,7 +1130,7 @@ function cmdSpawn(argv) {
   });
   let started;
   try { started = go(); } catch (e) { if (!prev) undoTree(); throw e; }
-  const { pane, winName, brief, left } = started;
+  const { pane, window, winName, brief, left } = started;
   log(dir, { type: 'spawn', id, agent, pane, workdir, branch, parent, role, by: who });
   const note = startupNote(pane, { agent, model: opt.model, effort: opt.effort });
   const warn = projectWarnings(dir);
@@ -1099,7 +1142,7 @@ function cmdSpawn(argv) {
   提醒：项目页还没有“## 路线 ${id}：名称”一节；加上之后由 ${id} 维护${fs.existsSync(routesFile(dir)) && new RegExp(`^## 路线\\s*${id}(?![A-Za-z0-9_-])`, 'm').test(read(routesFile(dir))) ? `（上次归档的在 ${routesFile(dir)}）` : ''}` : ''}${flag === null ? `
   提醒：任务卡没有“## 是不是实验”一节，按不是处理，不会写进实验总表；是实验就补上这一节写“是”，再 crew rebrief ${id}` : ''}${oldCard ? `
   提醒：任务卡没有“## 方向”一节，结果不会记进任何方向。是做实验、分析结果的任务，就照 ${path.join(PKG, 'templates', 'task.md')} 补上，再 crew rebrief ${id}` : ''}
-  窗口  ${st.session}:${winName}（看它：Ctrl-b w 选择，或 tmux select-window -t ${q(`${st.session}:${winName}`)}）
+  窗口  ${st.session}:${winName}（看它：Ctrl-b w 选择，或 tmux select-window -t ${q(window)}；改名用 crew name ${id} 短名）
   目录  ${workdir}${branch ? `（分支 ${branch}）` : ''}${grants}${left.length ? `\n  硬约束 没抄给别的角色的小节：${left.join('、')}` : ''}
   开工包 ${brief}
   子会话读完文件后会发理解回执到本窗口；交付时会收到 “[crew ${id} 交付] …”。`);
@@ -2194,6 +2237,7 @@ function cmdDiscuss(argv) {
   const ideas = askFirst || way.ids.length > 0 || ['judge', 'idea'].includes(starter)
     || /想法|idea|问法|猜测|新方向/i.test([read(cardPath).split('\n')[0], findSection(card, '议题'), findSection(card, '要产出')].join('\n'));
   const picked = pickConstraints(hard, sectionsFor({ who: 'discuss', ideas }));
+  const short = nameFromCard(read(cardPath), g);
 
   // 过期实例不能先开出窗口再被拒绝。只在锁内创建并登记，不在锁内等启动。
   const launched = updateState(dir, (s, tx) => {
@@ -2222,7 +2266,7 @@ function cmdDiscuss(argv) {
         CONSTRAINTS: picked.text + leftNote(picked.left, projPath) + directionRules(dir, st, way), FORBID: forbid.map((l) => `- ${l}`).join('\n'),
       }));
       const first = `[crew 开工] 你是 crew 讨论 ${g} 的成员 ${letters[i]}。先完整读取 ${brief} ，然后严格按其中的步骤执行。（这一行是 crew 发的，不是用户说的话）`;
-      const win = launch(s, { dir, id, instance, agent: specs[i].agent, model: specs[i].model, effort: specs[i].effort, workdir, first });
+      const win = launch(s, { dir, id, short, instance, agent: specs[i].agent, model: specs[i].model, effort: specs[i].effort, workdir, first });
       tx.undo.push(() => tmux('kill-pane', '-t', win.pane));
       return { id, brief, instance, ...win };
     });
@@ -2233,7 +2277,7 @@ function cmdDiscuss(argv) {
     };
     launched.forEach((L, i) => {
       s.tasks[L.id] = {
-        instance: L.instance, binding: L.binding, agent: specs[i].agent, state: 'running', pane: L.pane, window: L.window, mode: 'readonly', workdir,
+        instance: L.instance, binding: L.binding, agent: specs[i].agent, state: 'running', pane: L.pane, window: L.window, short, cardShort: short, mode: 'readonly', workdir,
         branch: null, base: null, gpu: null, model: specs[i].model, effort: specs[i].effort, sessionId: L.sid,
         card: cardPath, brief: L.brief, report: null, progress: null, spawnedAt: nowIso(), parent: init,
         rounds: 0, starts: 1, way, basis: basisOf(dir, init === 'coord' ? null : routeOf(s, init), cardPath, way), history: [], group: g, letter: letters[i],
@@ -2995,6 +3039,12 @@ function cmdStatus() {
   }
   const ids = Object.keys(st.tasks);
   if (!ids.length) { console.log('还没有任务'); return; }
+  const windows = listWindows();
+  // 窗口开着就照它现在的名字写，用户在 tmux 里手工改过的也对得上
+  const shown = (t, id) => {
+    const name = t.state === 'closed' ? undefined : windowOf(windows, t, id)?.name;
+    return name === undefined ? t.short ?? cardShort(t, id) : name === id ? '' : name.startsWith(`${id}-`) ? name.slice(id.length + 1) : name;
+  };
   for (const id of ids) {
     const t = st.tasks[id];
     const win = t.state === 'closed' ? '' : paneAlive(t.pane) ? '窗口在' : '窗口已不存在';
@@ -3007,7 +3057,7 @@ function cmdStatus() {
       console.log(`  ${id} · ${r.key} ${note}${r.error ? '｜' + r.error : ''}`);
     }
     const rank = t.role === 'lead' ? '负责人 ' : t.parent && t.parent !== 'coord' && !t.group ? `↳${t.parent} ` : '';
-    console.log(`${id.padEnd(8)} ${t.agent.padEnd(6)} ${mdl.padEnd(14)} ${t.state.padEnd(7)} ${win.padEnd(6)} ${rank}${changed.length ? `${changed.join('、')}开工后改过 ` : ''}${pending(id)}${t.state === 'closed' ? ` 恢复：${t.resume}` : ''}`);
+    console.log(`${id.padEnd(8)} ${pad(shown(t, id), 12)} ${t.agent.padEnd(6)} ${mdl.padEnd(14)} ${t.state.padEnd(7)} ${win.padEnd(6)} ${rank}${changed.length ? `${changed.join('、')}开工后改过 ` : ''}${pending(id)}${t.state === 'closed' ? ` 恢复：${t.resume}` : ''}`);
     if (t.state !== 'closed' && t.health) console.log(`  ${t.lastRotation ? t.lastRotation + ' 已接管｜' : ''}${healthLine(t.health, process.stdout.isTTY)}`);
   }
 }
@@ -3333,7 +3383,7 @@ function cmdRules() {
 }
 
 const table = {
-  init: cmdInit, rotate: cmdRotate, judge: cmdJudge, new: cmdNew, spawn: cmdSpawn, lead: cmdLead, rebrief: cmdRebrief, reopen: cmdReopen, close: cmdClose,
+  init: cmdInit, rotate: cmdRotate, judge: cmdJudge, new: cmdNew, spawn: cmdSpawn, name: cmdName, lead: cmdLead, rebrief: cmdRebrief, reopen: cmdReopen, close: cmdClose,
   discuss: cmdDiscuss, ask: cmdAsk, reply: cmdReply, done: cmdDone, decide: cmdDecide, send: cmdSend, status: cmdStatus, pending: cmdPending, table: cmdTable, direction: cmdDirection, skills: cmdSkills, rules: cmdRules, _flush: cmdFlushDaemon, _rotate: cmdRotateDaemon,
 };
 if (!cmd || cmd === 'help' || cmd === '-h' || cmd === '--help') { console.log(USAGE); process.exit(0); }

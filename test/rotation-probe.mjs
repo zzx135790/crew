@@ -57,6 +57,7 @@ async function probe() {
     fill('tasks/' + id + '.md', ['目标', '方向', '主线对应', '只做', '不做', '完成标准', '停下来问']);
     crew(parent, 'spawn', id, 'claude', '--readonly', ...(parent ? [] : ['--lead']));
   }
+  crew(null, 'name', 'T3', '换过的名');
   const { pane, window } = state().tasks.T3;
   crew('T3', 'direction', 'new', '换班测试');
   const ask = '普通提问样例';
@@ -106,6 +107,7 @@ async function probe() {
       rotate('R1');
       sleep('R1');
       assert.equal(state().tasks.Ideas.rotation.phase, 'asleep');
+      crew(null, 'name', 'Ideas', '守门');
       assert.equal(info(orig.pane, '#{pane_current_command}'), 'sleep');
       assert.throws(() => run(bin, ['judge', '失败测试｜F1.md'], { CREW_DIR: dir, CREW_TASK: 'T3', CREW_TEST_CLI: 'fail' }), /启动失败/);
       assert.equal(state().judgments.J1.state, 'open');
@@ -127,6 +129,7 @@ async function probe() {
       const j = state().tasks.Ideas;
       assert.equal(j.rotation.phase, 'waiting');
       assert.equal(j.pane, orig.pane);
+      assert.equal(info(j.pane, '#{window_name}'), 'Ideas-守门');
       const events = fs.readFileSync(path.join(dir, 'log.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
       assert.equal(events.filter(e => e.action === 'switch' && e.key === 'R3').length, 1);
       assert.match(judge('pending'), /J2[\s\S]*J3/);
@@ -256,6 +259,7 @@ async function probe() {
   });
   const before = snapshot();
   assert.equal(before.window, window);
+  assert.equal(before.name, 'T3-换过的名');
   const pids = [info(pane, '#{pane_pid}')];
   if (process.argv.includes('--check-repair')) {
     crew(null, 'rotate', 'T3');
@@ -274,6 +278,7 @@ async function probe() {
     assert.equal(t.window, window);
     assert.notEqual(t.pane, pane);
     assert.equal(info(t.pane, '#{window_id}'), window);
+    assert.equal(info(t.pane, '#{window_name}'), 'T3-换过的名');
     assert.equal(info(sibling, '#{pane_id} #{pane_pid}'), before.neighbor);
     assert.equal(info(window, '#{pane_id}'), before.active);
     assert.equal(info('probe:', '#{window_id}'), before.focus);
