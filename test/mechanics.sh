@@ -1310,7 +1310,7 @@ CREW_TASK=N1 "$CREW" name N1 '改 "读出": 代码' >/dev/null; is N1 N1-改读�
 LC_ALL=C LANG=C "$CREW" name N1 写判据 >/dev/null; is N1 N1-写判据; LC_ALL=C LANG=C "$CREW" status | grep -q '^N1  *写判据 ' || fail "LC_ALL=C 时 status 的短名不对"
 CREW_TASK=N2 "$CREW" name N1 乱改 2>/dev/null && fail "别的任务不能改"; "$CREW" name N1 '：“”.' 2>/dev/null && fail "没有能用的字应报错"; is N1 N1-写判据
 "$CREW" name N1 '#(touch '"$T"'/bad)#{pane_id}' >/dev/null; [[ ! -e $T/bad && $(wname N1) != *[#%{]* ]] || fail "短名不能被 tmux 当格式"
-"$CREW" name N1 一二三四五六七八 | grep -q '超过 6 个汉字' || fail "太长应说明"; bash -c "$look"; [[ $(tmux display -p -t "$S:" '#{window_id}') == "$(dec tasks.N1.window | tr -d '"')" ]] || fail "改名后“看它”命令应仍有效"
+"$CREW" name N1 一二三四五六七八 > "$T/o"; short=$(sed -n 's/.*超过 6 个汉字，改成了“\(.*\)”.*/\1/p' "$T/o"); [[ -n $short && $short != 一二三四五六七八 ]] || fail "太长应截短并说明: $(cat "$T/o")"; is N1 "N1-$short"; row N1 "$short"; bash -c "$look"; [[ $(tmux display -p -t "$S:" '#{window_id}') == "$(dec tasks.N1.window | tr -d '"')" ]] || fail "改名后“看它”命令应仍有效"
 "$CREW" name N1 >/dev/null; is N1 N1-审读出代码
 # 4. 改名不影响收消息和关闭；用户手工改的名，status 照窗口写
 "$CREW" name N1 写判据 >/dev/null; "$CREW" send N1 你好 | grep -q 已送达 || fail "改名后应照常收消息"
@@ -1324,8 +1324,16 @@ sed -i 's/^“审: 读出.代码”$/跑实验/' "$B/N1.md"; "$CREW" spawn N1 co
 node -e 'const f=process.argv[1],fs=require("fs"),s=JSON.parse(fs.readFileSync(f));for(const k of ["short","cardShort","binding"])delete s.tasks.N2[k];fs.writeFileSync(f,JSON.stringify(s))' "$CREW_DIR/crew.json"
 W2=$(dec tasks.N2.window | tr -d '"'); tmux set-option -wu -t "$W2" @crew_window; tmux rename-window -t "$W2" N2-claude; row N2 claude
 "$CREW" name N2 >/dev/null; is N2 N2-审N1; row N2 审N1
-# 编号被别的窗口占了：不改别人的窗口
-tmux rename-window -t "$W2" 别人的; "$CREW" name N2 新名 | grep -q 先记下 || fail "认不准的窗口不应改名"; is N2 别人的
+# 手工改掉了前缀也认得出；列不出窗口要报错，不能只改记录
+tmux rename-window -t "$W2" 手工名; row N2 手工名; "$CREW" name N2 核对 >/dev/null; is N2 N2-核对
+mkdir "$T/mock"; printf '#!/bin/sh\ncase "$*" in *list-windows*) exit 1;; esac\nexec %s "$@"\n' "$(command -v tmux)" > "$T/mock/tmux"; chmod +x "$T/mock/tmux"
+PATH="$T/mock:$PATH" "$CREW" name N2 新名 >/dev/null 2>&1 && fail "列不出窗口应报错"; is N2 N2-核对; row N2 核对
+# 编号被别的会话的窗口占了，名字也像：不改别人的窗口，status 也不说窗口在
+tmux new-session -d -s "$S-b" -n N2-claude -c "$T" cat
+node -e 'const [f,pane,window]=process.argv.slice(1),fs=require("fs"),s=JSON.parse(fs.readFileSync(f));Object.assign(s.tasks.N2,{pane,window});fs.writeFileSync(f,JSON.stringify(s))' "$CREW_DIR/crew.json" $(tmux display -p -t "$S-b:" '#{pane_id} #{window_id}')
+out=$("$CREW" name N2 新名 2>&1) && fail "认不准的窗口不应改名"; grep -q '核对不出' <<< "$out" || fail "应说明没改: $out"; is N2 N2-claude
+row N2 核对; grep -q '^N2 .*窗口对不上' "$T/st" || fail "认不准的窗口 status 应说明"
+tmux kill-session -t "$S-b"
 # 7. 讨论组：成员用议题卡的短名，用讨论编号一起改
 "$CREW" new ND 用哪种头 --discuss >/dev/null; sed -i 's/^## \(议题\|主线对应\|要产出\)$/&\nx/' "$B/ND.md"; named ND 选哪种头
 "$CREW" discuss ND --members claude,agy | grep -q 'ND-A-选哪种头' || fail "讨论启动应报窗口名"; is ND-A ND-A-选哪种头; is ND-B ND-B-选哪种头

@@ -926,13 +926,12 @@ function launch(st, spec) {
 // 任务卡给的短名。short 是现在用的，cardShort 是定名时卡上的：卡没改过，crew name 改的名字在接续时保留
 const cardShort = (t, id) => (fs.existsSync(t.card) ? nameFromCard(read(t.card), t.group || id) : '');
 function listWindows() {
-  let out;
-  try { out = tmux('-u', 'list-windows', '-a', '-F', '#{window_id} #{@crew_window} #{window_name}'); } catch { return []; } // -u：语言环境不是 UTF-8 时汉字会变成下划线
+  const out = tmux('-u', 'list-windows', '-a', '-F', '#{window_id} #{@crew_window} #{window_name}'); // -u：语言环境不是 UTF-8 时汉字会变成下划线
   return out.split('\n').map((l) => l.match(/^(@\d+) (\S*) (.*)$/)).filter(Boolean).map(([, window, tag, name]) => ({ window, tag, name }));
 }
-// 靠 crew 打在窗口上的标记找，不靠名字；旧任务没有标记，只认编号对得上、名字以任务号开头的
-const windowOf = (windows, t, id) => windows.find((w) => (t.binding?.tag ? w.tag === t.binding.tag
-  : !w.tag && w.window === t.window && (w.name === id || w.name.startsWith(`${id}-`))));
+// 靠 crew 打在窗口上的标记找，不靠名字；旧任务没有标记，核对窗格的启动命令。tmux 重启后编号会被别的窗口用掉，只看编号和名字会认错
+const windowOf = (dir, windows, t, id) => windows.find((w) => (t.binding?.tag ? w.tag === t.binding.tag
+  : w.window === t.window && !!oldPane(dir, t, id)));
 
 function cmdName(argv) {
   const g = checkId(argv[0]);
@@ -941,16 +940,18 @@ function cmdName(argv) {
   const dir = crewDir();
   const who = me();
   const done = updateState(dir, (s, tx) => {
-    const windows = listWindows();
     const group = s.discussions?.[g];
     if (group && !group.members.length) throw new Error(`讨论 ${g} 还没启动，没有窗口可改；短名写在议题卡的“窗口名”一节，启动时会用（${group.card}）`);
-    return (group?.members || [g]).map((id) => {
+    const ids = group?.members || [g];
+    const windows = ids.some((id) => task(s, id).state !== 'closed') ? listWindows() : [];
+    return ids.map((id) => {
       const t = task(s, id);
       if (!['coord', id, parentOf(s, id)].includes(who)) throw new Error(`只有协调会话、${id} 的上级和它自己能改它的窗口名`);
       t.cardShort = cardShort(t, id);
       t.short = typed ? shorten(clean(typed)) : t.cardShort;
       const name = windowName(id, t.short);
-      const w = t.state === 'closed' ? null : windowOf(windows, t, id);
+      const w = t.state === 'closed' ? null : windowOf(dir, windows, t, id);
+      if (!w && t.state !== 'closed' && paneAlive(t.pane)) throw new Error(`${t.pane} 开着，但核对不出它是 ${id} 的窗口（编号可能被别的窗口用了），没有改名`);
       if (w && w.name !== name) {
         tx.undo.push(() => tmux('rename-window', '-t', w.window, w.name));
         tmux('rename-window', '-t', w.window, name);
@@ -1311,14 +1312,17 @@ function verifiedPane(t) {
   return p;
 }
 
+// 没有窗口标记的旧任务：窗格、窗口和启动命令里的协作目录、任务号都对得上才算它的。只读
+function oldPane(dir, t, id) {
+  const p = paneInfo(t.pane);
+  if (!p || p.window !== t.window || p.tag) return null;
+  const start = tmux('-u', 'display', '-p', '-t', t.pane, '#{pane_start_command}');
+  return start.includes(q('CREW_TASK=' + id)) && start.includes(q('CREW_DIR=' + dir)) && start.includes('[crew] ' + id + ' 会话已退出') ? p : null;
+}
+
 function bindOldTask(dir, t, id) {
   if (t.binding) return verifiedPane(t);
-  const p = paneInfo(t.pane);
-  const start = tmux('display', '-p', '-t', t.pane, '#{pane_start_command}');
-  if (!p || p.window !== t.window || p.tag || !start.includes(q('CREW_TASK=' + id)) ||
-      !start.includes(q('CREW_DIR=' + dir)) || !start.includes('[crew] ' + id + ' 会话已退出')) {
-    throw new Error('旧任务的原始启动命令无法核实，拒绝接管未知 pane');
-  }
+  if (!oldPane(dir, t, id)) throw new Error('旧任务的原始启动命令无法核实，拒绝接管未知 pane');
   tmux('set-option', '-w', '-t', t.window, '@crew_window', instanceTag());
   t.binding = paneInfo(t.pane);
   return t.binding;
@@ -3046,15 +3050,18 @@ function cmdStatus() {
   }
   const ids = Object.keys(st.tasks);
   if (!ids.length) { console.log('还没有任务'); return; }
-  const windows = listWindows();
+  let windows = null; // 列不出来（比如 tmux 没在跑）就只写记下的短名
+  try { windows = listWindows(); } catch {}
   // 窗口开着就照它现在的名字写，用户在 tmux 里手工改过的也对得上
-  const shown = (t, id) => {
-    const name = t.state === 'closed' ? undefined : windowOf(windows, t, id)?.name;
+  const shown = (w, t, id) => {
+    const name = w?.name;
     return name === undefined ? t.short ?? cardShort(t, id) : name === id ? '' : name.startsWith(`${id}-`) ? name.slice(id.length + 1) : name;
   };
   for (const id of ids) {
     const t = st.tasks[id];
-    const win = t.state === 'closed' ? '' : paneAlive(t.pane) ? '窗口在' : '窗口已不存在';
+    const alive = t.state !== 'closed' && paneAlive(t.pane);
+    const w = alive && windows ? windowOf(dir, windows, t, id) : undefined;
+    const win = t.state === 'closed' ? '' : !alive ? '窗口已不存在' : windows && !w ? '窗口对不上' : '窗口在';
     const changed = t.state === 'closed' ? [] : basisChanged(dir, st, id);
     const mdl = [t.model || '默认模型', t.effort].filter(Boolean).join('/');
     if (t.rotation) {
@@ -3064,7 +3071,7 @@ function cmdStatus() {
       console.log(`  ${id} · ${r.key} ${note}${r.error ? '｜' + r.error : ''}`);
     }
     const rank = t.role === 'lead' ? '负责人 ' : t.parent && t.parent !== 'coord' && !t.group ? `↳${t.parent} ` : '';
-    console.log(`${id.padEnd(8)} ${pad(shown(t, id), 12)} ${t.agent.padEnd(6)} ${mdl.padEnd(14)} ${t.state.padEnd(7)} ${win.padEnd(6)} ${rank}${changed.length ? `${changed.join('、')}开工后改过 ` : ''}${pending(id)}${t.state === 'closed' ? ` 恢复：${t.resume}` : ''}`);
+    console.log(`${id.padEnd(8)} ${pad(shown(w, t, id), 12)} ${t.agent.padEnd(6)} ${mdl.padEnd(14)} ${t.state.padEnd(7)} ${win.padEnd(6)} ${rank}${changed.length ? `${changed.join('、')}开工后改过 ` : ''}${pending(id)}${t.state === 'closed' ? ` 恢复：${t.resume}` : ''}`);
     if (t.state !== 'closed' && t.health) console.log(`  ${t.lastRotation ? t.lastRotation + ' 已接管｜' : ''}${healthLine(t.health, process.stdout.isTTY)}`);
   }
 }

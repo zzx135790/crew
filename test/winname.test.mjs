@@ -15,6 +15,8 @@ test('短名最多 6 个汉字，断在词边上', () => {
   assert.ok([...shorten('提想法下一轮的负责人')].length <= 6);
   assert.equal(shorten('abcdefghijklmnop'), 'abcdefghijkl');
   assert.equal(shorten('审T232-3'), '审T232-3');
+  assert.equal(shorten('审OpenVLAModel读出代码'), '审OpenVLAMod');
+  assert.equal(shorten('审'), '审');
 });
 
 test('先用卡上的窗口名，没写取标题', () => {
@@ -26,6 +28,8 @@ test('先用卡上的窗口名，没写取标题', () => {
   assert.equal(nameFromCard(card('T51 的事'), 'T5'), 'T51的事');
   assert.equal(nameFromCard('# T5：旧卡没有这一节\n', 'T5'), nameFromCard(card('T5：旧卡没有这一节'), 'T5'));
   assert.equal(nameFromCard(card('T5：……'), 'T5'), '');
+  assert.equal(nameFromCard(card('T5：Codex：审窗口命名'), 'T5'), shorten('审窗口命名'));
+  assert.equal(nameFromCard(card('T5：claude'), 'T5'), '');
   assert.equal(nameFromCard('', 'T5'), '');
 });
 
