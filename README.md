@@ -36,7 +36,7 @@ flowchart TD
     Discuss["讨论组 D1 (多模型匿名盲评)"]
 
     subgraph Research["研究项目扩展 (可选)"]
-        Ideator["叩门人 (循环查文献 / 提问法与想法)"]
+        Ideator["叩门人 (先写想法，再查文献来改)"]
         Judge["守门者 (--judge：守项目目标，只判不提，空闲休眠)"]
     end
 
@@ -177,8 +177,8 @@ crew discuss D1 --members codex:gpt-6.3-astra/max,claude:opus/high,agy:gemini-4-
 
 - **方向追踪（`directions/F1.md`）**：一件说不通的怪事一页（盯哪个数、当前猜测、试过什么、用户评价），全项目最多同时开启 3 个，其余排队；启停由用户决定（`--by U编号`）。所有实验与分析任务必须挂在某个方向上，写清正反两种结果各自触发什么动作，否则拒绝 `spawn`；`close` 时结果自动写入方向页。**同一方向连续两次无答案会自动锁死新派单**，会话必须挑一好一坏两份录像用 `crew direction F1 --ask … --good … --bad …` 请你定夺。`crew direction` 可单行总览所有方向。
 - **叩门人与守门者分离**：
-  - **叩门人（提想法）**：围绕项目目标循环“写问法 → 查文献排卡点表 → 从卡点提想法”。全项目常驻叩门人攒够 3 个未看想法即停下等待；各方向的叩门人按提案开只读任务，验收即关。新猜测可用 `crew direction F1 --compare 猜2` 对照已排除记录与用户判例。
-  - **守门者（判想法）**：协调者用 `crew spawn Ideas codex --readonly --judge` 派出，只判断不提想法（你在场由你判，你不在时可标“AI 代看”，你的“对/烦”原样记入判例供其学习）。通过 `crew judge` 登记议题、`--reply` 答复、`--again` 复议（AI 裁决不授予任何执行权限；换议题前轮换）。无待办时可用 `crew rotate Ideas --sleep R1` 休眠，有新裁决请求自动唤醒。
+  - **叩门人（提想法）**：先写自己的想法，再查论文和旧实验来改，交半页。全项目常驻叩门人攒够 3 个未看想法即停下等待；各方向的叩门人按提案开只读任务，验收即关。新猜测可用 `crew direction F1 --compare 猜2` 对照已排除记录与用户判例。
+  - **守门者（判想法）**：协调者用 `crew spawn Ideas codex --readonly --judge` 派出，给新想法补半页弱点，不提想法（你在场由你判，你不在时可标“AI 代看”，你的“对/烦”原样记入判例供其学习）。通过 `crew judge` 登记议题、`--reply` 答复、`--again` 复议（AI 裁决不授予任何执行权限；换议题前轮换）。无待办时可用 `crew rotate Ideas --sleep R1` 休眠，有新裁决请求自动唤醒。
 
 </details>
 
