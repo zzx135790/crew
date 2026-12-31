@@ -47,7 +47,8 @@ flowchart TD
     Coord <-->|"授权路线 / 跨路线审批"| Lead
     Coord <-->|"发起讨论 / 审计总结"| Discuss
     Lead <-->|"派单 / 提问 / 审查"| Worker2
-    Ideator -->|"提交问法与提案"| Judge
+    Ideator -->|"交半页想法"| Coord
+    Coord -->|"crew judge 登记，请补下半页"| Judge
     Lead <-->|"crew judge 申请裁决"| Judge
     Judge -.->|"拿不准时上报"| User
 ```

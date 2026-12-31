@@ -1210,8 +1210,8 @@ function writeBrief(dir, st, id, info, tx) {
     RECEIPT: receipt,
     JUDGE: st.judge === id
       ? `\n你是全项目的守门者。按 ${path.join(PKG, 'references', 'ideas.md')} 独立核对主线、用户判例、方向页、报告和原始录像。只处理 J 编号的议题。\n`
-        + `用 \`${crew} judge J编号\` 查本议题的原件和复议，\`${crew} judge --reply J编号 "判断、理由、依据"\` 回报。其他议题请协调者轮换后再判，不读上次 AI 裁决。不答复资源授权。\n`
-      : kind === 'idea' ? `\n你是${ideaOf(way)}。按 ${path.join(PKG, 'references', 'ideas.md')} 里“叩门人：先写自己的想法，再查论文”一节做，先读什么也照它，下面第 1 节多列的先不读。只读，不判自己过没过关。\n`
+        + `用 \`${crew} judge J编号\` 查本议题的原件和复议，\`${crew} judge --reply J编号 "……"\` 回报：新想法只写下半页在哪、订正了几处，别的事写判断、理由、依据。其他议题请协调者轮换后再判，不读上次 AI 裁决。不答复资源授权。\n`
+      : kind === 'idea' ? `\n你是${ideaOf(way)}。按 ${path.join(PKG, 'references', 'ideas.md')} 里“叩门人：先写自己的想法，再查论文”一节做。先读什么也照它：下面第 1 节的任务卡、项目页和接班进度照读，多列的旧报告和研究材料先不读。进度文件也照它一步一步往下加，不按第 5 节覆盖写。只读，不判自己过没过关。\n`
         : lead && wrongJudge(dir, st) === id ? `\n${selfJudge(crew)}\n` : '',
     EXTRA_READS: handoff
       ? `3. ${progress} —— 本轮交接现状，重点核对最近纠正和下一步。\n`
@@ -3175,7 +3175,7 @@ function handOver(s, id) {
 
 // 开工包：方向页列进必读；别的方向有自己的约束，碰到了要先读
 function directionNote(dir, st, way) {
-  const own = way.ids.map((f) => `- ${directionPath(dir, f)} —— 方向 ${f} 的页。先看“试过什么”和“用户怎么说”，别重做、别再犯\n`).join('');
+  const own = way.ids.map((f) => `- ${directionPath(dir, f)} —— 方向 ${f} 的页。${way.idea ? '先看“怪事”“只管这个方向的约束”“用户怎么说”，其余留到“最后查”再看' : '先看“试过什么”和“用户怎么说”，别重做、别再犯'}\n`).join('');
   if (way.state === 'ok') {
     const near = comparison(dir, st, way.dir, way.guess, true);
     return own + (near ? `- ${near}\n` : '');

@@ -1221,6 +1221,9 @@ card G1; "$CREW" spawn G1 codex --allow $U >/dev/null; got G1 所有人 执行�
 way R1 不涉及 复核W1; "$CREW" spawn R1 codex --readonly > "$T/o"; ! grep -q 没抄 "$T/o" && ! grep -q 没抄进来 "$B/R1.brief.md" || fail "审查任务应拿全文"; got R1 $ALL
 way I1 '不涉及（给 F1 提想法）'; "$CREW" spawn I1 claude --readonly > "$T/o"; ! grep -q '应该加 --readonly' "$T/o" || fail "已经只读，不该提醒"
 got I1 所有人 想法这条线 叩门人; rule I1 '叩门人，任务 I1（方向 F1 的叩门人'; grep -q '你是方向 F1 的叩门人' "$B/I1.brief.md" || fail "叩门人开工包"
+# 叩门人先读什么、进度怎么写照 ideas.md，不照给执行任务的通用说法；守门者对新想法只回下半页在哪
+grep -q '方向 F1 的页。先看“怪事”' "$B/I1.brief.md" && ! grep -q '先看“试过什么”' "$B/I1.brief.md" && grep -q '不按第 5 节覆盖写' "$B/I1.brief.md" || fail "叩门人开工包的先读和进度"
+grep -q '方向 F1 的页。先看“试过什么”' "$B/W2.brief.md" || fail "执行任务的先读不该变"
 way I2 找新方向; "$CREW" spawn I2 agy > "$T/o" 2>&1; grep -q '应该加 --readonly' "$T/o" || fail "叩门人没只读应提醒"; got I2 所有人 想法这条线 叩门人; rule I2 '叩门人，任务 I2（全项目的叩门人）'
 "$CREW" close W1 >/dev/null; "$CREW" spawn W1 codex --lead --allow $U >/dev/null; got W1 所有人 负责人; rule W1 '路线 W1 的负责人'; ! grep -q '项目页写你是守门者' "$T/o" || fail "普通负责人不该说自己是守门者"
 # 守门者登记成了负责人：提醒，照提醒改登记；改名前的“总 idea 者”也认
@@ -1230,7 +1233,7 @@ for name in 守门者 '总 idea 者'; do
 done
 rule W1 '路线 W1 的负责人'; grep -q '项目页写你是守门者，crew 里登记的却是负责人' "$T/o" || fail "负责人规则卡应说明登记不符"
 "$CREW" lead W1 --off >/dev/null; "$CREW" close W1 >/dev/null
-"$CREW" spawn W1 codex --readonly --judge > "$T/o"; grep -q "守门者不带特许，上次的 U" "$T/o" || fail "改登记应说明没带特许: $(cat "$T/o")"; got W1 所有人 想法这条线 守门者; rule W1 '守门者，任务 W1'
+"$CREW" spawn W1 codex --readonly --judge > "$T/o"; grep -q '新想法只写下半页在哪' "$B/W1.brief.md" || fail "守门者开工包的答复"; grep -q "守门者不带特许，上次的 U" "$T/o" || fail "改登记应说明没带特许: $(cat "$T/o")"; got W1 所有人 想法这条线 守门者; rule W1 '守门者，任务 W1'
 ! "$CREW" status | grep -q '写守门者是' || fail "改好登记后不该再提醒"
 # 认不出的小标题：发给所有人，并提醒
 sed -i 's/^### 负责人$/### 环境/' "$CREW_DIR/PROJECT.md"; "$CREW" status | grep -q '认不出小标题 “环境”' || fail "应提醒认不出的小标题"
