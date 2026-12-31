@@ -17,6 +17,9 @@ test('短名最多 6 个汉字，断在词边上', () => {
   assert.equal(shorten('审T232-3'), '审T232-3');
   assert.equal(shorten('审OpenVLAModel读出代码'), '审OpenVLAMod');
   assert.equal(shorten('审'), '审');
+  assert.equal(shorten(clean('查 --checkpoint 参数')), '查-checkpoin');
+  assert.equal(shorten(clean('F1 的 checkpoint 规则')), 'F1的checkpoi');
+  assert.equal(shorten(clean('查 ---------------- 参数')), '查-参数');
 });
 
 test('先用卡上的窗口名，没写取标题', () => {

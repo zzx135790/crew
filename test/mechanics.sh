@@ -10,7 +10,7 @@ CREW="$(cd "$(dirname "$0")/.." && pwd)/bin/crew"
 source "$(dirname "${BASH_SOURCE[0]}")/tmux-isolate.sh"
 T=$(mktemp -d "${TMPDIR:-/tmp}/crew-mech.XXXXXX")
 S="crew-mech-$$"
-cleanup() { tmux kill-session -t "$S" 2>/dev/null || true; rm -rf "$T" "$TMUX_TMPDIR"; }
+cleanup() { for s in "$S" "$S-b"; do tmux kill-session -t "=$s" 2>/dev/null || true; done; rm -rf "$T" "$TMUX_TMPDIR"; }
 trap cleanup EXIT
 fail() { echo "FAIL: $*"; exit 1; }
 export CREW_TEST_CLI=1
@@ -1329,7 +1329,7 @@ tmux rename-window -t "$W2" 手工名; row N2 手工名; "$CREW" name N2 核对 
 mkdir "$T/mock"; printf '#!/bin/sh\ncase "$*" in *list-windows*) exit 1;; esac\nexec %s "$@"\n' "$(command -v tmux)" > "$T/mock/tmux"; chmod +x "$T/mock/tmux"
 PATH="$T/mock:$PATH" "$CREW" name N2 新名 >/dev/null 2>&1 && fail "列不出窗口应报错"; is N2 N2-核对; row N2 核对
 # 编号被别的会话的窗口占了，名字也像：不改别人的窗口，status 也不说窗口在
-tmux new-session -d -s "$S-b" -n N2-claude -c "$T" cat
+tmux new-session -d -s "$S-b" -n N2-claude -c "$T" cat; own_tmux "$S-b"
 node -e 'const [f,pane,window]=process.argv.slice(1),fs=require("fs"),s=JSON.parse(fs.readFileSync(f));Object.assign(s.tasks.N2,{pane,window});fs.writeFileSync(f,JSON.stringify(s))' "$CREW_DIR/crew.json" $(tmux display -p -t "$S-b:" '#{pane_id} #{window_id}')
 out=$("$CREW" name N2 新名 2>&1) && fail "认不准的窗口不应改名"; grep -q '核对不出' <<< "$out" || fail "应说明没改: $out"; is N2 N2-claude
 row N2 核对; grep -q '^N2 .*窗口对不上' "$T/st" || fail "认不准的窗口 status 应说明"
