@@ -1331,6 +1331,11 @@ tmux rename-window -t "$W2" 别人的; "$CREW" name N2 新名 | grep -q 先记�
 "$CREW" discuss ND --members claude,agy | grep -q 'ND-A-选哪种头' || fail "讨论启动应报窗口名"; is ND-A ND-A-选哪种头; is ND-B ND-B-选哪种头
 "$CREW" name ND 比两种头 >/dev/null; is ND-A ND-A-比两种头; is ND-B ND-B-比两种头; row ND-B 比两种头
 "$CREW" name ND >/dev/null; is ND-A ND-A-选哪种头
+# 还没批准的讨论没有成员：说清楚去哪儿写短名；写了以后批准启动就用它
+"$CREW" lead N1 >/dev/null; "$CREW" new N1-D2 待批准 --discuss >/dev/null; sed -i 's/^## \(议题\|主线对应\|要产出\)$/&\nx/' "$B/N1-D2.md"
+CREW_TASK=N1 "$CREW" discuss N1-D2 --members codex,claude >/dev/null
+out=$("$CREW" name N1-D2 新短名 2>&1) && fail "没启动的讨论改名应报错"; grep -q '还没启动.*窗口名' <<< "$out" || fail "没启动的讨论改名应说清去哪儿写: $out"
+named N1-D2 比两种问法; "$CREW" discuss N1-D2 --approve >/dev/null; CREW_TASK=N1 "$CREW" discuss N1-D2 --members codex,claude >/dev/null; is N1-D2-A N1-D2-A-比两种问法
 # 以前关掉的成员没登记短名：从议题卡标题取，不把讨论编号当名字
 "$CREW" close ND >/dev/null; sed -i '/^选哪种头$/d' "$B/ND.md"
 node -e 'const f=process.argv[1],fs=require("fs"),s=JSON.parse(fs.readFileSync(f));for(const k of ["short","cardShort"])delete s.tasks["ND-A"][k];fs.writeFileSync(f,JSON.stringify(s))' "$CREW_DIR/crew.json"; row ND-A 用哪种头

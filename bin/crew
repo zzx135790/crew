@@ -942,7 +942,9 @@ function cmdName(argv) {
   const who = me();
   const done = updateState(dir, (s, tx) => {
     const windows = listWindows();
-    return (s.discussions?.[g]?.members || [g]).map((id) => {
+    const group = s.discussions?.[g];
+    if (group && !group.members.length) throw new Error(`讨论 ${g} 还没启动，没有窗口可改；短名写在议题卡的“窗口名”一节，启动时会用（${group.card}）`);
+    return (group?.members || [g]).map((id) => {
       const t = task(s, id);
       if (!['coord', id, parentOf(s, id)].includes(who)) throw new Error(`只有协调会话、${id} 的上级和它自己能改它的窗口名`);
       t.cardShort = cardShort(t, id);
