@@ -1211,7 +1211,7 @@ way() { "$CREW" new $1 "${3:-试}" >/dev/null; sed -i "s/^## \(目标\|主线对
 "$CREW" discuss DD --members claude,agy >/dev/null; rule DD-A '讨论组 DD 的成员 A'; got DD-A 所有人
 "$CREW" new DQ 找新想法 --discuss >/dev/null; sed -i 's/^## \(议题\|主线对应\|要产出\)$/&\nx/' "$B/DQ.md"
 "$CREW" discuss DQ --members claude,agy >/dev/null; got DQ-A 所有人 想法这条线
-U=$("$CREW" decide "可以下载" --scope "W1 下载 x" | grep -o "U[0-9]\+" | head -1); card W1; "$CREW" spawn W1 codex > "$T/o"; grep -q '没抄给别的角色的小节：.*守门者' "$T/o" || fail "应说少抄了什么: $(cat "$T/o")"; got W1 所有人 执行任务; rule W1 '任务 W1 的执行会话'
+U=$("$CREW" decide "可以下载" --scope "W1 下载 x" | uid); card W1; "$CREW" spawn W1 codex > "$T/o"; grep -q '没抄给别的角色的小节：.*守门者' "$T/o" || fail "应说少抄了什么: $(cat "$T/o")"; got W1 所有人 执行任务; rule W1 '任务 W1 的执行会话'
 way W2 '不涉及（给 F1 提想法的人写工具）'; "$CREW" spawn W2 codex >/dev/null; got W2 所有人 执行任务; rule W2 '任务 W2 的执行会话'
 card G1; "$CREW" spawn G1 codex --allow $U >/dev/null; got G1 所有人 执行任务 拿到卡的任务
 way R1 不涉及 复核W1; "$CREW" spawn R1 codex --readonly > "$T/o"; ! grep -q 没抄 "$T/o" && ! grep -q 没抄进来 "$B/R1.brief.md" || fail "审查任务应拿全文"; got R1 $ALL
