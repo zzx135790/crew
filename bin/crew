@@ -1189,6 +1189,8 @@ function writeBrief(dir, st, id, info, tx) {
     + (info.legacyAllow ? `\n\n${info.legacyAllow}` : '');
   const crew = commandPrefix(dir, id, info.instance);
   const way = wayOf(info);
+  // 叩门人动笔前只读目标和已作废的（ideas.md），研究现状留到写完想法再查
+  const first = kind === 'idea' ? keys.filter((k) => /^(目标|已作废)/.test(k)) : [];
   const handoff = info.handoff;
   const required = handoff ? { ...way, ids: handoff.directions } : way;
   const receipt = handoff
@@ -1206,12 +1208,13 @@ function writeBrief(dir, st, id, info, tx) {
     ID: id, AGENT: agent, WORKDIR: workdir, CREW_DIR: dir, CREW: crew, PARENT: whoName(parent),
     WORKDIR_NOTE: { worktree: `独立 git worktree，分支 ${branch}（基线 ${base}）`, readonly: '项目主仓库，只读', dir: `${whoName(parent)}指定的目录` }[mode],
     GPU_NOTE: gpu ? `允许使用 GPU ${gpu}（已设置 CUDA_VISIBLE_DEVICES=${gpu}）` : '未分配（CUDA_VISIBLE_DEVICES 已设为空）',
-    PROJECT: projPath, PROJECT_SECTIONS: keys.filter((k) => k !== hardKey).map((k) => `“${k}”`).join('、'), CARD: info.card, DISCUSS: path.join(PKG, 'references', 'discuss.md'), LEDGER: ledgerPath(dir),
+    PROJECT: projPath, PROJECT_SECTIONS: (first.length ? first : keys.filter((k) => k !== hardKey)).map((k) => `“${k}”`).join('、'),
+    PROJECT_REST: first.length ? '其余各节写完想法、到“最后查”再按需看' : '其余各节是别的路线的，与你无关', CARD: info.card, DISCUSS: path.join(PKG, 'references', 'discuss.md'), LEDGER: ledgerPath(dir),
     RECEIPT: receipt,
     JUDGE: st.judge === id
       ? `\n你是全项目的守门者。按 ${path.join(PKG, 'references', 'ideas.md')} 独立核对主线、用户判例、方向页、报告和原始录像。只处理 J 编号的议题。\n`
         + `用 \`${crew} judge J编号\` 查本议题的原件和复议，\`${crew} judge --reply J编号 "……"\` 回报：新想法只写下半页在哪、订正了几处，别的事写判断、理由、依据。其他议题请协调者轮换后再判，不读上次 AI 裁决。不答复资源授权。\n`
-      : kind === 'idea' ? `\n你是${ideaOf(way)}。按 ${path.join(PKG, 'references', 'ideas.md')} 里“叩门人：先写自己的想法，再查论文”一节做。先读什么也照它：下面第 1 节的任务卡、项目页和接班进度照读，多列的旧报告和研究材料先不读。进度文件也照它一步一步往下加，不按第 5 节覆盖写。只读，不判自己过没过关。\n`
+      : kind === 'idea' ? `\n你是${ideaOf(way)}。按 ${path.join(PKG, 'references', 'ideas.md')} 里“叩门人：先写自己的想法，再查论文”一节做。先读什么也照它：下面第 1 节的任务卡、项目页列出的那几节和接班进度照读，多列的旧报告和研究材料先不读。进度文件也照它一步一步往下加，不按第 5 节覆盖写。只读，不判自己过没过关。\n`
         : lead && wrongJudge(dir, st) === id ? `\n${selfJudge(crew)}\n` : '',
     EXTRA_READS: handoff
       ? `3. ${progress} —— 本轮交接现状，重点核对最近纠正和下一步。\n`

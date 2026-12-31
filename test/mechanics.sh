@@ -1223,8 +1223,11 @@ way I1 '不涉及（给 F1 提想法）'; "$CREW" spawn I1 claude --readonly > "
 got I1 所有人 想法这条线 叩门人; rule I1 '叩门人，任务 I1（方向 F1 的叩门人'; grep -q '你是方向 F1 的叩门人' "$B/I1.brief.md" || fail "叩门人开工包"
 # 叩门人先读什么、进度怎么写照 ideas.md，不照给执行任务的通用说法；守门者对新想法只回下半页在哪
 grep -q '方向 F1 的页。先看“怪事”' "$B/I1.brief.md" && ! grep -q '先看“试过什么”' "$B/I1.brief.md" && grep -q '不按第 5 节覆盖写' "$B/I1.brief.md" || fail "叩门人开工包的先读和进度"
+for n in I1 W2; do grep '项目页，只读这几节' "$B/$n.brief.md" > "$T/$n.first"; done
+grep -q '只读这几节：“目标”、“已作废[^”]*”。.*到“最后查”再按需看' "$T/I1.first" || fail "叩门人先读的项目页小节: $(cat "$T/I1.first")"
+grep -q '“当前机制”.*与你无关' "$T/W2.first" || fail "执行任务的项目页小节不该变: $(cat "$T/W2.first")"
 grep -q '方向 F1 的页。先看“试过什么”' "$B/W2.brief.md" || fail "执行任务的先读不该变"
-way I2 找新方向; "$CREW" spawn I2 agy > "$T/o" 2>&1; grep -q '应该加 --readonly' "$T/o" || fail "叩门人没只读应提醒"; got I2 所有人 想法这条线 叩门人; rule I2 '叩门人，任务 I2（全项目的叩门人）'
+way I2 找新方向; "$CREW" spawn I2 agy > "$T/o" 2>&1; grep -q '应该加 --readonly' "$T/o" || fail "叩门人没只读应提醒"; grep -q '只读这几节：“目标”、“已作废[^”]*”。' "$B/I2.brief.md" || fail "全项目叩门人先读的项目页小节"; got I2 所有人 想法这条线 叩门人; rule I2 '叩门人，任务 I2（全项目的叩门人）'
 "$CREW" close W1 >/dev/null; "$CREW" spawn W1 codex --lead --allow $U >/dev/null; got W1 所有人 负责人; rule W1 '路线 W1 的负责人'; ! grep -q '项目页写你是守门者' "$T/o" || fail "普通负责人不该说自己是守门者"
 # 守门者登记成了负责人：提醒，照提醒改登记；改名前的“总 idea 者”也认
 for name in 守门者 '总 idea 者'; do

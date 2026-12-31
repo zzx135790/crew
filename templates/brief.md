@@ -17,7 +17,7 @@
 - GPU：{{GPU_NOTE}}
 {{RESUME_NOTE}}{{JUDGE}}
 ## 1. 先读（读完再动手）
-1. {{PROJECT}} —— 项目页，只读这几节：{{PROJECT_SECTIONS}}。“用户硬约束”一节{{HARD_NOTE}}，不用再去读；其余各节是别的路线的，与你无关。
+1. {{PROJECT}} —— 项目页，只读这几节：{{PROJECT_SECTIONS}}。“用户硬约束”一节{{HARD_NOTE}}，不用再去读；{{PROJECT_REST}}。
 2. {{CARD}} —— 你的任务卡
 {{EXTRA_READS}}
 ## 2. 本任务要用的技能
