@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildCli, healthFor, healthLine, guardActor, prepareRotation, guardTransition, rotationAt } from '../lib/lifecycle.mjs';
+import { buildCli, coordReminder, healthFor, healthLine, guardActor, prepareRotation, guardTransition, rotationAt, workChange } from '../lib/lifecycle.mjs';
 
 test('轮换后拒绝迟到命令与缺号写入，未升级任务兼容旧前缀', () => {
   const t = { instance: 'new' };
@@ -44,4 +44,45 @@ test('健康度只按当前实例提醒，缺失记录不猜历史', () => {
     assert.match(healthLine({ ...h, ...values }), /建议轮换/);
     assert.match(healthLine({ ...h, ...values }, true), /\x1b\[33m/);
   }
+});
+
+test('主会话不因消息数、关窗数或压缩而轮换，子会话仍有原来的建议', () => {
+  const health = { ...healthFor(), sent: 100, received: 100, closed: 10, compacted: true };
+  assert.equal(coordReminder({ health }), null);
+  assert.doesNotMatch(healthLine(health, false, false), /建议轮换|压缩/);
+  assert.match(healthLine(health), /建议轮换/);
+});
+
+test('研究任务用方向和猜测核对。同名阶段不能遮住换题，同一题的辅助工作不误报', () => {
+  const current = { phase: '首轮验证', dir: 'F1', guess: '猜1' };
+  assert.equal(workChange(undefined, current), null);
+  assert.equal(workChange(current, { ...current }), null);
+  assert.equal(workChange(current, { phase: current.phase }), null);
+  assert.match(workChange(current, { ...current, dir: 'F2' }), /F1.*F2/);
+  assert.match(workChange(current, { ...current, guess: '猜2' }), /猜1.*猜2/);
+  assert.match(workChange(current, { phase: '第二轮验证' }), /首轮验证.*第二轮验证/);
+});
+
+test('主会话到期后可以收尾，不能用其他派工入口绕过，负责人和子会话不受影响', () => {
+  const s = { coord: { rotationDue: { reason: '换问法' } }, tasks: {} };
+  for (const [cmd, ...args] of [
+    ['new', 'W'], ['spawn', 'W', 'claude'], ['lead', 'W'], ['lead', 'W', '--other', '--off'], ['reopen', 'W', '新工作'],
+    ['direction', 'new', '新方向'], ['direction', 'F1', '--start', '--by', 'U3'],
+    ['discuss', 'D', '--members', 'claude,codex'], ['discuss', 'D', '--approve'], ['discuss', 'D', '--more', '继续'],
+    ['judge', '新议题'], ['judge', '--again', 'J1', '请重评'], ['send', 'W', '开工'],
+  ]) {
+    assert.throws(() => guardTransition(s, 'coord', cmd, args), /换问法.*rotate coord/, cmd);
+    guardTransition(s, 'T1', cmd, args);
+  }
+  for (const [cmd, ...args] of [
+    ['status'], ['pending'], ['rules'], ['reply', 'A1', '答复'], ['decide', '原话'], ['ask', '--user'],
+    ['close', 'W'], ['send', '--finish', 'W', '收尾'], ['lead', 'W', '--off'], ['judge', 'J1'],
+    ['direction', 'F1', '--stop', '--by', 'U2'], ['direction', 'F1', '--compare', '猜2'],
+    ['discuss', 'D', '--reject', '先不做'], ['rotate', 'coord'], ['rotate', 'coord', '--cancel', 'R1'],
+  ]) guardTransition(s, 'coord', cmd, args);
+  s.coord.rotation = { key: 'R1', phase: 'preparing' };
+  guardTransition(s, 'coord', 'close', ['W']);
+  assert.throws(() => guardTransition(s, 'coord', 'spawn', ['W']), /R1/);
+  s.coord.rotation.phase = 'ready';
+  assert.throws(() => guardTransition(s, 'coord', 'reply', ['A1']), /尚不可/);
 });

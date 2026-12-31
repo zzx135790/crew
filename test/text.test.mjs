@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseFrontmatter } from '../lib/skills.mjs';
-import { inputText, boxEmpty, hasDialog, isBusy, pickOption, sections, findSection, cutSection, stripAnsi } from '../lib/text.mjs';
+import { inputText, boxEmpty, hasDialog, codexCurrentWorktree, isBusy, pickOption, sections, findSection, cutSection, stripAnsi } from '../lib/text.mjs';
 
 // 以下截屏片段取自 2026-12-02 实测（tmux capture-pane -e）
 const E = '\x1b';
@@ -45,6 +45,29 @@ const claudeBypass = `  ❯ No, exit\n    Yes, I accept\n  Enter to confirm · E
 const agyTrust = `Do you trust the contents of this project?\n> Yes, I trust this folder\n  No, exit\n  ↑/↓ Navigate · enter Confirm`;
 
 const codexTrust = `  Trust this folder? Codex can read, edit, and run files here.\n› 1. Trust and continue\n  2. Back to Agent Command Center\n  enter continue · esc back`;
+
+// Codex 0.180.0 在隔离的 Git 仓库里输入 /new，分别取宽屏和窄屏的菜单。
+const worktreeMenu = `  Where should the new conversation run?
+
+
+› 1. Use current Git worktree  Keep using the current working directory
+  2. Create new Git worktree   Create a separate checkout of this repository in another directory
+
+  enter select · esc back`;
+test('Codex /new 仅认完整且当前工作树在第一项并已选中的菜单', () => {
+  assert.ok(hasDialog(worktreeMenu));
+  assert.ok(codexCurrentWorktree('旧消息\n' + worktreeMenu));
+  assert.ok(codexCurrentWorktree(worktreeMenu.replace('working directory','working\n directory')));
+  assert.ok(codexCurrentWorktree('  Where should the new\n  conversation run?\n\n› 1. Use current Git worktree\n  2. Create new Git worktree\n\n  enter select · esc back'));
+  const moved = worktreeMenu.replace('› 1.', '  1.').replace('  2.', '› 2.');
+  assert.ok(hasDialog(moved));
+  for (const other of [
+    moved, worktreeMenu.replace('new conversation', 'forked conversation'),
+    worktreeMenu.replace('Create new', 'Delete this'), worktreeMenu.replace('1.', '2.'),
+    worktreeMenu.replace('enter select · esc back', ''), worktreeMenu + '\n' + codexIdle,
+    worktreeMenu + '\n› 草稿', codexTrust, 'Keep worktree, end tmux session',
+  ]) assert.equal(codexCurrentWorktree(other), false, other);
+});
 
 test('启动对话框：识别并算出移动步数', () => {
   assert.equal(pickOption(codexTrust, [/Yes, I trust/i, /Trust and continue/i]), 0);

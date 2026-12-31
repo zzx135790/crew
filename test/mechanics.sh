@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # crew 机制自测：用 cat 代替真实 agent（CREW_TEST_CLI=1），不消耗任何模型额度。
 # 覆盖：spawn / done / 依据变更提醒 / reopen 保留上一轮报告 / close / 接续 spawn / GPU 重叠提醒 / 讨论组（协调会话发起、执行会话发起）/ 路线负责人层级 / 决定账本与原话核对 / 结论索引。
-# 用法：test/mechanics.sh [basic|discuss|question|subdiscuss|levels|numbers|grants|archive|direction|direction2|direction3|direction4|rules|roles|coord|names]；不带参数按顺序全跑。各段互不依赖，npm test 用 test/run.sh 并行跑。
+# 用法：test/mechanics.sh [basic|discuss|question|subdiscuss|levels|numbers|grants|archive|direction|direction2|direction3|direction4|rules|roles|coord|coordgate|names]；不带参数按顺序全跑。各段互不依赖，npm test 用 test/run.sh 并行跑。
 set -euo pipefail
 ONLY=${1:-}
-case $ONLY in ''|basic|discuss|question|subdiscuss|levels|numbers|grants|archive|direction|direction2|direction3|direction4|rules|roles|coord|names) ;; *) echo "没有这一段: $ONLY"; exit 2;; esac
+case $ONLY in ''|basic|discuss|question|subdiscuss|levels|numbers|grants|archive|direction|direction2|direction3|direction4|rules|roles|coord|coordgate|names) ;; *) echo "没有这一段: $ONLY"; exit 2;; esac
 part() { [[ -z $ONLY || $ONLY == "$1" ]]; }
 CREW="$(cd "$(dirname "$0")/.." && pwd)/bin/crew"
 source "$(dirname "${BASH_SOURCE[0]}")/tmux-isolate.sh"
@@ -14,7 +14,7 @@ cleanup() { for s in "$S" "$S-b"; do tmux kill-session -t "=$s" 2>/dev/null || t
 trap cleanup EXIT
 fail() { echo "FAIL: $*"; exit 1; }
 export CREW_TEST_CLI=1
-unset CREW_TASK CREW_DIR CREW_INSTANCE CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID ANTIGRAVITY_CONVERSATION_ID   # 在 crew 子会话里跑测试时，不要继承它的身份
+unset CREW_TASK CREW_DIR CREW_INSTANCE CREW_HANDOFF CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID ANTIGRAVITY_CONVERSATION_ID   # 在 crew 子会话里跑测试时，不要继承它的身份
 
 git init -q "$T/repo"
 git -C "$T/repo" checkout -q -b main
@@ -1190,6 +1190,12 @@ done
 sed -i 's/"agent": "other"/"agent": "claude"/' "$CREW_DIR/crew.json"
 CLAUDE_CODE_SESSION_ID=s1 TMUX_PANE=%99999 "$CREW" status 2>"$T/e" >/dev/null; [[ ! -s $T/e ]] || fail "别的窗口不应拿到协调会话的规则卡"
 CLAUDE_CODE_SESSION_ID=s1 TMUX_PANE=$P "$CREW" status 2>"$T/e" >/dev/null; grep -q '规则卡：你是协调会话' "$T/e" || fail "协调会话应拿到规则卡"
+! grep -q '主会话建议轮换.*上下文已压缩' "$T/e" || fail "压缩只补发规则卡"
+echo "${M[claude]}" >> "${F[claude]}"
+CLAUDE_CODE_SESSION_ID=s1 TMUX_PANE=$P "$CREW" new Snap 交接 2>"$T/e" >/dev/null
+grep -q '规则卡：你是协调会话' "$T/e" && [[ $(dec coord.rotationDue) == null ]] || fail "多次压缩也不应触发轮换"
+CLAUDE_CODE_SESSION_ID=s1 TMUX_PANE=$P "$CREW" pending coord >"$T/o" 2>"$T/e"
+! grep -q '轮换' "$T/o" || fail "压缩不能留下轮换待办"
 "$CREW" status 2>"$T/e" >/dev/null; [[ ! -s $T/e ]] || fail "人在普通终端里敲不附"
 "$CREW" lead Kclaude >/dev/null; CREW_TASK=Kclaude "$CREW" rules > "$T/o"; grep -q '规则卡：你是路线 Kclaude 的负责人' "$T/o" && ! grep -q '{{' "$T/o" || fail "负责人规则卡"
 fi
@@ -1246,6 +1252,140 @@ sed -i '/^### /d' "$CREW_DIR/PROJECT.md"; card W4; "$CREW" spawn W4 codex > "$T/
 for n in $ALL; do grep -q "^- 给$n的\$" "$B/W4.brief.md" || fail "旧项目页应整份发，少了 $n"; done
 fi
 
+if part coordgate; then
+# 每个场景都是单独的协作目录，终端只跑 cat。接管和自动取消另见 coord 段。
+main_run() { TMUX_PANE=$P CLAUDE_CODE_SESSION_ID=main "$CREW" "$@" >"$T/o" 2>&1; }
+refuse() {
+  local why=$1; shift
+  if main_run "$@"; then fail "不应放行 $*"; fi
+  grep -q -- "$why" "$T/o" || fail "$* 缺 $why: $(cat "$T/o")"
+}
+project() {
+  export CREW_DIR="$T/project-$1"
+  main_run init "$CREW_DIR" --pane "$P" --agent claude --repo "$T/repo"
+  cp "$T/crew/PROJECT.md" "$CREW_DIR/"
+}
+project phase
+card A; card B; card Next; card L
+refuse --phase spawn A codex --readonly
+[[ ! -e $CREW_DIR/results/A.md ]] || fail "没声明阶段不应动报告"
+main_run spawn L claude --lead --readonly --phase 拟定方案
+main_run spawn A codex --readonly --phase 拟定方案
+main_run spawn B claude --readonly --phase 拟定方案
+node -e 'const f=process.argv[1],s=require(f); Object.assign(s.coord.health,{sent:10,received:14,closed:6,compacted:true}); require("fs").writeFileSync(f, JSON.stringify(s))' "$CREW_DIR/crew.json"
+CREW_TASK=A "$CREW" send up 到线 >/dev/null
+main_run status
+[[ $(dec coord.rotationDue) == null ]] && ! grep -q '建议轮换\|必须轮换' "$T/o" || fail "计数和旧压缩标记均不触发轮换"
+CREW_TASK=A "$CREW" ask 还要收尾吗 >/dev/null
+n=$(tmux list-windows -t "$S" | wc -l)
+refuse '主会话必须轮换.*拟定方案.*正式执行' spawn Next codex --phase 正式执行
+[[ ! -e $CREW_DIR/worktrees/Next && ! -e $CREW_DIR/results/Next.md && ! -e $CREW_DIR/tasks/Next.brief.md ]] || fail "换阶段不应留下开工文件"
+[[ $(tmux list-windows -t "$S" | wc -l) == "$n" ]] || fail "拒绝前已开窗口"
+refuse '必须轮换' spawn Next codex --phase 拟定方案
+refuse '必须轮换' new Late 测试
+refuse '必须轮换' discuss D --members claude,codex
+refuse '必须轮换' judge 先裁决
+refuse '必须轮换' direction new 换方向
+refuse '必须轮换' reopen A 新任务
+refuse '必须轮换' send A 再开一轮
+main_run reply A1 收尾
+main_run send --finish B 先收尾
+main_run decide 明白 --scope 收尾
+main_run rebrief B
+echo 改了目标 >> "$CREW_DIR/tasks/B.md"
+refuse '不能变更任务卡' rebrief B
+main_run pending coord; grep -q '必须轮换' "$T/o" || fail "到期原因应保留在 pending"
+main_run status; grep -q '必须轮换' "$T/o" || fail "到期原因应保留在 status"
+CREW_TASK=L card L-1
+CREW_TASK=L "$CREW" spawn L-1 codex --readonly >/dev/null || fail "不能把主会话限制加给负责人"
+fill_report A 完成; CREW_TASK=A "$CREW" done >/dev/null; main_run close A
+[[ $(dec asks.A1.state) == '"answered"' && $(dec tasks.A.state) == '"closed"' ]] || fail "收尾答疑应落盘"
+[[ $(logq '"type":"rotation-due"') == 1 && $(logq '主会话必须轮换') == 1 ]] || fail "轮换应落一次账并跟来信提醒一次"
+
+project correction
+main_run decide 继续 --scope 没换方向 --case 继续：原问法
+[[ $(dec coord.rotationDue) == null ]] || fail "继续不触发轮换"
+refuse '没有记账' decide 换 --scope 失败 --case F8换问法：原问法
+refuse '没有记账' decide 换 --scope 失败 --rotate typo
+[[ $(dec coord.rotationDue) == null && $(dec seq.U) == 1 ]] || fail "失败的决定不能记账或触发"
+main_run decide 重新想 --scope 独立重评 --case 换问法：原问法
+grep -q '主会话必须轮换.*U2.*换问法' "$T/o" || fail "纠正后应立即提示"
+refuse '必须轮换' new More 继续
+
+project overlap
+main_run decide 换个方式 --scope 换阶段也要重评 --case 换问法：原问法 --rotate phase
+[[ $(dec coord.rotationDue.kind) == '"rethink"' ]] || fail "转阶段时同时换问法，须按独立重评交接"
+
+project route
+printf '\n## 路线 L：到这里结束\n交接测试\n' >> "$CREW_DIR/PROJECT.md"
+card L; main_run spawn L codex --lead --readonly --phase 路线收尾
+main_run close L
+[[ $(dec coord.rotationDue) == null ]] || fail "常驻角色关窗不算结题"
+main_run close L --archive
+grep -q '主会话必须轮换.*路线 L 已归档' "$T/o" || fail "归档路线后应提示"
+refuse '必须轮换' new Next 下一轮
+
+project batch
+card A; card B; card A-rev; card Lead
+main_run spawn Lead claude --readonly --phase 第一次排查
+main_run lead Lead
+for id in A B A-rev; do
+  main_run spawn "$id" claude --readonly --phase 第一次排查
+  fill_report "$id" 完成; CREW_TASK=$id "$CREW" done >/dev/null
+done
+main_run close A-rev; main_run close A
+[[ $(dec coord.rotationDue) == null ]] || fail "关闭审查或同批还有工作时不能触发"
+main_run close B
+grep -q '主会话必须轮换.*第一次排查' "$T/o" || fail "一轮结题后应主动要求轮换"
+refuse '必须轮换' spawn A claude --phase 第一次排查
+
+project question
+for n in 1 2; do
+  main_run direction new "问题$n"
+  sed -i 's/^## \(怪事\|要弄明白什么\|盯的数\|和别的方向不同在哪\)$/&\n有内容/; s/^## 现在猜的原因$/&\n- 猜1：在背/' "$CREW_DIR/directions/F$n.md"
+  main_run decide "做$n" --scope "问题$n"
+done
+main_run direction F1 --start --by U1
+refuse '主会话必须轮换.*F1.*F2' direction F2 --start --by U2
+[[ $(dec directions.F2.state) == '"queued"' ]] || fail "被拦时不能先切方向"
+main_run decide 先停一下 --scope 暂停原方向
+main_run direction F1 --pause --by U3 || fail "可以暂停原方向: $(cat "$T/o")"
+
+research_pair() {
+  local id
+  project "$1"
+  main_run direction new 新问题
+  sed -i 's/^## \(怪事\|要弄明白什么\|盯的数\|和别的方向不同在哪\)$/&\n有内容/; s/^## 现在猜的原因$/&\n- 猜1：原判断\n- 猜2：新判断/' "$CREW_DIR/directions/F1.md"
+  main_run decide 试试 --scope 问题一
+  main_run direction F1 --start --by U1
+  for id in R1 R2; do
+    card "$id"
+    sed -i '/^不涉及$/d; s/^- 方向：$/&F1/; s/^- 猜测：$/&猜1/; s/^- 结果一：$/&有 → 做甲/; s/^- 结果二：$/&没有 → 做乙/' "$CREW_DIR/tasks/$id.md"
+    main_run spawn "$id" claude --readonly --phase 验证
+  done
+}
+research_pair misses
+for id in R1 R2; do
+  fill_report "$id" 暂无答案
+  sed -i 's/^- 看到的是：$/&没答案/; s/^- 那个数：$/&没动/' "$CREW_DIR/results/$id.md"
+  CREW_TASK=$id "$CREW" done >/dev/null
+  main_run close "$id"
+  if [[ $id == R1 ]]; then [[ $(dec coord.rotationDue) == null ]] || fail "一次没答案不应触发"; fi
+done
+[[ $(dec coord.rotationDue.kind) == '"rethink"' ]] && grep -q 'F1 连着 2 次没答案' "$T/o" || fail "整批交付同时卡住，须按独立重评交接"
+
+research_pair research
+sed -i 's/猜1/猜2/' "$CREW_DIR/tasks/R2.md"
+refuse '主会话必须轮换.*猜1.*猜2' rebrief R2
+[[ $(dec tasks.R2.way.guess) == '"猜1"' ]] || fail "被拦后原任务不能换猜测"
+main_run decide 换一个 --scope 纠正 --case "F1 退回：先前判断"
+[[ $(dec coord.rotationDue.kind) == '"rethink"' ]] || fail "交接前遇到方向纠正应改为独立重评"
+main_run rotate coord
+grep -q '独立重评的原始证据' "$T/o" || fail "重评交接不应把旧判断写成接班结论"
+export CREW_DIR="$T/crew"
+echo "主会话强制轮换: 通过"
+fi
+
 if part coord; then
 # 协调会话自己换新会话。窗口里是 cat：打进去的字会原样回显，会话编号由测试给
 "$CREW" init "$CREW_DIR" --pane "$P" --agent claude >/dev/null
@@ -1256,9 +1396,12 @@ until_() { local i; for i in $(seq 120); do "$@" && return 0; sleep 0.2; done; r
 is() { [[ $(phase) == "$1" ]]; }
 seen() { tmux capture-pane -p -J -t "$P" | grep -q -- "$1"; }
 fresh() { tmux send-keys -t "$P" C-u; sleep 0.2; tmux send-keys -t "$P" -R; tmux clear-history -t "$P"; } # 先清掉没回车的字，不然 cat 过后又回显
-card T1; "$CREW" spawn T1 codex >/dev/null
+card T1; co old spawn T1 codex --phase 第一轮
 if CLAUDE_CODE_SESSION_ID=x TMUX_PANE=%99999 "$CREW" rotate coord > "$T/o" 2>&1; then fail "别的窗口不能替协调会话换"; fi
 if CREW_TASK=T1 "$CREW" rotate coord > "$T/o" 2>&1; then fail "子会话不能换协调会话"; fi
+co old decide 定稿 --scope 进入实现 --rotate phase
+grep -q '主会话必须轮换.*U1' "$T/o" || fail "正式派工前应主动要求轮换"
+if co old new First 测试; then fail "不能等到 ready 才拦派工"; fi
 echo 旧交接 > "$F"; sleep 0.1
 co old rotate coord; grep -q 'R1 已登记' "$T/o" || fail "登记: $(cat "$T/o")"
 co old rotate coord; grep -q '未重复发起' "$T/o" || fail 重复登记
@@ -1280,11 +1423,16 @@ co new rotate coord --accept R1 || fail "$(cat "$T/o")"; is 无 || fail 没结�
 until_ seen 交接时的问题 || fail "接管后应送出排队的消息"
 co new rotate coord --accept R1; grep -q 未重复 "$T/o" || fail 重复接管
 co new new T9 x || fail "接管后应能操作"
+if co old new Old 旧; then fail "原窗格里旧会话的迟到命令也要拦"; fi
+[[ $(dec coord.rotationDue) == null && $(dec coord.work) == null ]] || fail "接班后才解除限制"
+card Live; co new spawn Live codex --readonly --phase 接班测试
+co new rotate coord --due rethink
 # 正在忙、有草稿都等；等过了头自动取消，说明原因，对话没动
 fresh; tmux send-keys -t "$P" -l '❯ 用户的草稿'
 co new rotate coord; echo 交接二 > "$F"; co new rotate coord --ready R2; sleep 2.5; is ready || fail "有草稿应等着: $(phase)"
 ! seen /clear || fail "有草稿不能清空"
 until_ is 无 || fail "到时应取消"; fresh
+if co new new TooEarly 旧; then fail "超时取消不能开新工作"; fi
 until_ seen '没换成.*输入框里有字' || fail "应说明没换成的原因"
 # 空下来以后又开始新一轮：取消
 fresh; co new rotate coord; echo 交接三 > "$F"; co new rotate coord --ready R3; until_ grep -q '"R3","action":"idle"' "$CREW_DIR/log.jsonl" || fail 没等到空闲; tmux send-keys -t "$P" -l 'esc to interrupt'
@@ -1293,6 +1441,57 @@ until_ seen '新一轮对话' || fail "应说明取消原因"
 # 用户叫停；重新 init 也算作废
 co new rotate coord; co new rotate coord --cancel R4; is 无 || fail 取消
 co new rotate coord; "$CREW" init "$CREW_DIR" --pane "$P" --agent claude >/dev/null; is 无 || fail "重新绑定应清掉轮换"
+
+# 到期独立于轮换进度，收发不加计数门槛。取消、重新绑定都不能解锁。
+co new pending coord; grep -q '主会话必须轮换.*独立重评' "$T/o" || fail "重新绑定不应清除重评"
+co new rotate coord; co new status; grep -q 'R6 在写交接' "$T/o" || fail "交接时应显示进度"
+if co new spawn T9 claude; then fail "写交接时不能派工"; fi
+co new rotate coord --cancel R6
+co new pending coord; grep -q '主会话必须轮换' "$T/o" || fail "取消不应清除轮换要求"
+co new close T1 || fail "到期后可以收尾"
+
+# 模拟 Codex /new 的工作树菜单。cat 把终端按键逐字转给假界面，不接入模型。
+cat > "$T/menu.py" <<'PY'
+import subprocess, sys, tty
+tty.setcbreak(0)
+keys = subprocess.Popen(['cat'], stdout=subprocess.PIPE).stdout
+assert keys.readline().strip() == b'/new'
+print('Where should the new conversation run?\n\n› 1. Use current Git worktree\n  2. Create new Git worktree\n\n  enter select · esc back', flush=True)
+assert keys.read(1) == b'1'
+print('\033[2J\033[H', end='', flush=True)
+brief = keys.readline().decode()
+assert brief.startswith('[crew 接班 ')
+with open(sys.argv[1], 'w') as f:
+    f.write(brief)
+keys.read()
+PY
+CP=$(tmux new-window -d -P -F '#{pane_id}' -t "$S:" -n codex "exec python3 '$T/menu.py' '$T/brief'")
+inherited=%99999
+cx() { local sid=$1; shift; CODEX_THREAD_ID=$sid TMUX_PANE=$inherited "$CREW" "$@" >"$T/o" 2>&1; }
+cx before init "$CREW_DIR" --pane "$CP" --agent codex
+if cx before new Before 接班前; then fail "换平台重绑也不能开新工作"; fi
+# 后台继承的窗格号也可能恰好属于在途任务。主线程和接班说明可核实，普通子会话不能借此取得主身份。
+inherited=$(dec tasks.Live.pane | tr -d '"')
+cx other pending; grep -q '^Live 交接待办' "$T/o" || fail "未绑定的线程仍按窗格认任务"
+CREW_TASK=Live cx before pending; grep -q '^Live 交接待办' "$T/o" || fail "显式子任务身份优先"
+cx before pending; grep -q '^coord 交接待办' "$T/o" || fail "过期窗格不应盖过登记的主线程"
+cx before rotate coord; echo 接班 > "$F"; cx before rotate coord --ready R7
+if cx other rotate coord --accept R7; then fail "仍处于 ready 不能提前接管"; fi
+until_ test -s "$T/brief" || fail "Codex /new 没有回到输入框，或接班说明发错了"
+grep -q '独立重评' "$T/brief" || fail "独立重评的要求应带到新会话"
+[[ $(logq 'worktree-current') == 1 ]] || fail "应只选一次当前工作树"
+token=$(sed -n 's/.*CREW_HANDOFF=\([a-f0-9]*\).*/\1/p' "$T/brief")
+[[ -n $token ]] && ! grep -q "$token" "$CREW_DIR/crew.json" || fail "接班码只应出现在发给该窗格的说明里"
+if CREW_HANDOFF=$token cx before rotate coord --accept R7; then fail "旧线程拿接班码也不能接管"; fi
+if CREW_HANDOFF=wrong cx after rotate coord --accept R7; then fail "错误的接班码不能替代过期的窗格号"; fi
+if CREW_TASK=Live CREW_HANDOFF=$token cx after rotate coord --accept R7; then fail "子任务不能带码接管主会话"; fi
+CREW_HANDOFF=$token cx after rotate coord --accept R7 || fail "新线程带完整前缀应能接管: $(cat "$T/o")"
+is 无 && [[ $(dec coord.health.received) == 0 && $(dec coord.rotationDue) == null ]] || fail "接管后应清掉轮换和计数"
+if CREW_HANDOFF=$token cx before rotate coord; then fail "接班码不允许旧会话发起下一轮"; fi
+if cx before new Late 旧; then fail "Codex 旧线程的迟到命令不应执行"; fi
+if cx before send up 迟到; then fail "旧线程不能借用在途任务的身份"; fi
+grep -q '旧会话停止操作' "$T/o" || fail "旧线程应按已离任的主会话处理"
+cx after new After 接班后 || fail "接管后新线程应可继续"
 echo "协调会话换会话: 通过"
 fi
 
