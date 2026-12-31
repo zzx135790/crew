@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildCli, coordReminder, healthFor, healthLine, guardActor, prepareRotation, guardTransition, rotationAt, workChange } from '../lib/lifecycle.mjs';
+import { buildCli, coordReminder, healthFor, healthLine, guardActor, prepareRotation, guardTransition, rotationAt, guardRound, unseenWay, seeWay } from '../lib/lifecycle.mjs';
 
 test('轮换后拒绝迟到命令与缺号写入，未升级任务兼容旧前缀', () => {
   const t = { instance: 'new' };
@@ -53,14 +53,35 @@ test('主会话不因消息数、关窗数或压缩而轮换，子会话仍有�
   assert.match(healthLine(health), /建议轮换/);
 });
 
-test('研究任务用方向和猜测核对。同名阶段不能遮住换题，同一题的辅助工作不误报', () => {
-  const current = { phase: '首轮验证', dir: 'F1', guess: '猜1' };
-  assert.equal(workChange(undefined, current), null);
-  assert.equal(workChange(current, { ...current }), null);
-  assert.equal(workChange(current, { phase: current.phase }), null);
-  assert.match(workChange(current, { ...current, dir: 'F2' }), /F1.*F2/);
-  assert.match(workChange(current, { ...current, guess: '猜2' }), /猜1.*猜2/);
-  assert.match(workChange(current, { phase: '第二轮验证' }), /首轮验证.*第二轮验证/);
+test('没有本轮卡、或有决定没对照，都不能开新工作，收尾和记账照常', () => {
+  const card = { question: '哪种读出更准', done: '两种各跑一次' };
+  const start = [['new', 'W'], ['spawn', 'W', 'claude'], ['send', 'W', '开工'], ['direction', 'F1', '--start', '--by', 'U3'], ['discuss', 'D', '--members', 'claude,codex']];
+  const rest = [['status'], ['close', 'W'], ['decide', '原话'], ['send', '--finish', 'W', '收尾'], ['reply', 'A1', '答复'], ['rotate', 'coord'], ['round'], ['round', '--check', 'U3', '没变']];
+  for (const [cmd, ...args] of start) {
+    assert.throws(() => guardRound({}, cmd, args), /还没有本轮卡.*crew round/, cmd);
+    guardRound({ round: card }, cmd, args);
+    assert.throws(() => guardRound({ round: { ...card, checks: { U3: { from: 'T1', text: '换个问法' } } } }, cmd, args), /哪种读出更准.*U3.*换个问法.*--check U3/s, cmd);
+  }
+  for (const [cmd, ...args] of rest) {
+    guardRound({}, cmd, args);
+    guardRound({ round: { ...card, checks: { U3: { from: 'T1', text: '换个问法' } } } }, cmd, args);
+  }
+  guardRound({}, 'round', ['新问题', '--done', '答完']); // 开卡本身不需要先有卡
+});
+
+test('本轮没见过的方向或猜测要先对照，见过的和新开始的方向不再问', () => {
+  const way = (dir, guess) => ({ state: 'ok', dir, guess });
+  const r = {};
+  assert.equal(unseenWay(r, way('F1', '猜1')), null); // 第一个就算本轮的
+  seeWay(r, way('F1', '猜1'));
+  assert.equal(unseenWay(r, way('F1', '猜1')), null);
+  assert.equal(unseenWay(r, { state: 'off' }), null);
+  assert.equal(unseenWay(r, way('F1', '猜2')), 'F1/猜2');
+  assert.equal(unseenWay(r, way('F2', '猜1')), 'F2/猜1');
+  seeWay(r, { state: 'ok', dir: 'F2' }); // 用户定了开始 F2，那条决定已经对照过
+  assert.equal(unseenWay(r, way('F2', '猜3')), null);
+  seeWay(r, way('F2', '猜3'));
+  assert.equal(unseenWay(r, way('F2', '猜1')), 'F2/猜1');
 });
 
 test('主会话到期后可以收尾，不能用其他派工入口绕过，负责人和子会话不受影响', () => {
@@ -69,7 +90,7 @@ test('主会话到期后可以收尾，不能用其他派工入口绕过，负�
     ['new', 'W'], ['spawn', 'W', 'claude'], ['lead', 'W'], ['lead', 'W', '--other', '--off'], ['reopen', 'W', '新工作'],
     ['direction', 'new', '新方向'], ['direction', 'F1', '--start', '--by', 'U3'],
     ['discuss', 'D', '--members', 'claude,codex'], ['discuss', 'D', '--approve'], ['discuss', 'D', '--more', '继续'],
-    ['judge', '新议题'], ['judge', '--again', 'J1', '请重评'], ['send', 'W', '开工'],
+    ['judge', '新议题'], ['judge', '--again', 'J1', '请重评'], ['send', 'W', '开工'], ['round', '新问题', '--done', '答完'],
   ]) {
     assert.throws(() => guardTransition(s, 'coord', cmd, args), /换问法.*rotate coord/, cmd);
     guardTransition(s, 'T1', cmd, args);
@@ -79,6 +100,7 @@ test('主会话到期后可以收尾，不能用其他派工入口绕过，负�
     ['close', 'W'], ['send', '--finish', 'W', '收尾'], ['lead', 'W', '--off'], ['judge', 'J1'],
     ['direction', 'F1', '--stop', '--by', 'U2'], ['direction', 'F1', '--compare', '猜2'],
     ['discuss', 'D', '--reject', '先不做'], ['rotate', 'coord'], ['rotate', 'coord', '--cancel', 'R1'],
+    ['round'], ['round', '--answered', '第一种'], ['round', '--check', 'U3', '重评'],
   ]) guardTransition(s, 'coord', cmd, args);
   s.coord.rotation = { key: 'R1', phase: 'preparing' };
   guardTransition(s, 'coord', 'close', ['W']);

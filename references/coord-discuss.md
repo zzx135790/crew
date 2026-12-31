@@ -4,7 +4,7 @@
 
 同一件事想听几个不同模型的意见时用：idea 和方法、方案取舍、实验设计里有真分歧的地方。它只讨论不执行，结论还要你转给用户决定。
 1. `crew new D1 <标题> --discuss`，填写 `tasks/D1.md`：议题（写成问句，有候选就列出）、主线对应、要产出；可选：背景与必读（≤3 个绝对路径）、不讨论。
-2. `crew discuss D1 --phase "阶段名" --members codex:gpt-6.3-astra/max,claude:opus/high,agy:gemini-4-carbon [--rounds 2]`
+2. `crew discuss D1 --members codex:gpt-6.3-astra/max,claude:opus/high,agy:gemini-4-carbon [--rounds 2]`
    - 成员写法 `平台[:模型[/effort]]`，2–6 个，按顺序记为 A、B、C…；agy 的型号照 `agy models` 列的写，不加 `/effort`。
    - 成员尽量来自不同平台，模型按 `references/models.md` 选（讨论组里的 Codex 用 astra / max）。作者的经验是，讨论 idea 时 agy carbon-high 常能提出合适的方法。
    - 默认 2 轮。

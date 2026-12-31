@@ -57,7 +57,7 @@ flowchart TD
 ### 核心设计约束
 
 - **用户决定逐字入账，杜绝假传圣旨**：用户的拍板用 `crew decide` 逐字记入 `DECISIONS.md`（编号 `U1, U2…`）。特权操作须通过 `--allow U3` 或 `decide --card` 显式带入开工包；交付报告中用 `「」` 引用的用户原话，`crew done` 会自动查账核验，对不上拒绝交付。
-- **长会话不丢规则**：`PROJECT.md` 只写现状（公共节 + 各路线节，超 30 行提醒），硬约束可用 `###` 按角色分发（所有人、负责人、执行任务、守门者、叩门人），避免无关变更打扰其他路线。会话上下文压缩后，下一条 `crew` 命令会自动重送该角色的规则卡（也可随时 `crew rules` 查看）。主会话按工作阶段和独立重评需要轮换。
+- **长会话不丢规则**：`PROJECT.md` 只写现状（公共节 + 各路线节，超 30 行提醒），硬约束可用 `###` 按角色分发（所有人、负责人、执行任务、守门者、叩门人），避免无关变更打扰其他路线。会话上下文压缩后，下一条 `crew` 命令会自动重送该角色的规则卡（也可随时 `crew rules` 查看）。主会话答完本轮问题、问题变了或需要独立重评时轮换。
 - **按技能与模型选平台**：`crew skills` 列出三个平台各自安装的技能，`spawn` 时校验目标平台确实具备任务卡点名的技能；模型与 effort 匹配策略见 `references/models.md`。
 
 ---
@@ -162,7 +162,7 @@ flowchart TD
 ```bash
 crew new D1 "数据增强该用哪种方案" --discuss
 # 填好 tasks/D1.md 的议题、主线对应、要产出
-crew discuss D1 --phase "选定验证方案" --members codex:gpt-6.3-astra/max,claude:opus/high,agy:gemini-4-carbon-high
+crew discuss D1 --members codex:gpt-6.3-astra/max,claude:opus/high,agy:gemini-4-carbon-high
 ```
 
 - 各轮发言保存在 `<协作目录>/discussions/D1/`；想追问某个观点可直接切去对应成员窗口。
@@ -180,7 +180,7 @@ crew discuss D1 --phase "选定验证方案" --members codex:gpt-6.3-astra/max,c
 - **方向追踪（`directions/F1.md`）**：一件说不通的怪事一页（盯哪个数、当前猜测、试过什么、用户评价），全项目最多同时开启 3 个，其余排队；启停由用户决定（`--by U编号`）。所有实验与分析任务必须挂在某个方向上，写清正反两种结果各自触发什么动作，否则拒绝 `spawn`；`close` 时结果自动写入方向页。**同一方向连续两次无答案会自动锁死新派单**，会话必须挑一好一坏两份录像用 `crew direction F1 --ask … --good … --bad …` 请你定夺。`crew direction` 可单行总览所有方向。
 - **叩门人与守门者分离**：
   - **叩门人（提想法）**：先写自己的想法，再查论文和旧实验来改，交半页。全项目常驻叩门人攒够 3 个未看想法即停下等待；各方向的叩门人按提案开只读任务，验收即关。新猜测可用 `crew direction F1 --compare 猜2` 对照已排除记录与用户判例。
-  - **守门者（判想法）**：协调者用 `crew spawn Ideas codex --phase "筛选方案" --readonly --judge` 派出，给新想法补半页弱点，不提想法（你在场由你判，你不在时可标“AI 代看”，你的“对/烦”原样记入判例供其学习）。通过 `crew judge` 登记议题、`--reply` 答复、`--again` 复议（AI 裁决不授予任何执行权限；换议题前轮换）。无待办时可用 `crew rotate Ideas --sleep R1` 休眠，有新裁决请求自动唤醒。
+  - **守门者（判想法）**：协调者用 `crew spawn Ideas codex --readonly --judge` 派出，给新想法补半页弱点，不提想法（你在场由你判，你不在时可标“AI 代看”，你的“对/烦”原样记入判例供其学习）。通过 `crew judge` 登记议题、`--reply` 答复、`--again` 复议（AI 裁决不授予任何执行权限；换议题前轮换）。无待办时可用 `crew rotate Ideas --sleep R1` 休眠，有新裁决请求自动唤醒。
 
 </details>
 
@@ -198,9 +198,10 @@ crew discuss D1 --phase "选定验证方案" --members codex:gpt-6.3-astra/max,c
 
 - **实例隔离**：子会话命令须按开工包带齐 `CREW_INSTANCE`、`CREW_DIR`、`CREW_TASK`，用于拦截旧实例迟到的 `crew` 操作（不隔离进程直接写文件）。
 
-**主会话到期后，新会话接管前不能派新工作。** 主会话派工、开讨论时加 `--phase "本轮排查"`，同阶段用同名。阶段或研究问题变化、这一批直属普通任务交付并关闭、方向被纠正或需要独立重评时，crew 要求轮换。压缩、上下文用量和消息数不触发主会话轮换。
+**主会话到期后，新会话接管前不能派新工作。** 每轮开始时主会话写一张本轮卡：`crew round "这一轮要回答的问题" --done "怎样算答完"`，没有它不能开新工作。答完、问题变了或需要独立重评时，crew 要求轮换。压缩、上下文用量、消息数和任务做完一批都不触发。
 
-- 只有对话里才看得出的变化由主会话登记。方案定稿转正式派工时在 `decide` 加 `--rotate phase`，独立重评用 `--rotate rethink`。没有新决定时用 `crew rotate coord --due phase` 或 `--due rethink`。
+- 主会话记每条决定都要对照本轮卡，写 `--round 没变|变了|重评`，不写不记账。你在负责人或任务窗口里说的话，由那个窗口记账，crew 通知主会话用 `crew round --check U3 …` 对照，对照完才能开新工作。
+- 答完了用 `crew round --answered "答案"`。没有新决定时用 `crew rotate coord --due phase` 或 `--due rethink`。
 - 用户正在聊天、交付审到一半或本窗口有实验和后台作业时先收尾。可以答疑、记账、关任务，用 `crew send --finish T3 "内容"` 通知收尾。安全时告知用户并运行 `crew rotate coord`，写好 `results/coord.progress.md` 后 `--ready R1` 并结束本轮。
 - 窗口空闲后 crew 切换对话。Codex 弹出可识别的 `/new` 菜单时保留当前 Git worktree。新会话按接班说明里的完整前缀运行 `--accept R1`。取消、超时、重新绑定都保留已到期的限制。
 
@@ -229,14 +230,15 @@ crew discuss D1 --phase "选定验证方案" --members codex:gpt-6.3-astra/max,c
 |---|---|
 | `crew init <协作目录> [--pane %编号] [--repo 仓库] [--base 分支] [--ledger 文件,…]` | 在当前 tmux 窗口登记协调会话；`--ledger` 登记外部决定记录供 `done` 核对原话 |
 | `crew new <ID> <标题> [--discuss]` * | 按模板新建任务卡（`--discuss` 为讨论组议题卡） |
-| `crew spawn <ID> <claude\|codex\|agy> [--readonly \| --dir 目录] [--gpu 0,1] [--allow U3,…] [--model 模型] [--effort 级别] [--lead \| --judge] [--phase 阶段名]` * | 校验任务卡、准备 worktree 并在新窗口启动子会话；`--allow` 指定携带的账本授权（未写时自动带 `decide --card` 绑定的条目，负责人给下级分 GPU 必写）；`--lead` 设为负责人；`--judge`（仅协调者配合 `--readonly`）设为守门者 |
+| `crew spawn <ID> <claude\|codex\|agy> [--readonly \| --dir 目录] [--gpu 0,1] [--allow U3,…] [--model 模型] [--effort 级别] [--lead \| --judge]` * | 校验任务卡、准备 worktree 并在新窗口启动子会话；`--allow` 指定携带的账本授权（未写时自动带 `decide --card` 绑定的条目，负责人给下级分 GPU 必写）；`--lead` 设为负责人；`--judge`（仅协调者配合 `--readonly`）设为守门者 |
+| `crew round "问题" --done "怎样算答完"` / `--answered "答案"` / `--check U3 没变\|变了\|重评` | 写、答完、对照本轮卡；不带参数只看 |
 | `crew lead <ID> [--off]` | 将任务升为路线负责人，或撤销（下级与待批申请转回协调会话） |
 | `crew rotate coord [--due phase\|rethink]` / `crew rotate <ID>` * | 协调会话自轮换，或保留任务在原 pane 轮换子会话（含 `--ready / --switch / --sleep / --accept / --cancel`） |
 | `crew rebrief <ID>` * | 按最新规则重写运行中任务的开工包，并通知其重读 |
 | `crew name <ID> [短名]` * | 改窗口名里的短名（窗口叫“任务号-短名”，2 到 6 个汉字，说它在做什么）；不写短名就按任务卡的“窗口名”或标题重取。任务自己也能改自己的，讨论组编号则全体成员一起改 |
 | `crew reopen <ID> <原因>` * | 打回交付，保存旧报告并将原因发回原窗口 |
 | `crew close <ID> [--keep-window] [--archive]` * | 关闭任务 pane、记录恢复命令、归档结论到 `results/INDEX.md`；`--archive` 将已结束路线从 `PROJECT.md` 移入 `history/routes.md` |
-| `crew discuss <ID> --members 平台[:模型[/effort]],… [--rounds 2] [--phase 阶段名]` | 启动多模型讨论组 |
+| `crew discuss <ID> --members 平台[:模型[/effort]],… [--rounds 2]` | 启动多模型讨论组 |
 | `crew discuss <ID> --approve \| --reject <原因> \| --escalate <原因>` * | 批准、驳回下级的讨论组申请，或上报给协调会话 |
 | `crew discuss <ID> --more <本轮要求>` | 给讨论加一轮（上限 5 轮，完结后重写总结）；“先定问法”讨论首次调用用于下发定好的问法并继续走 2 轮 |
 | `crew direction new <名称>` * | 新建研究方向页（初始进入排队） |
@@ -259,7 +261,7 @@ crew discuss D1 --phase "选定验证方案" --members codex:gpt-6.3-astra/max,c
 | `crew status` | 全局总览：待用户决定的问题（置顶）、项目页与总表提醒、方向、任务（带窗口短名）与讨论组、窗口状态、积压消息、轮换建议 |
 | `crew pending [ID]` | 查看当前身份或指定任务未处理的提问 `A`、用户问题 `Q`、交付、讨论审批、裁决 `J` 与方向 |
 | `crew ask --user <问题> [--consent <同意句>]` | 登记需用户拍板的问题 `Q1…`（`crew status` 置顶），可附写全范围的同意句 |
-| `crew decide <用户原话> --scope <范围> [--for Q1,…] [--no] [--card <ID>] [--case "F1 退回：内容"] [--rotate phase\|rethink]` | 将用户原话逐字记入 `DECISIONS.md`（`U1…`）；`--for` 答复问题并通知提问者；`--no` 记不同意/暂缓；`--card` 将未启动任务卡中的 `U?` 填为该编号；`--case` 将用户评价记入方向页或 `cases.md` |
+| `crew decide <用户原话> --scope <范围> [--for Q1,…] [--no] [--card <ID>] [--case "F1 退回：内容"] [--round 没变\|变了\|重评]` | 将用户原话逐字记入 `DECISIONS.md`（`U1…`）；`--for` 答复问题并通知提问者；`--no` 记不同意/暂缓；`--card` 将未启动任务卡中的 `U?` 填为该编号；`--case` 将用户评价记入方向页或 `cases.md`；`--round` 是主会话对照本轮卡的结果，有卡时必填 |
 | `crew decide --for Q1,… --as U3` | 将问题补挂到已有的 `U3` 决定上，不重复记账（仅协调会话可用） |
 | `crew reply A1 "答复"` / `--resend` | 答复普通提问并销项；通知中断时加 `--resend` 重送 |
 | `crew send <coord\|up\|ID> <消息>` | 向目标窗口发送一行消息（`up` 为直属上级；讨论组 ID 则广播给全体成员） |

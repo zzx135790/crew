@@ -1191,6 +1191,7 @@ sed -i 's/"agent": "other"/"agent": "claude"/' "$CREW_DIR/crew.json"
 CLAUDE_CODE_SESSION_ID=s1 TMUX_PANE=%99999 "$CREW" status 2>"$T/e" >/dev/null; [[ ! -s $T/e ]] || fail "别的窗口不应拿到协调会话的规则卡"
 CLAUDE_CODE_SESSION_ID=s1 TMUX_PANE=$P "$CREW" status 2>"$T/e" >/dev/null; grep -q '规则卡：你是协调会话' "$T/e" || fail "协调会话应拿到规则卡"
 ! grep -q '主会话建议轮换.*上下文已压缩' "$T/e" || fail "压缩只补发规则卡"
+CLAUDE_CODE_SESSION_ID=s1 TMUX_PANE=$P "$CREW" round 交接 --done 接上 >/dev/null 2>&1
 echo "${M[claude]}" >> "${F[claude]}"
 CLAUDE_CODE_SESSION_ID=s1 TMUX_PANE=$P "$CREW" new Snap 交接 2>"$T/e" >/dev/null
 grep -q '规则卡：你是协调会话' "$T/e" && [[ $(dec coord.rotationDue) == null ]] || fail "多次压缩也不应触发轮换"
@@ -1265,23 +1266,37 @@ project() {
   main_run init "$CREW_DIR" --pane "$P" --agent claude --repo "$T/repo"
   cp "$T/crew/PROJECT.md" "$CREW_DIR/"
 }
+ok() { main_run "$@" || fail "$* 应放行: $(cat "$T/o")"; }
+open_round() { ok round "${1:-哪种读出更准}" --done "${2:-两种各跑一次}"; }
+due() { dec coord.rotationDue.kind | tr -d '"'; }
 project phase
+# 没写本轮卡不能开新工作，什么文件都不动
+for c in 'spawn A codex --readonly' 'new X 新任务' 'send A 开工' 'direction new 新方向'; do refuse '还没有本轮卡.*crew round' $c; done
+[[ ! -e $CREW_DIR/tasks/X.md ]] || fail "没有本轮卡不应动文件"
+refuse '用法' round 只写问题; refuse '用法' round 问题 --done ' '; refuse '用法' round --check U1 差不多
+refuse '还没有本轮卡' round --answered 答案
+refuse '没有记账' decide 继续 --scope 没卡可对 --round 没变
+ok decide 开始吧 --scope 没有卡时照常记账
+[[ $(dec coord.round) == null ]] || fail "用法写错不应留下本轮卡"
+open_round; [[ $(dec coord.round.question) == '"哪种读出更准"' ]] || fail "本轮卡应落盘"
+refuse '已有本轮卡.*哪种读出更准' round 换个问题 --done 随便
+refuse 'phase 已取消' spawn A codex --phase 拟定方案; refuse 'phase 已取消' discuss D --members claude,codex --phase 拟定方案
+if CREW_TASK=A "$CREW" round 我来写 --done x >"$T/o" 2>&1; then fail "子会话不能写本轮卡"; fi
 card A; card B; card Next; card L
-refuse --phase spawn A codex --readonly
-[[ ! -e $CREW_DIR/results/A.md ]] || fail "没声明阶段不应动报告"
-main_run spawn L claude --lead --readonly --phase 拟定方案
-main_run spawn A codex --readonly --phase 拟定方案
-main_run spawn B claude --readonly --phase 拟定方案
+ok spawn L claude --lead --readonly
+ok spawn A codex --readonly
+ok spawn B claude --readonly
 node -e 'const f=process.argv[1],s=require(f); Object.assign(s.coord.health,{sent:10,received:14,closed:6,compacted:true}); require("fs").writeFileSync(f, JSON.stringify(s))' "$CREW_DIR/crew.json"
 CREW_TASK=A "$CREW" send up 到线 >/dev/null
 main_run status
 [[ $(dec coord.rotationDue) == null ]] && ! grep -q '建议轮换\|必须轮换' "$T/o" || fail "计数和旧压缩标记均不触发轮换"
 CREW_TASK=A "$CREW" ask 还要收尾吗 >/dev/null
 n=$(tmux list-windows -t "$S" | wc -l)
-refuse '主会话必须轮换.*拟定方案.*正式执行' spawn Next codex --phase 正式执行
-[[ ! -e $CREW_DIR/worktrees/Next && ! -e $CREW_DIR/results/Next.md && ! -e $CREW_DIR/tasks/Next.brief.md ]] || fail "换阶段不应留下开工文件"
+ok round --answered 第一种更准; grep -q '主会话必须轮换.*哪种读出更准' "$T/o" || fail "答完应立即要求轮换: $(cat "$T/o")"
+refuse '必须轮换.*已答完' spawn Next codex
+[[ ! -e $CREW_DIR/worktrees/Next && ! -e $CREW_DIR/results/Next.md && ! -e $CREW_DIR/tasks/Next.brief.md ]] || fail "被拦的派工不应留下开工文件"
 [[ $(tmux list-windows -t "$S" | wc -l) == "$n" ]] || fail "拒绝前已开窗口"
-refuse '必须轮换' spawn Next codex --phase 拟定方案
+refuse '必须轮换' round 下一个问题 --done 答完
 refuse '必须轮换' new Late 测试
 refuse '必须轮换' discuss D --members claude,codex
 refuse '必须轮换' judge 先裁决
@@ -1303,65 +1318,102 @@ fill_report A 完成; CREW_TASK=A "$CREW" done >/dev/null; main_run close A
 [[ $(logq '"type":"rotation-due"') == 1 && $(logq '主会话必须轮换') == 1 ]] || fail "轮换应落一次账并跟来信提醒一次"
 
 project correction
-main_run decide 继续 --scope 没换方向 --case 继续：原问法
-[[ $(dec coord.rotationDue) == null ]] || fail "继续不触发轮换"
+open_round
+# 每条决定都要对照本轮卡；没对照不记账，判断写进日志
+refuse '没有记账.*先对照本轮卡' decide 继续 --scope 没对照
+grep -q '本轮要回答：哪种读出更准｜算答完：两种各跑一次' "$T/o" || fail "拦下时应把本轮卡摆出来"
+[[ $(dec 'seq?.U') == null ]] || fail "没对照不能记账"
+ok decide 继续 --scope 没换方向 --case 继续：原问法 --round 没变
+[[ $(dec coord.rotationDue) == null && $(logq '"type":"decide".*"round":"没变"') == 1 ]] || fail "没变不触发轮换，但要留日志"
 refuse '没有记账' decide 换 --scope 失败 --case F8换问法：原问法
-refuse '没有记账' decide 换 --scope 失败 --rotate typo
+refuse '没有记账' decide 换 --scope 失败 --round typo
+refuse '没有记账' decide 换 --scope 失败 --rotate phase
+if CREW_TASK=A "$CREW" decide 换 --scope 失败 --round 变了 >"$T/o" 2>&1; then fail "只有主会话能对照"; fi
 [[ $(dec coord.rotationDue) == null && $(dec seq.U) == 1 ]] || fail "失败的决定不能记账或触发"
 main_run decide 重新想 --scope 独立重评 --case 换问法：原问法
 grep -q '主会话必须轮换.*U2.*换问法' "$T/o" || fail "纠正后应立即提示"
 refuse '必须轮换' new More 继续
 
 project overlap
-main_run decide 换个方式 --scope 换阶段也要重评 --case 换问法：原问法 --rotate phase
-[[ $(dec coord.rotationDue.kind) == '"rethink"' ]] || fail "转阶段时同时换问法，须按独立重评交接"
+open_round
+ok decide 换个方式 --scope 又变又要重评 --case 换问法：原问法 --round 变了
+[[ $(due) == rethink ]] || fail "换问法一律按独立重评交接"
+project changed
+open_round; ok decide 那就定了 --scope 方案定稿，转正式执行 --round 变了
+[[ $(due) == phase ]] && grep -q '主会话必须轮换.*U1 改了本轮要回答的问题' "$T/o" || fail "问题变了应要求轮换: $(cat "$T/o")"
+refuse '必须轮换' new More 继续
+ok decide 对了 --scope 到期后记账不用再对照
 
 project route
 printf '\n## 路线 L：到这里结束\n交接测试\n' >> "$CREW_DIR/PROJECT.md"
-card L; main_run spawn L codex --lead --readonly --phase 路线收尾
-main_run close L
-[[ $(dec coord.rotationDue) == null ]] || fail "常驻角色关窗不算结题"
-main_run close L --archive
-grep -q '主会话必须轮换.*路线 L 已归档' "$T/o" || fail "归档路线后应提示"
-refuse '必须轮换' new Next 下一轮
+open_round; card L; ok spawn L codex --lead --readonly
+ok close L
+ok close L --archive
+[[ $(dec coord.rotationDue) == null ]] || fail "常驻角色关窗、归档路线都不算答完"
 
 project batch
-card A; card B; card A-rev; card Lead
-main_run spawn Lead claude --readonly --phase 第一次排查
-main_run lead Lead
-for id in A B A-rev; do
-  main_run spawn "$id" claude --readonly --phase 第一次排查
+open_round; card A; card B
+for id in A B; do
+  ok spawn "$id" claude --readonly
   fill_report "$id" 完成; CREW_TASK=$id "$CREW" done >/dev/null
+  ok close "$id"
+  grep -q '本轮要回答：哪种读出更准.*crew round --answered' "$T/o" || fail "关任务时应问一句答完没有"
 done
-main_run close A-rev; main_run close A
-[[ $(dec coord.rotationDue) == null ]] || fail "关闭审查或同批还有工作时不能触发"
-main_run close B
-grep -q '主会话必须轮换.*第一次排查' "$T/o" || fail "一轮结题后应主动要求轮换"
-refuse '必须轮换' spawn A claude --phase 第一次排查
+[[ $(dec coord.rotationDue) == null ]] || fail "任务都做完、问题没答完，不能触发轮换"
+ok new More 接着答
+
+# 别的窗口记的决定：主会话对照完才能开新工作
+project elsewhere
+open_round; card L; ok spawn L claude --lead --readonly
+CREW_TASK=L card L-1; CREW_TASK=L "$CREW" spawn L-1 codex --readonly >/dev/null
+CREW_TASK=L "$CREW" decide '不是这个意思，换个问法' --scope 改问为什么 --case 换问法：原来的问法 >/dev/null
+CREW_TASK=L-1 "$CREW" decide 用绿色 --scope 图的颜色 >/dev/null
+[[ $(dec coord.rotationDue) == null && $(dec 'coord.round.checks.U1.from') == '"L"' && $(dec 'coord.round.checks.U2.from') == '"L-1"' ]] || fail "应登记待对照，不替主会话判断"
+[[ $(logq '"type":"queued","to":"coord".*L 记录用户决定.*U1.*换问法.*crew round --check U1') == 1 && $(logq '"type":"queued","to":"coord".*L-1 记录用户决定.*crew round --check U2') == 1 ]] || fail "应通知主会话对照: $(grep 记录用户决定 "$(logx)")"
+refuse '还没对照本轮卡' new More 继续; grep -q 'U1（L）.*换个问法' "$T/o" && grep -q -- '--check U1,U2' "$T/o" || fail "应列出要对照的决定: $(cat "$T/o")"
+for c in 'send L 开工' 'spawn L-9 codex'; do refuse '还没对照本轮卡' $c; done
+ok pending coord; grep -q '待对照 U1（L）' "$T/o" || fail "pending 应列出待对照"
+ok status; grep -q '待对照 U2（L-1）' "$T/o" || fail "status 应列出待对照"
+CREW_TASK=L card L-2; CREW_TASK=L "$CREW" spawn L-2 codex --readonly >/dev/null || fail "待对照不拦负责人派工"
+refuse 'U9 不在待对照里' round --check U2,U9 没变; [[ $(dec 'coord.round.checks.U2') != null ]] || fail "写错一个就都不改"
+ok round --check U2 没变; refuse '还没对照本轮卡' new More 继续
+"$CREW" init "$CREW_DIR" --pane "$P" --agent claude >/dev/null; refuse '还没对照本轮卡' new More 继续
+ok round --check U1 重评; [[ $(due) == rethink && $(logq '"type":"round","action":"check"') == 2 ]] || fail "对照出要重评，应要求轮换并留日志"
 
 project question
+open_round
 for n in 1 2; do
   main_run direction new "问题$n"
   sed -i 's/^## \(怪事\|要弄明白什么\|盯的数\|和别的方向不同在哪\)$/&\n有内容/; s/^## 现在猜的原因$/&\n- 猜1：在背/' "$CREW_DIR/directions/F$n.md"
-  main_run decide "做$n" --scope "问题$n"
+  ok decide "做$n" --scope "问题$n" --round 没变
 done
-main_run direction F1 --start --by U1
-refuse '主会话必须轮换.*F1.*F2' direction F2 --start --by U2
-[[ $(dec directions.F2.state) == '"queued"' ]] || fail "被拦时不能先切方向"
-main_run decide 先停一下 --scope 暂停原方向
-main_run direction F1 --pause --by U3 || fail "可以暂停原方向: $(cat "$T/o")"
+way() { card "$1"; sed -i '/^不涉及$/d; s/^- 方向：$/&'"$2"'/; s/^- 猜测：$/&'"$3"'/; s/^- 结果一：$/&有 → 做甲/; s/^- 结果二：$/&没有 → 做乙/' "$CREW_DIR/tasks/$1.md"; }
+# 一个问题可以同时查两个方向：各自的开始都由用户决定，那条决定已经对照过
+ok direction F1 --start --by U1; ok direction F2 --start --by U2
+way W1 F1 猜1; way W2 F2 猜1; ok spawn W1 claude --readonly; ok spawn W2 claude --readonly
+# 决定停一个方向时换过一次就够，照决定去停不再触发
+ok decide 停掉F1 --scope 停F1，转问F2 --round 变了
+at=$(dec coord.rotationDue.at); ok direction F1 --stop --by U3
+[[ $(dec directions.F1.state) == '"stopped"' && $(dec coord.rotationDue.at) == "$at" && $(logq '"type":"rotation-due"') == 1 ]] || fail "照决定停方向不应再触发"
+project cleanup
+open_round
+ok direction new 旧问题; sed -i 's/^## \(怪事\|要弄明白什么\|盯的数\|和别的方向不同在哪\)$/&\n有内容/; s/^## 现在猜的原因$/&\n- 猜1：在背/' "$CREW_DIR/directions/F1.md"
+ok decide 做 --scope 做F1 --round 没变; ok direction F1 --start --by U1
+ok decide 停掉 --scope 停F1 --round 没变; ok direction F1 --stop --by U2
+[[ $(dec coord.rotationDue) == null ]] || fail "只是停方向，不触发轮换"
 
 research_pair() {
   local id
   project "$1"
+  open_round
   main_run direction new 新问题
   sed -i 's/^## \(怪事\|要弄明白什么\|盯的数\|和别的方向不同在哪\)$/&\n有内容/; s/^## 现在猜的原因$/&\n- 猜1：原判断\n- 猜2：新判断/' "$CREW_DIR/directions/F1.md"
-  main_run decide 试试 --scope 问题一
+  ok decide 试试 --scope 问题一 --round 没变
   main_run direction F1 --start --by U1
   for id in R1 R2; do
     card "$id"
     sed -i '/^不涉及$/d; s/^- 方向：$/&F1/; s/^- 猜测：$/&猜1/; s/^- 结果一：$/&有 → 做甲/; s/^- 结果二：$/&没有 → 做乙/' "$CREW_DIR/tasks/$id.md"
-    main_run spawn "$id" claude --readonly --phase 验证
+    ok spawn "$id" claude --readonly
   done
 }
 research_pair misses
@@ -1376,8 +1428,13 @@ done
 
 research_pair research
 sed -i 's/猜1/猜2/' "$CREW_DIR/tasks/R2.md"
-refuse '主会话必须轮换.*猜1.*猜2' rebrief R2
-[[ $(dec tasks.R2.way.guess) == '"猜1"' ]] || fail "被拦后原任务不能换猜测"
+refuse 'F1/猜2.*先对照本轮卡' rebrief R2
+[[ $(dec tasks.R2.way.guess) == '"猜1"' && $(dec coord.rotationDue) == null ]] || fail "没对照前原任务不能换猜测"
+refuse '还没对照本轮卡.*哪种读出更准' new More 继续
+ok round --check F1/猜2 没变; ok rebrief R2; [[ $(dec tasks.R2.way.guess) == '"猜2"' ]] || fail "对照过就能换猜测"
+card R3; sed -i '/^不涉及$/d; s/^- 方向：$/&F1/; s/^- 猜测：$/&猜3/; s/^- 结果一：$/&有 → 做甲/; s/^- 结果二：$/&没有 → 做乙/' "$CREW_DIR/tasks/R3.md"; sed -i 's/^- 猜2：新判断$/&\n- 猜3：再一个/' "$CREW_DIR/directions/F1.md"
+refuse 'F1/猜3.*先对照本轮卡' spawn R3 claude; [[ ! -e $CREW_DIR/worktrees/R3 && ! -e $CREW_DIR/results/R3.md ]] || fail "没对照前不应留下开工文件"
+ok round --check F1/猜3 变了; [[ $(due) == phase ]] || fail "不是本轮的问题就要轮换"
 main_run decide 换一个 --scope 纠正 --case "F1 退回：先前判断"
 [[ $(dec coord.rotationDue.kind) == '"rethink"' ]] || fail "交接前遇到方向纠正应改为独立重评"
 main_run rotate coord
@@ -1396,14 +1453,14 @@ until_() { local i; for i in $(seq 120); do "$@" && return 0; sleep 0.2; done; r
 is() { [[ $(phase) == "$1" ]]; }
 seen() { tmux capture-pane -p -J -t "$P" | grep -q -- "$1"; }
 fresh() { tmux send-keys -t "$P" C-u; sleep 0.2; tmux send-keys -t "$P" -R; tmux clear-history -t "$P"; } # 先清掉没回车的字，不然 cat 过后又回显
-card T1; co old spawn T1 codex --phase 第一轮
+co old round 选哪个方案 --done 方案定稿; card T1; co old spawn T1 codex || fail "$(cat "$T/o")"
 if CLAUDE_CODE_SESSION_ID=x TMUX_PANE=%99999 "$CREW" rotate coord > "$T/o" 2>&1; then fail "别的窗口不能替协调会话换"; fi
 if CREW_TASK=T1 "$CREW" rotate coord > "$T/o" 2>&1; then fail "子会话不能换协调会话"; fi
-co old decide 定稿 --scope 进入实现 --rotate phase
+co old decide 定稿 --scope 进入实现 --round 变了
 grep -q '主会话必须轮换.*U1' "$T/o" || fail "正式派工前应主动要求轮换"
 if co old new First 测试; then fail "不能等到 ready 才拦派工"; fi
 echo 旧交接 > "$F"; sleep 0.1
-co old rotate coord; grep -q 'R1 已登记' "$T/o" || fail "登记: $(cat "$T/o")"
+co old rotate coord; grep -q 'R1 已登记' "$T/o" && grep -q '本轮卡（本轮要回答：选哪个方案' "$T/o" || fail "登记: $(cat "$T/o")"
 co old rotate coord; grep -q '未重复发起' "$T/o" || fail 重复登记
 if co old rotate coord --ready R1; then fail "旧交接应拒绝"; fi; grep -q '之前写的' "$T/o" || fail "$(cat "$T/o")"
 seq 41 > "$F"; if co old rotate coord --ready R1; then fail "超过 40 行应拒绝"; fi
@@ -1422,10 +1479,12 @@ co new pending coord && grep -q '交接时的问题' "$T/o" || fail 待办
 co new rotate coord --accept R1 || fail "$(cat "$T/o")"; is 无 || fail 没结束
 until_ seen 交接时的问题 || fail "接管后应送出排队的消息"
 co new rotate coord --accept R1; grep -q 未重复 "$T/o" || fail 重复接管
+if co new new T9 x; then fail "到期换来的新会话要先写自己的本轮卡"; fi; grep -q '还没有本轮卡' "$T/o" || fail "$(cat "$T/o")"
+co new round 接班后做什么 --done 全部跑完
 co new new T9 x || fail "接管后应能操作"
 if co old new Old 旧; then fail "原窗格里旧会话的迟到命令也要拦"; fi
-[[ $(dec coord.rotationDue) == null && $(dec coord.work) == null ]] || fail "接班后才解除限制"
-card Live; co new spawn Live codex --readonly --phase 接班测试
+[[ $(dec coord.rotationDue) == null && $(dec coord.round.question) == '"接班后做什么"' ]] || fail "接班后才解除限制"
+card Live; co new spawn Live codex --readonly || fail "$(cat "$T/o")"
 co new rotate coord --due rethink
 # 正在忙、有草稿都等；等过了头自动取消，说明原因，对话没动
 fresh; tmux send-keys -t "$P" -l '❯ 用户的草稿'
@@ -1491,7 +1550,13 @@ if CREW_HANDOFF=$token cx before rotate coord; then fail "接班码不允许旧�
 if cx before new Late 旧; then fail "Codex 旧线程的迟到命令不应执行"; fi
 if cx before send up 迟到; then fail "旧线程不能借用在途任务的身份"; fi
 grep -q '旧会话停止操作' "$T/o" || fail "旧线程应按已离任的主会话处理"
-cx after new After 接班后 || fail "接管后新线程应可继续"
+if cx after new After 接班后; then fail "独立重评后要重新写本轮卡"; fi
+cx after round 重新判断 --done 有结论; cx after new After 接班后 || fail "接管后新线程应可继续"
+# 没到期、自己要求换的：问题没变，本轮卡接着用
+sleep 0.3; cx after rotate coord || fail "$(cat "$T/o")"
+node -e 'const f=process.argv[1],s=require(f); Object.assign(s.coord.rotation,{phase:"waiting",from:"after"}); require("fs").writeFileSync(f, JSON.stringify(s))' "$CREW_DIR/crew.json"
+CODEX_THREAD_ID=third TMUX_PANE=$CP "$CREW" rotate coord --accept R8 >"$T/o" 2>&1 || fail "$(cat "$T/o")"
+grep -q '本轮卡接着用.*重新判断' "$T/o" && [[ $(dec coord.round.question) == '"重新判断"' ]] || fail "没到期就换，本轮卡应留着: $(cat "$T/o")"
 echo "协调会话换会话: 通过"
 fi
 
