@@ -524,7 +524,7 @@ doc=$(grep -o '卡的“必读”写 [^，]*ideas.md' "$CREW_DIR/tasks/T5.brief.
 grep -q '先问守门者，它定了再动' "$CREW_DIR/tasks/T5.brief.md" || fail "负责人开工包应写想法上的事问谁"
 for pass in lead rebrief; do
   if [[ "$pass" == rebrief ]]; then "$CREW" rebrief T5 >/dev/null; fi
-  for rule in '审查任务本身不再派审' '不改下级分支' '等原执行者回报' 'T5-rev codex --readonly'; do
+  for rule in '审查任务本身不再派审' '不改下级分支' '等原执行者回报' 'T5-1-rev <平台> --kind review --readonly'; do
     grep -q -- "$rule" "$CREW_DIR/tasks/T5.brief.md" || fail "$pass 缺少审查边界 $rule"
   done
 done
