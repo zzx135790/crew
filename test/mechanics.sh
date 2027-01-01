@@ -1605,7 +1605,7 @@ co old decide 定稿 --scope 进入实现 --round 变了
 grep -q '主会话必须轮换.*U1' "$T/o" || fail "正式派工前应主动要求轮换"
 if co old new First 测试; then fail "不能等到 ready 才拦派工"; fi
 echo 旧交接 > "$F"; sleep 0.1
-co old rotate coord; grep -q 'R1 已登记' "$T/o" && grep -q '本轮卡（本轮要回答：选哪个方案' "$T/o" || fail "登记: $(cat "$T/o")"
+co old rotate coord; grep -q 'R1 已登记' "$T/o" && grep -q '本轮卡要写明本轮要回答：选哪个方案' "$T/o" || fail "登记: $(cat "$T/o")"
 co old rotate coord; grep -q '未重复发起' "$T/o" || fail 重复登记
 if co old rotate coord --ready R1; then fail "旧交接应拒绝"; fi; grep -q '之前写的' "$T/o" || fail "$(cat "$T/o")"
 seq 41 > "$F"; if co old rotate coord --ready R1; then fail "超过 40 行应拒绝"; fi
