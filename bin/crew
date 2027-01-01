@@ -1769,7 +1769,7 @@ function rotateCoord(op, key, extra) {
     const card = r ? `本轮卡（${roundLine(r)}${r.answer ? `｜答案：${r.answer}` : ''}）答到哪一步；` : '';
     console.log(`${made} 已登记。新会话只看得到文件，所以依次做完：
 1. 用户说过、还没记账的决定，用 decide 逐字补记。项目页、任务卡、你带的方向页里过时的现状改对。
-2. 先运行 ${crew} pending coord。这里的已登记 A/Q/J、待审交付、待批讨论和方向会在接管时按最新状态再次刷新。覆盖写 ${file}（1–${COORD_LINES} 行），只补 pending 之外仍需人工交代的事实，例如每个在跑的任务在等什么、已登记事项的原因或上下文、最近的归属变化、用户最近纠正过什么并附 U 编号、用户交代或答应了但尚未登记的事项。不要逐条复制 pending，避免另存第二本台账；不要删除原始交接或手写上下文。${card}${handoff}。只写事实，不写下一轮该做什么：接手的会先看主线（crew mainline），自己选问题。你的建议另写进 ${coordSuggest(dir)}，没有就不写；它选完才会看到。
+2. 先运行 ${crew} pending coord。接班时重新查询 pending，按最新状态核对已登记 A/Q/J、待审交付、待批讨论和方向。覆盖写 ${file}（1–${COORD_LINES} 行），只保留仍有效且不在 pending 中的人工事实，例如每个在跑的任务在等什么、已登记事项的原因或上下文、最近的归属变化、用户最近纠正过什么并附 U 编号、用户交代或答应了但尚未登记的事项；过时内容不要带入新文件。不要逐条复制 pending，避免另存第二本台账；不要删除其他原始交接文件或手写原件。${card}${handoff}。只写事实，不写下一轮该做什么：接手的会先看主线（crew mainline），自己选问题。你的建议另写进 ${coordSuggest(dir)}，没有就不写；它选完才会看到。
 3. 自己核对：只看这份文件和项目页，能不能接着干。没有后台作业，用户也没有谈到一半的事，就跟用户说一声要换新会话，运行 ${crew} rotate coord --ready ${made}，然后马上结束本轮。
 先不换了：${crew} rotate coord --cancel ${made}`);
     return;

@@ -59,11 +59,13 @@ test('协调交接提示复用 pending，快照变化不丢人工承诺', () => 
 
     const prompt = coord('rotate', 'coord');
     assert.match(prompt, /先运行 .* pending coord/);
-    assert.match(prompt, /已登记 A\/Q\/J、待审交付、待批讨论和方向.*接管时.*刷新/);
-    assert.match(prompt, /只补 pending 之外.*原因或上下文.*归属变化/);
+    assert.match(prompt, /接班时重新查询 pending.*按最新状态核对已登记 A\/Q\/J、待审交付、待批讨论和方向/);
+    assert.match(prompt, /只保留仍有效且不在 pending 中的人工事实.*原因或上下文.*归属变化/);
     assert.match(prompt, /用户交代或答应了但尚未登记/);
     assert.match(prompt, /不要逐条复制 pending/);
-    assert.match(prompt, /不要删除原始交接或手写上下文/);
+    assert.match(prompt, /只保留仍有效且不在 pending 中的人工事实/);
+    assert.match(prompt, /过时内容不要带入新文件/);
+    assert.match(prompt, /不要删除其他原始交接文件或手写原件/);
     coord('rotate', 'coord', '--cancel', 'R1');
 
     fs.appendFileSync(path.join(dir, 'PROJECT.md'), '\n## 路线 T3：交接测试\n测试\n');
