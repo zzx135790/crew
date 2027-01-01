@@ -3422,7 +3422,7 @@ function discussionLine(st, g) {
   const waiting = d.phase === 'discuss' ? d.members.filter((m) => st.tasks[m].state !== 'closed' && !d.submitted.includes(m)) : [];
   const approver = d.approver || 'coord';
   const where = { discuss: `第 ${d.round}/${d.rounds} 轮，还差 ${waiting.join(' ') || '无'}`, summary: atQuestion(d) ? (liveMembers(st, d).length < 2 ? `问法没定，成员不到两人，待 crew close ${g}` : `问法交齐，等守门者定（${d.initiator} 去问）`) : `总结中（${d.initiator}）`, done: '已完成，待 crew close', closed: '已关闭',
-    requested: `等${approver === 'coord' ? '你' : ` ${approver} `}批准（crew discuss ${g} --approve 或 --reject "原因"）`, approved: `已批准，等 ${d.initiator} 启动` }[d.phase];
+    requested: `等${approver === me() ? '你' : approver === 'coord' ? '协调会话' : ` ${approver} `}批准（crew discuss ${g} --approve 或 --reject "原因"）`, approved: `已批准，等 ${d.initiator} 启动` }[d.phase];
   return `讨论 ${g}${d.initiator && d.initiator !== 'coord' ? `（${d.initiator} 发起）` : ''}：${where}｜${d.ddir || d.card}`;
 }
 
@@ -3464,8 +3464,8 @@ function cmdStatus(argv) {
     if (t.state !== 'closed' && t.pick?.off) console.log(`  ${offText(t.pick)}`);
   }
   if (one || ids.length === all.length) return;
-  const unsent = all.filter((id) => st.tasks[id].state === 'closed' && backlog(dir, id)).length;
-  console.log(`另有 ${all.length - ids.length} 个已关闭${unsent ? `（${unsent} 个有没送到的消息）` : ''}：看全部用 crew status --all，看一个用 crew status <ID>`);
+  const unsent = all.filter((id) => st.tasks[id].state === 'closed' && backlog(dir, id));
+  console.log(`另有 ${all.length - ids.length} 个已关闭${unsent.length ? `（有消息没送到的：${unsent.join('、')}）` : ''}：看全部用 crew status --all，看一个用 crew status <ID>`);
 }
 
 function cmdSkills(argv) {
