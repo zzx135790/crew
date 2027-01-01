@@ -248,7 +248,7 @@ crew discuss D1 --members codex:gpt-6.3-astra/max,claude:opus/high,agy:gemini-4-
 | `crew init <协作目录> [--pane %编号] [--repo 仓库] [--base 分支] [--ledger 文件,…]` | 在当前 tmux 窗口登记协调会话；`--ledger` 登记外部决定记录供 `done` 核对原话 |
 | `crew new <ID> <标题> [--needs T1,…] [--discuss]` * | 按模板新建任务卡并登记；`--needs` 写前置任务，没完成不让派；`--discuss` 为讨论组议题卡 |
 | `crew relate <ID> add\|remove needs\|supersedes <另一个ID> [--scope "取代哪部分"] [--reason "…"]` * | 增减前置，或记下谁取代了谁 |
-| `crew spawn <ID> <claude\|codex\|agy> --kind 类型 [--why 理由] [--of 被审任务] [--readonly \| --dir 目录] [--gpu 0,1] [--allow U3,…] [--model 模型] [--effort 级别] [--lead \| --judge]` * | 校验任务卡、准备 worktree 并在新窗口启动子会话；`--kind` 新派必写，没写的型号和档位按类型补，和默认不同要写 `--why`，审查用 `--of` 指明审谁（`T5-rev` 这样的编号会自动认）；`--allow` 指定携带的账本授权（未写时自动带 `decide --card` 绑定的条目，负责人给下级分 GPU 必写）；`--lead` 设为负责人；`--judge`（仅协调者配合 `--readonly`）设为守门者 |
+| `crew spawn <ID> <claude\|codex\|agy> --kind 类型 [--why 理由] [--of 被审任务] [--readonly \| --dir 目录] [--gpu 0,1] [--allow U3,…\|无] [--model 模型] [--effort 级别] [--lead \| --judge]` * | 校验任务卡、准备 worktree 并在新窗口启动子会话；`--kind` 新派必写，没写的型号和档位按类型补，和默认不同要写 `--why`，审查用 `--of` 指明审谁（`T5-rev` 这样的编号会自动认）；`--allow` 指定携带的账本授权（未写时自动带 `decide --card` 绑定的条目，负责人给下级分 GPU 必写）；`--lead` 设为负责人；`--judge`（仅协调者配合 `--readonly`）设为守门者 |
 | `crew mainline` | 看主线：目标、待答问题、用户最近的原话、前几轮各推进了什么 |
 | `crew round "问题" --done "怎样算答完" --for 问1 --then "答完后会怎样"` / `--answered "答案" --moved "推进了什么"` / `--check U3 没变\|变了\|重评` | 写、答完、对照本轮卡；不带参数只看 |
 | `crew decide --self "批了什么" --scope "量、时长、位置；推进哪个问题" [--under U3]` | 主会话自己批资源并记账，标明不是用户原话；`--under` 写依据用户哪条委托，连同范围一起发给执行者，委托收回后一起失效 |
@@ -256,10 +256,10 @@ crew discuss D1 --members codex:gpt-6.3-astra/max,claude:opus/high,agy:gemini-4-
 | `crew method [<技能目录>\|内置 --by U3]` | 看或换研究方法由谁提供，默认是内置的方向规则（约定见 `references/method.md`） |
 | `crew lead <ID> [--off]` | 将任务升为路线负责人，或撤销（下级与待批申请转回协调会话） |
 | `crew rotate coord [--due phase\|rethink]` / `crew rotate <ID>` * | 协调会话自轮换，或保留任务在原 pane 轮换子会话（含 `--ready / --switch / --sleep / --accept / --cancel`） |
-| `crew rebrief <ID>` * | 按最新规则重写运行中任务的开工包，并通知其重读 |
+| `crew rebrief <ID>` * | 按最新规则重写运行中任务的开工包，并通知其重读；被收回的授权一起卸下，开工后变过的前置记成已核对 |
 | `crew name <ID> [短名]` * | 改窗口名里的短名（窗口叫“任务号-短名”，2 到 6 个汉字，说它在做什么）；不写短名就按任务卡的“窗口名”或标题重取。任务自己也能改自己的，讨论组编号则全体成员一起改 |
 | `crew reopen <ID> <原因>` * | 打回交付，保存旧报告并将原因发回原窗口 |
-| `crew close <ID> [--result completed\|aborted] [--reason "…"] [--keep-window] [--archive]` * | 关闭任务 pane、记录恢复命令、归档结论到 `results/INDEX.md`；交付过的记为已完成，没交付的记为已中止；`--result` 也用来补记旧版关的任务；`--archive` 将已结束路线从 `PROJECT.md` 移入 `history/routes.md` |
+| `crew close <ID> [--result completed\|aborted] [--reason "…"] [--keep-window] [--archive]` * | 关闭任务 pane、记录恢复命令、归档结论到 `results/INDEX.md`；交付过的记为已完成，没交付的记为已中止；`--result` 也用来补记旧版关的任务；启动断在别的主机或容器里、这里判断不了的，核实后用 `--reason` 放掉；`--archive` 将已结束路线从 `PROJECT.md` 移入 `history/routes.md` |
 | `crew discuss <ID> --members 平台[:模型[/effort]],… [--rounds 2]` | 启动多模型讨论组；Codex 成员没写的型号和档位按分工表补 |
 | `crew discuss <ID> --approve \| --reject <原因> \| --escalate <原因>` * | 批准、驳回下级的讨论组申请，或上报给协调会话 |
 | `crew discuss <ID> --more <本轮要求>` | 给讨论加一轮（上限 5 轮，完结后重写总结）；“先定问法”讨论首次调用用于下发定好的问法并继续走 2 轮 |

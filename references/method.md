@@ -25,11 +25,13 @@ crew method 内置 --by U编号                   换回来
 | `report.md` | 第一次启动时建的报告里，放在“## 结论”前面。要自己写 `##` 标题 |
 | `check` | 可执行程序，不让过就不启动、不交付 |
 
+登记时有哪几个文件会记下来。以后少了一个，启动、交付和重发开工包都会拦住并说明，不当作它本来就没有；确实不要了，就重新 `crew method <目录> --by U编号` 登记一次。技能目录搬了家，也这样指过去，有没关闭的任务时也行，但里面的内容要和原来一样，不一样就算换方法。在原地改内容不拦，改了对谁生效由你掌握。
+
 文字里可以写 `{{ID}}`；`brief.md` 另有 `{{SKILL}}`（它的 SKILL.md 路径）、`{{CARD}}`、`{{REPORT}}`、`{{CREW}}`（带好前缀的命令）。
 
 ## `check`
 
-crew 这样运行它：`check start <ID>`（启动前、重发开工包前）或 `check done <ID>`（交付前）。标准输入是一份 JSON：`{schemaVersion, stage, dir, task}`，`task` 和 `crew status <ID> --json` 里的一样，卡和报告的路径在里面。
+crew 这样运行它：`check start <ID>`（启动前、`crew rebrief` 前；设负责人、打回时顺带重写开工包的不跑）或 `check done <ID>`（交付前）。标准输入是一份 JSON：`{schemaVersion, stage, dir, task}`，`task` 和 `crew status <ID> --json` 里的一样，卡和报告的路径在里面。
 
 - 退出码 0 是通过。别的都算不通过，它打印的话会原样给会话看，所以写清缺什么、怎么补。
 - 只查，不要在里面改卡、改报告、发消息。通过以后 crew 还会再核对别的条件，不一定真的启动或交付了；要记录结果，用 `crew log --after` 读已经发生的事。
