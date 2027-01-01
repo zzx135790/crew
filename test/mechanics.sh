@@ -1818,13 +1818,15 @@ p = sys.argv[1]
 s = open(p, encoding='utf-8').read()
 start = s.index('## 只做')
 end = s.index('\n## 不做', start)
-s = s[:start] + '## 只做\n更新 `PROJECT.md` 中路线 TL，建立 `tasks/TL-D1.md`。\n\n## 不做' + s[end + len('\n## 不做'):]
+s = s[:start] + '## 只做\n更新 `PROJECT.md` 中路线 TL，建立 `tasks/TL-1.md` 和 `tasks/TL-D1.md`，写入 `research_TL/private.md`。\n\n## 不做' + s[end + len('\n## 不做'):]
 open(p, 'w', encoding='utf-8').write(s)
 PYT6LEAD
   out=$("$CREW" spawn TL codex --readonly --lead)
-  printf '%s\n' "$out" | grep -Fq '只读派工预检' && fail "只读 leader 的既有文件例外不应提示"
+  printf '%s\n' "$out" | grep -Fq 'research_TL/private.md' || fail "只读 leader 的越界文件应继续提示"
+  printf '%s\n' "$out" | grep -Fq 'tasks/TL-1.md' && fail "只读 leader 的下级任务卡应按既有白名单放行"
+  printf '%s\n' "$out" | grep -Fq 'tasks/TL-D1.md' && fail "只读 leader 的讨论卡应按既有白名单放行"
   grep -Fq "项目页 $CREW_DIR/PROJECT.md 里“路线 TL”一节" "$CREW_DIR/tasks/TL.brief.md" || fail "只读 leader 的路线节权限应保留"
   grep -Fq "$CREW_DIR/tasks/TL-*.md" "$CREW_DIR/tasks/TL.brief.md" || fail "只读 leader 的讨论卡权限应保留"
-  echo "通过：派工前提示 T2 类产物冲突，开工包权限白名单保持原样"
+  echo "通过：派工前提示 T2 类产物冲突；TL 下级卡和讨论卡可用，其他路径仍提示"
 fi
 echo "mechanics${ONLY:+ $ONLY}: 全部通过"

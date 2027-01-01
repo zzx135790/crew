@@ -38,10 +38,10 @@ test('明确由上级归档的文件不算执行者的写入要求', () => {
 
 test('只读 leader 可写既有例外，其他方向文件仍提示', () => {
   const lead = policy({ id: 'T1', lead: true, ownedDirections: ['F1'] });
-  const allowedCard = { '只做': '更新 `PROJECT.md` 的路线 T1，保存 `directions/F1.md` 并建立 `tasks/T1-D2.md`。' };
+  const allowedCard = { '只做': '更新 `PROJECT.md` 的路线 T1，保存 `directions/F1.md` 并建立 `tasks/T1-1.md` 和 `tasks/T1-D2.md`。' };
   assert.deepEqual(readonlyOutputConflicts(allowedCard, lead), []);
-  const wrongDirection = { '只做': '更新 `directions/F2.md`。' };
-  assert.deepEqual(readonlyOutputConflicts(wrongDirection, lead), ['directions/F2.md']);
+  const disallowed = { '只做': '更新 `directions/F2.md`，另写 `tasks/T2-1.md`。' };
+  assert.deepEqual(readonlyOutputConflicts(disallowed, lead), ['directions/F2.md', 'tasks/T2-1.md']);
   assert.match(lead.text, /项目页 \/cooperation\/PROJECT\.md 里“路线 T1”一节/);
   assert.match(lead.text, /自己负责的方向页/);
   assert.match(lead.text, /T1-\*\.md/);
@@ -60,4 +60,19 @@ test('读取输入后写入另一个目标时不把输入路径误报', () => {
 test('完成标准里的明确写入目标也能被发现', () => {
   const card = { '完成标准': '最终导出结果到 `deliverables/summary.md`。' };
   assert.deepEqual(readonlyOutputConflicts(card, policy()), ['deliverables/summary.md']);
+});
+
+test('目标、只做和完成标准中的明确禁止写入不误报，正向写入仍提示', () => {
+  const negative = {
+    '目标': '不得修改 `bin/crew`。',
+    '只做': '不要更新 `lib/crew.mjs`。',
+    '完成标准': '不得写入 `results/other.md`。',
+  };
+  assert.deepEqual(readonlyOutputConflicts(negative, policy()), []);
+  const positive = {
+    '目标': '创建 `docs/new.md`。',
+    '只做': '更新 `lib/crew.mjs`。',
+    '完成标准': '输出到 `results/final.md`。',
+  };
+  assert.deepEqual(readonlyOutputConflicts(positive, policy()), ['docs/new.md', 'lib/crew.mjs', 'results/final.md']);
 });
