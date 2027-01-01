@@ -6,7 +6,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { commit, readState, recover, unfinished, withLock, procToken, procAlive, conflictDir } from '../lib/store.mjs';
+import { createHash } from 'node:crypto';
+import { commit, createState, readState, recover, unfinished, withLock, procToken, procAlive, conflictDir } from '../lib/store.mjs';
 
 const KILL = fileURLToPath(new URL('kill-at.cjs', import.meta.url));
 const STORE = fileURLToPath(new URL('../lib/store.mjs', import.meta.url));
@@ -166,4 +167,79 @@ test('12 个进程各提交 15 次：编号不断不重，一次不丢', async (
   assert.deepEqual(L.map((e) => e.seq), Array.from({ length: 180 }, (_, i) => i + 1));
   assert.deepEqual(L.map((e) => e.n), L.map((e) => e.seq));
   assert.equal(readState(dir).rev, 180);
+});
+
+// 下面几项是审查时找到的：都是“断过一次、之后又有人动过”的情形
+const stuck = (dir, file) => { // 让 file 一直写不上：把它所在目录换成只读的
+  const d = path.join(dir, path.dirname(file)); fs.chmodSync(d, 0o555); return () => fs.chmodSync(d, 0o755);
+};
+test('有一样一直写不上：做好的不再做第二遍，后来的改动不被盖掉、不写重', { skip: process.getuid?.() === 0 && '用 root 跑时目录只读不起作用' }, () => {
+  const dir = fresh(); fs.mkdirSync(path.join(dir, 'ro')); fs.writeFileSync(path.join(dir, 'book.md'), '# 账本\n');
+  let free; const said = [];
+  commit(dir, (s, tx) => {
+    tx.log({ type: 'x' }); tx.swap(path.join(dir, 'page.md'), '第一版\n'); tx.append(path.join(dir, 'book.md'), '## U1\n> 同意\n');
+    tx.swap(path.join(dir, 'ro/b.md'), '乙\n'); tx.swap(path.join(dir, 'late.md'), '排在后面的\n'); tx.remove(path.join(dir, 'gone.md')); free = stuck(dir, 'ro/b.md');
+  }, { tell: (x) => said.push(x) });
+  assert.match(said.join(), /还有几样没写齐[^]*ro\/b\.md 没写上/); assert.equal(unfinished(dir).length, 1); assert.equal(text(dir, 'late.md'), '排在后面的\n'); assert.ok(text(dir, 'gone.md'), '前面没写好，先不删');
+  // 之后有人接着改：改回原文、给那条补字、换成别的内容
+  fs.writeFileSync(path.join(dir, 'page.md'), '旧内容\n'); fs.writeFileSync(path.join(dir, 'book.md'), '# 账本\n## U1\n> 同意（补一句）\n'); fs.writeFileSync(path.join(dir, 'late.md'), '又改了\n');
+  for (let i = 0; i < 2; i++) { const r = recover(dir); assert.deepEqual([r.notes, r.failed.length], [[], 1]); }
+  free(); assert.deepEqual(recover(dir), { recovered: 1, notes: [], failed: [] });
+  assert.deepEqual([text(dir, 'page.md'), text(dir, 'book.md'), text(dir, 'late.md'), text(dir, 'ro/b.md'), text(dir, 'gone.md')], ['旧内容\n', '# 账本\n## U1\n> 同意（补一句）\n', '又改了\n', '乙\n', null]);
+  assert.equal(lines(dir).length, 2); assert.deepEqual(fs.readdirSync(dir).filter((f) => /^\.txn|\.tmp$/.test(f)), []);
+});
+
+test('日志最后一行没有换行时断在写日志之前：补的事件另起一行，不和它粘在一起', () => {
+  for (const old of ['{"type":"old"}', '{', '{"type":"old"}\n']) {
+    const dir = fresh(); fs.writeFileSync(path.join(dir, 'log.jsonl'), old);
+    const s = readState(dir); s.rev = 1; s.eventSeq = 1; const line = '{"type":"new","seq":1}';
+    fs.writeFileSync(path.join(dir, '.txn-0000000001.json'), JSON.stringify({ rev: 1, pid: 1, logSize: old.length, events: [line], files: [] })); fs.writeFileSync(path.join(dir, 'crew.json'), JSON.stringify(s));
+    assert.equal(recover(dir).recovered, 1); assert.deepEqual(lines(dir), [old.trim(), line]);
+  }
+});
+
+test('一次提交往同一个文件加两段，断在第二段中间，补完不重复；原来是空文件也一样', () => {
+  for (const was of ['# 索引\n', '']) {
+    const dir = fresh(); const f = path.join(dir, 'INDEX.md'); fs.writeFileSync(f, was); let txn;
+    commit(dir, (s, tx) => { tx.append(f, '- 甲的结论\n'); tx.append(f, '- 乙的结论也很长很长\n'); });
+    assert.equal(text(dir, 'INDEX.md'), `${was}- 甲的结论\n- 乙的结论也很长很长\n`);
+    fs.writeFileSync(f, was); const s = readState(dir); s.rev = 9; fs.writeFileSync(path.join(dir, 'crew.json'), JSON.stringify(s));
+    txn = { rev: 9, pid: 1, logSize: 0, events: [], files: [{ op: 'append', file: f, size: was.length ? Buffer.byteLength(was) : 0, head: '', text: '- 甲的结论\n- 乙的结论也很长很长\n' }] };
+    fs.writeFileSync(path.join(dir, '.txn-0000000009.json'), JSON.stringify(txn)); fs.writeFileSync(f, Buffer.concat([Buffer.from(was), Buffer.from(txn.files[0].text).subarray(0, 25)]));
+    recover(dir); assert.equal(text(dir, 'INDEX.md'), `${was}- 甲的结论\n- 乙的结论也很长很长\n`);
+  }
+});
+
+test('状态已经换上以后再出错，只提示，不当成失败去撤', () => {
+  for (const [code, want] of [['EIO', 1], ['EINVAL', 0]]) {
+    const dir = fresh(); const said = []; let undone = false; const real = fs.fsyncSync;
+    fs.fsyncSync = (fd) => { if (fs.fstatSync(fd).isDirectory()) throw Object.assign(new Error(code), { code }); return real(fd); };
+    try { commit(dir, (s, tx) => { s.tasks.T1.state = 'done'; tx.log({ type: 'x' }); tx.undo.push(() => { undone = true; }); }, { tell: (x) => said.push(x) }); } finally { fs.fsyncSync = real; }
+    assert.deepEqual([readState(dir).tasks.T1.state, undone, said.length], ['done', false, want], code);
+  }
+});
+
+test('已经退出、只是父进程没回收的，算不在了：锁马上收回', { skip: process.platform !== 'linux' && '只在 Linux 上造得出来' }, async () => {
+  // sh 起一个子进程后换成 sleep，子进程退了没人回收，就成了僵尸
+  const p = spawn('sh', ['-c', 'sleep 0.3 & echo $!; exec sleep 20'], { stdio: ['ignore', 'pipe', 'ignore'] });
+  try {
+    const pid = Number(String(await new Promise((r) => p.stdout.once('data', r))).trim()); const token = procToken(pid); assert.equal(procAlive(token), true);
+    for (let i = 0; i < 50 && procAlive(token); i++) await new Promise((r) => setTimeout(r, 50));
+    assert.match(fs.readFileSync(`/proc/${pid}/stat`, 'utf8'), /\) Z /); assert.equal(procAlive(token), false); assert.equal(procAlive(procToken(pid)), false);
+    const lock = path.join(root, 'z.lock'); fs.symlinkSync(`${token}:abcd`, lock); const t0 = Date.now(); withLock(lock, () => {}); assert.ok(Date.now() - t0 < 1000);
+  } finally { p.kill('SIGKILL'); }
+});
+
+test('收回死锁时不碰收别的锁的资格；别人正在收就等，到时间报错，不空转', () => {
+  const dead = spawnSync(process.execPath, ['--input-type=module', '-e', `import { procToken } from ${JSON.stringify(STORE)}; process.stdout.write(procToken())`], { encoding: 'utf8' }).stdout;
+  const lock = path.join(root, 'r.lock'); fs.symlinkSync(`${dead}:aa`, lock); fs.symlinkSync(`${procToken()}:bb`, `${lock}.steal-000000000000-1`); withLock(lock, () => {});
+  assert.deepEqual(fs.readdirSync(root).filter((f) => f.startsWith('r.lock')), ['r.lock.steal-000000000000-1'], '只清掉自己收的这一把的');
+  fs.symlinkSync(`${dead}:cc`, lock); fs.symlinkSync(`${procToken()}:dd`, `${lock}.steal-${createHash('sha256').update(`${dead}:cc`).digest('hex').slice(0, 12)}-1`);
+  const cpu = process.cpuUsage(); assert.throws(() => withLock(lock, () => {}, { wait: 600 }), /锁等待超时/); assert.ok(process.cpuUsage(cpu).user < 300000, '等的时候要歇着');
+});
+
+test('第一次建 crew.json：写全了才露出来，已有的不盖；坏的说清楚怎么办', () => {
+  const dir = path.join(root, 'init'); fs.mkdirSync(dir); createState(dir, { version: 1, tasks: {} }); assert.equal(readState(dir).version, 1);
+  assert.throws(() => createState(dir, {}), { code: 'EEXIST' }); assert.deepEqual(fs.readdirSync(dir), ['crew.json']);
+  fs.writeFileSync(path.join(dir, 'crew.json'), ''); assert.throws(() => readState(dir), /是空的：刚建协作目录时断的就删掉它/); fs.writeFileSync(path.join(dir, 'crew.json'), '{"a":'); assert.throws(() => readState(dir), /先把它另存一份，再从备份恢复/);
 });

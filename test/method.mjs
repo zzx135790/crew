@@ -56,6 +56,11 @@ await withProject(async () => {
   no(/目录不在了/, () => as('T2', 'done')); assert.match(crew(null, 'status'), /要处置：研究方法“bet-first”的目录不在了/);
   crew(null, 'method', moved, '--by', 'U1'); as('T2', 'done'); no(/还有没关闭的任务 T2/, () => crew(null, 'method', '内置', '--by', 'U1')); crew(null, 'close', 'T2');
 
+  // 登记时有的部件少了：拦住，不当作本来就没有；同名但内容不同的，有任务在跑时不能指过去
+  crew(null, 'new', 'T4', '部件'); fill('tasks/T4.md', CARD); set('tasks/T4.md', '押什么', '乙'); const own = path.join(moved, 'crew-method/check');
+  fs.renameSync(own, `${own}.x`); no(/登记时有 check，现在没有了/, () => spawn('T4')); assert.match(crew(null, 'status'), /要处置：研究方法“bet-first”登记时有 check/); fs.renameSync(`${own}.x`, own); spawn('T4');
+  const fake = path.join(tmp, 'fake/bet-first'); fs.cpSync(moved, fake, { recursive: true }); fs.writeFileSync(path.join(fake, 'crew-method/check'), '#!/bin/sh\nexit 0\n'); no(/还有没关闭的任务 T4[^]*里的内容和登记的不一样/, () => crew(null, 'method', fake, '--by', 'U1')); assert.equal(state().method.dir, moved); crew(null, 'close', 'T4');
+
   // 5. 换回内置的：方向检查照旧，以前按另一种方法做的任务还查得到、也能接续
   crew(null, 'decide', '还是用原来的', '--scope', '本项目', '--replaces', 'U1'); no(/U1 已被 U4 取代/, () => crew(null, 'method', '内置', '--by', 'U1')); crew(null, 'method', '内置', '--by', 'U4'); assert.equal(state().method, undefined);
   crew(null, 'new', 'T3', '又是旧规则'); fill('tasks/T3.md', CARD.filter((x) => x !== '方向')); no(/方向/, () => spawn('T3')); fill('tasks/T3.md', ['方向']); spawn('T3'); assert.equal(state().tasks.T3.method, undefined);

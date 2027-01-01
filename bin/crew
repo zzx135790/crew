@@ -13,9 +13,9 @@ import {
 } from '../lib/text.mjs';
 import { endRound, guardMainline, isSelf, mainlineBrief, mainlineText, mainQuestions, movedText, rewritten, SELF_TAG } from '../lib/mainline.mjs';
 import { CLEAR, coordPhases, coordReminder, nextId, openRotation, requireRotation, ROUND, ROUND_USE, ANSWER_USE, roundLine, roundNow, checkUse, guardRound, unseenWay, seeWay, buildCli, healthFor, healthLine, guardActor, instanceTag, guardTransition, prepareRotation, phases, rotationAt } from '../lib/lifecycle.mjs';
-import { commit, conflictDir, fileDigest, logPath, procAlive, procToken, readState, recover, statePath, touchLock, unfinished, withLock } from '../lib/store.mjs';
-import { compareLedger, grantIssue, grantText, headOf, repairLedger } from '../lib/ledger.mjs';
-import { BUILTIN, checkMethod, methodAt, OFF, part } from '../lib/method.mjs';
+import { commit, conflictDir, createState, fileDigest, logPath, procAlive, procToken, readState, recover, settled, statePath, touchLock, unfinished, withLock } from '../lib/store.mjs';
+import { compareLedger, grantIssue, grantText, headOf, parseLedger, repairLedger, tailOf } from '../lib/ledger.mjs';
+import { BUILTIN, checkMethod, methodAt, methodIssue, OFF, part, sameMethod } from '../lib/method.mjs';
 import { checkEvents, filterEvents, parseEvents, SCHEMA } from '../lib/events.mjs';
 import { MAIL, mailFor, queueFor, beginSend, sent as markSent, stuckInBox, unsure, resolveMail } from '../lib/mail.mjs';
 import { OVER, PHASES, RESULTS, known, phaseOf, unmet, unmetHelp, needsOf, needsNow, neededBy, staleNeeds, supersedesOf, supersededBy, relationIssue } from '../lib/tasks.mjs';
@@ -73,14 +73,14 @@ const USAGE = `用法: crew <命令>
                                   按模板新建任务卡 tasks/<ID>.md 并登记成待执行（--discuss：讨论组的议题卡）
   relate <ID> add|remove needs|supersedes <另一个ID> [--scope "取代了哪一部分"] [--reason "…"]
                                   needs：前置关闭为已完成之前不让派；前置中止了也不放行，要接续它或写理由去掉。supersedes：只记取代关系，旧报告不动
-  spawn <ID> <claude|codex|agy> --kind 类型 [--why 理由] [--of 被审任务] [--readonly | --dir 目录] [--gpu 0,1] [--allow U1,U2]
+  spawn <ID> <claude|codex|agy> --kind 类型 [--why 理由] [--of 被审任务] [--readonly | --dir 目录] [--gpu 0,1] [--allow U1,U2|无]
         [--model 模型] [--effort 级别] [--lead | --judge]
                                   检查任务卡 → 准备 worktree → 新 tmux 窗口启动子会话；
                                   --kind 新派的任务必须写（${KINDS.map((k) => k.kind).join('、')}，各是什么见 references/models.md）：
                                   没写的型号和档位按类型补；和默认不同要写 --why。接续已有任务不用写；
                                   审查任务从编号认被审的任务（T5-rev → T5），认不出用 --of 指明，没有被审任务就写 --why；
                                   --allow 引用决定账本编号，写了就只带写的；没写时自动带 decide --card 为这张卡记的
-                                  （负责人给下级 GPU 一定要写）；--lead 作为路线负责人启动
+                                  （负责人给下级 GPU 一定要写）；--allow 无 是这次一条都不带；--lead 作为路线负责人启动
                                   --judge 由协调者配合 --readonly 指定全项目唯一的守门者
   lead <ID> [--off]               把一个任务设为路线负责人，或撤销（重写开工包并通知它；撤销时下级转给协调会话）
   rotate <ID>                     请求原会话交接，保留身份和任务。上级可 --cancel R编号
@@ -93,7 +93,8 @@ const USAGE = `用法: crew <命令>
   rotate coord                    协调会话自己换新会话：先写交接，再 --ready R编号；窗口空下来后 crew 清空对话，
                                   新会话 --accept R编号 接管。接管前都可以 --cancel R编号
   rotate coord --due phase|rethink  没有决定可记、只在谈话里发生的转折：先登记必须轮换（问题变了/独立重评）。可收尾答疑，取消交接也不能派新活
-  rebrief <ID>                    按当前规则重写开工包，通知会话重读（长期会话用）
+  rebrief <ID>                    按当前规则重写开工包，通知会话重读（长期会话用）；被收回的授权一起卸下，
+                                  开工后变过的前置记成已核对
   reopen <ID> <原因>              打回：把原因发回原窗口，状态改回 running
   name <ID> [短名]                改窗口名里的短名（2 到 6 个汉字，说它在做什么）；不写短名就按任务卡重取。任务自己也能改自己的；
                                   ID 是讨论组时全体成员一起改
@@ -384,21 +385,37 @@ function checkCardNumbers(st, id, cardPath) {
   if (bad.length) die(`任务卡写了 ${bad.join('、')}，决定账本里没有（${cardPath}）。编号不要预写：写 U?，再 crew decide … --card ${id}；不是决定编号就换个写法`);
 }
 const idList = (spec) => [...new Set(String(spec || '').split(/[,，\s]+/).filter(Boolean))];
-function allowText(st, spec) {
+const NO_GRANT = '无'; // --allow 无：这次不带任何授权
+function allowText(st, spec, dir) {
   const ids = idList(spec);
   const bad = ids.filter((u) => !st.decisions?.[u]);
   if (!ids.length || bad.length) die(`--allow 要写决定账本编号（U1,U2…）${bad.length ? `，${bad.join('、')} 不在账本里` : ''}。用户的授权先由听到的会话 crew decide "原话" --scope "…" 记账`);
-  return ids.map((u) => grantText(st.decisions, u)).join('；');
+  // 开工包里写的要和账本对得上：对不上的先写明不能用
+  const off = dir ? badGrants(dir, st, ids) : new Map();
+  return ids.map((u) => grantText(st.decisions, u, grantIssue(st.decisions, u) || off.get(u) || '')).join('；');
 }
 // 当授权用之前：没同意的、被取代的不行；账本和 crew.json 写得不一样的，先弄清哪边对
 function checkGrants(dir, st, ids) {
   const why = ids.map((u) => grantIssue(st.decisions, u)).filter(Boolean);
   if (why.length) throw new Error(why.join('；'));
-  const all = new Set(ids.flatMap((u) => [u, ...idList(st.decisions[u].under)]));
-  const off = ledgerIssues(dir, st).filter((x) => all.has(x.id));
-  if (off.length) throw new Error(`${off.map((x) => x.text).join('；')}，先弄清哪边对再当授权用：crew decide --check`);
+  const off = [...new Set(badGrants(dir, st, ids).values())];
+  if (off.length) throw new Error(`${off.join('；')}，先弄清哪边对再当授权用：crew decide --check`);
 }
 const ledgerIssues = (dir, st) => compareLedger(fs.existsSync(ledgerPath(dir)) ? read(ledgerPath(dir)) : '', st.decisions);
+// 这几条授权里，它自己或它依据的委托在账本里写得不一样的，或者账本里另有一条取代了它而 crew.json 不知道的
+function badGrants(dir, st, ids) {
+  const find = (s) => {
+    const issues = ledgerIssues(dir, s); const out = new Map();
+    for (const u of ids) {
+      const on = [u, ...idList(s.decisions?.[u]?.under)];
+      const x = issues.find((i) => on.includes(i.id) || idList(i.ledger?.replaces).some((r) => on.includes(r)));
+      if (x) out.set(u, x.text);
+    }
+    return out;
+  };
+  const off = find(st);
+  return off.size ? settled(dir, find) : off; // 对不上，可能只是读账本时别人正在记账：读齐了再看一次
+}
 // 这次启动带哪几条授权。写了 --allow 就只用它；没写时，decide --card 为这张卡记的，只有卡里还写着才带；
 // 接续时沿用上次的，但卡改过而卡里没有它、或者它是为别的任务记的（比如上级换了），就不带，只提醒。
 // 卡里提到的其他编号不算授权。可能有效的不止一条、其中有新记的，就停下来问，不猜哪条作废
@@ -415,8 +432,8 @@ function grantsFor(dir, st, { id, prev, spec, parent, cardPath }) {
   const fresh = pending.filter((u) => onCard.has(u));
   let given;
   if (spec !== undefined) {
-    given = idList(spec);
-    allowText(st, spec);
+    given = spec.trim() === NO_GRANT ? [] : idList(spec);
+    if (given.length || spec.trim() !== NO_GRANT) allowText(st, spec);
     const other = given.filter((u) => !fits(u));
     if (other.length) die(`${other.map((u) => `${u} 是为 ${D[u].card} 记的`).join('，')}，不能给 ${id} 用。用户那句话确实也包括 ${id}，就为它再记一条：crew decide "同一句原话" --scope "…" --card ${id}`);
   } else {
@@ -424,11 +441,22 @@ function grantsFor(dir, st, { id, prev, spec, parent, cardPath }) {
     if (fresh.length && given.length > 1) die(`${id} 的卡里现在有 ${given.join('、')} 几条授权，说不准是不是都还算：写 --allow 列出这次要带的（都要就 --allow ${given.join(',')}，只要最后记的就 --allow ${given.at(-1)}）`);
     if (given.length) allowText(st, given.join(','));
   }
-  if (given.length) checkGrants(dir, st, given);
+  if (given.length) {
+    try { checkGrants(dir, st, given); } catch (e) {
+      const gone = given.filter((u) => grantIssue(D, u));
+      if (spec !== undefined || !gone.length) throw e;
+      const still = given.filter((u) => !gone.includes(u));
+      die(`${e.message}。${id} 上次带着它。这次${still.length ? `只带还有效的就 --allow ${still.join(',')}，` : ''}不带就 --allow ${NO_GRANT}，换成新的就 --allow 新编号；卡里写着它的地方也要改`);
+    }
+  }
   const left = [...new Set([...last, ...pending, ...Object.keys(D).filter((u) => mine(u) && !D[u].no && onCard.has(u))])].filter((u) => !given.includes(u));
+  // 负责人给下级的，按说是自己带着的那几条，或者专门为它记的。别的也能给（账本里的话谁都能引），但说一声
+  const own = idList(st.tasks[parent]?.allow);
+  const strange = me() === 'coord' ? [] : given.filter((u) => !own.includes(u) && ![id, parent].includes(D[u].card) && D[u].by !== parent);
   const how = (u) => (spec !== undefined ? '--allow' : fresh.includes(u) ? '为这张卡记的' : '沿用上次');
   const why = (u) => [mine(u) ? '为这张卡记的' : '上次带过', !fits(u) ? `是为 ${D[u].card} 记的` : !onCard.has(u) && '卡里没有它'].filter(Boolean).join('，');
   const note = given.map((u) => `\n  授权  ${u}（${how(u)}，${D[u].by} 记${isSelf(D[u]) ? `，代批，${D[u].under ? `依据 ${D[u].under}` : '没写依据哪条用户委托'}` : ''}）：${D[u].scope.replace(/\s+/g, ' ').slice(0, 40)}`).join('')
+    + (strange.length ? `\n  提醒：${strange.join('、')} 不在你自己带着的授权里，也不是为 ${id} 记的。原话和范围已经照抄给它；拿不准是不是包括它，先 crew ask 协调会话` : '')
     + (left.length ? `\n  提醒：没有带上 ${left.map((u) => `${u}（${why(u)}）`).join('、')}${left.some(fits) ? `。${left.filter(fits).join('、')} 还要的话，关掉后用 --allow 列全再启动` : ''}` : '');
   return { allow: given.join(',') || null, note };
 }
@@ -438,7 +466,8 @@ function unknownQuotes(dir, st, text) {
   if (!quotes.length) return [];
   const norm = (s) => s.replace(/[\s"'“”‘’]/g, '');
   // crew 的账本只取原话行（范围、问题是 agent 写的，不算）；init --ledger 登记的项目记录格式不定，取全文
-  const own = fs.existsSync(ledgerPath(dir)) ? read(ledgerPath(dir)).split('\n').filter((l) => l.startsWith('>')).map((l) => l.replace(/^>\s?/, '')).filter((l) => !isSelf({ quote: l })) : []; // 协调会话自己批的不是用户原话
+  // 协调会话自己批的不是用户原话，整段不算；写法认不出来的段落只取引用行
+  const own = fs.existsSync(ledgerPath(dir)) ? parseLedger(read(ledgerPath(dir))).map((x) => x.entry || { quote: x.raw.split('\n').filter((l) => l.startsWith('>')).map((l) => l.replace(/^>\s?/, '')).join('\n') }).filter((x) => !isSelf(x)).map((x) => x.quote) : [];
   const quotesInState = Object.values(st.decisions || {}).filter((x) => !isSelf(x)).map((x) => x.quote);
   const extra = (st.ledgers || []).filter((f) => fs.existsSync(f)).map((f) => read(f).replace(/<!--[\s\S]*?-->/g, ''));
   const hay = norm([...own, ...quotesInState, ...extra].join('\n'));
@@ -730,10 +759,7 @@ function flush(dir, to) {
       const rotation = (to === 'coord' ? st.coord : st.tasks[to])?.rotation;
       if (rotation && rotation.phase !== 'preparing') return wait('rotation', queue.length);
       const { pane, agent: recorded } = target(st, to);
-      const recipient = st.tasks[to];
-      if (recipient?.binding && (rotation || recipient.strictInstance) && paneAlive(pane)) {
-        try { verifiedPane(recipient); } catch { return wait('identity', queue.length); }
-      }
+      if (to !== 'coord' && paneAlive(pane) && !holds(to, st.tasks[to])) return wait('identity', queue.length);
       const agent = liveAgent(pane, recorded);
       const canRedraw = agent !== 'other';
       const last = canRedraw && fs.existsSync(mark) ? Number(read(mark)) : 0;
@@ -808,14 +834,27 @@ function startFlusher(dir, to) {
   fs.writeFileSync(`${pidFile}.owner`, procToken(child.pid));
   child.unref();
 }
-// 提交之后、送出之前进程没了，消息会一直排着：别的会话下一次用 crew 时顺手接着送
+// 上次没送成的原因。窗口没了、归属不符、正在交接这三样会过去（接续了、接管了），记下的可能是老黄历，按现在的再看一遍
+function whyNot(dir, st, to) {
+  let why = '';
+  try { why = read(`${outbox(dir, to)}.status`).split(' ')[0]; } catch {}
+  const r = to === 'coord' ? st.coord : st.tasks[to];
+  if (!r || canRetry(why)) return why;
+  if (why === 'rotation') return r.rotation && r.rotation.phase !== 'preparing' ? why : '';
+  if (!paneAlive(r.pane)) return 'dead';
+  return to === 'coord' || holds(to, r) ? '' : 'identity';
+}
+// 提交之后、送出之前进程没了，消息会一直排着：别的会话下一次用 crew 时顺手接着送。旧版留下的也送；已关闭的任务等它接续
 function resumeStranded(dir) {
   const st = readState(dir);
-  for (const to of new Set(Object.values(st.mail || {}).filter((m) => m.state !== 'uncertain' && Date.now() - Date.parse(m.since || m.at) > STRANDED_MS).map((m) => m.to))) {
-    let why = null;
-    try { why = read(`${outbox(dir, to)}.status`).split(' ')[0]; } catch {}
-    if ((to === 'coord' || st.tasks[to]) && canRetry(why)) startFlusher(dir, to);
+  const late = (at) => Date.now() - at > STRANDED_MS;
+  const open = (k) => k === 'coord' || (!!st.tasks[k] && st.tasks[k].state !== 'closed');
+  const to = new Set(Object.values(st.mail || {}).filter((m) => m.state !== 'uncertain' && late(Date.parse(m.since || m.at))).map((m) => m.to));
+  const box = path.join(dir, 'outbox');
+  for (const x of fs.existsSync(box) ? fs.readdirSync(box, { withFileTypes: true }) : []) {
+    if (x.isDirectory() && open(x.name) && oldMail(dir, x.name).some((f) => late(Number(f.split('-')[0]) || 0))) to.add(x.name);
   }
+  for (const k of to) if (open(k) && canRetry(whyNot(dir, st, k))) startFlusher(dir, k);
 }
 
 const WHY = {
@@ -939,7 +978,7 @@ function cmdInit(argv) {
       die(`${repo} 还没有任何提交，没法从它建 worktree。先提交一次再 init；或者用 --base <分支> 指定基线`);
     const base = opt.base || (repo ? git(repo, 'rev-parse', '--abbrev-ref', 'HEAD') : null);
     const st = { version: 1, created: nowIso(), session, coord: { pane, agent, health: healthFor() }, repo, base, tasks: {}, asks: {}, ...(ledgers ? { ledgers } : {}) };
-    fs.writeFileSync(statePath(dir), JSON.stringify(st, null, 2) + '\n', { flag: 'wx' });
+    createState(dir, st);
     console.log(`已建立协作目录 ${dir}\ntmux 会话 ${session}，协调窗口 ${pane}（${agent}）${repo ? `\n代码仓库 ${repo}，worktree 基线 ${base}` : ''}`);
   }
   const proj = path.join(dir, 'PROJECT.md');
@@ -1002,11 +1041,13 @@ function cmdNew(argv) {
     : `crew spawn ${id} <claude|codex|agy> --kind <类型>（类型和默认选择见 references/models.md）`}`);
 }
 
+const isDiscussCard = (f) => /^#\s*\S+（讨论）/.test(read(f));
 // 卡已经有了、还没登记的（旧版建的）：用到时补登记。第一行是“# ID 标题”
 function planned(dir, s, id) {
   if (known(s, id) || s.launching?.[id]) return;
   const card = path.join(dir, 'tasks', `${id}.md`);
   if (!fs.existsSync(card)) throw new Error(`没有任务 ${id}：没有启动过，也没有任务卡 ${card}`);
+  if (isDiscussCard(card)) throw new Error(`${id} 是还没开的讨论。先 crew discuss ${id} --members … 开起来（或提出申请），再登记别的关系；不开了就删掉 ${card}`);
   const title = (read(card).match(/^#\s*(.+)$/m)?.[1] || '').replace(new RegExp(`^${id}[：:\\s]*`), '').trim();
   const lead = Object.keys(s.tasks).filter((x) => s.tasks[x].role === 'lead' && id.startsWith(`${x}-`)).sort((a, b) => b.length - a.length)[0];
   (s.plans ||= {})[id] = { title, card, parent: lead || 'coord', at: nowIso(), by: me() };
@@ -1018,7 +1059,7 @@ function relate(dir, s, tx, { id, add, kind, other, scope, reason }) {
   const who = me();
   planned(dir, s, id);
   if (!canManage(s, who, id)) throw new Error(`只有协调会话或 ${id} 的上级能改它的关系`);
-  if (!known(s, other)) planned(dir, s, other);
+  if (add && !known(s, other)) planned(dir, s, other); // 去掉关系时不用管对方还在不在：讨论没批的、卡删了的都要去得掉
   if (kind === 'needs' && (s.launching?.[id] || (s.tasks[id] && s.tasks[id].state !== 'closed'))) throw new Error(`${id} 已经开工，前置只在派之前管用。要停下等别的任务，就 crew send ${id} 说明，或关掉重派`);
   const links = ((s.links ||= {})[id] ||= {});
   const list = (links[kind] ||= []);
@@ -1144,15 +1185,25 @@ function launch(st, spec) {
 // 中间进程没了，下一条命令按启动命令里的实例编号去找窗口：找齐了补登记，没开成就撤掉占位，讨论组只开了一部分的关掉这部分再撤。
 // 判断不了（tmux 连不上、别的主机在开）就留着，不让重复派
 function reserve(s, key, entry) {
-  (s.launching ||= {})[key] = { pid: procToken(), at: nowIso(), ...entry };
+  const from = s.tasks[entry.by]?.instance;
+  (s.launching ||= {})[key] = { pid: procToken(), at: nowIso(), ...(from ? { byInstance: from } : {}), ...entry };
 }
 function release(s, key) {
   delete s.launching[key];
   if (!Object.keys(s.launching).length) delete s.launching;
 }
-const stillMine = (s, key) => { if (s.launching?.[key]?.pid !== procToken()) throw new Error(`${key} 的启动登记被别处改过，这次没有启动（看 crew status）`); };
+// 占住编号到开窗口隔着建 worktree 的工夫：登记还得是自己的，发起的会话也还得在
+function stillMine(s, key) {
+  const L = s.launching?.[key];
+  if (L?.pid !== procToken()) throw new Error(`${key} 的启动登记被别处改过，这次没有启动（看 crew status）`);
+  const by = L.by === 'coord' ? null : s.tasks[L.by];
+  if (L.by !== 'coord' && (!by || by.state === 'closed' || by.instance !== L.byInstance)) throw new Error(`启动 ${key} 的 ${L.by} 刚被关闭或换了会话，${key} 没有启动`);
+}
+const FAR_MS = 10 * 60000;   // 启动用不了这么久
+const far = (L) => procAlive(L.pid) === null && Date.now() - Date.parse(L.at) > FAR_MS;
 function launchingText(s, key) {
   const L = s.launching[key];
+  if (far(L)) return `${key} 正在启动（${localTimeOf(L.at)} 开始），启动它的进程在别的主机或容器里，这里看不出还在不在。到那边确认已经没有在启动，就 crew close ${key} --reason "怎么确认的" 放掉：窗口开好了的会补登记，没开的可以重新启动`;
   return procAlive(L.pid) === false ? `${key} 上次启动断在半路，还没能确认窗口开没开（tmux 里找不到会话 ${s.session}）。在协调窗口里重新 crew init 后再试` : `${key} 正在启动（${localTimeOf(L.at)} 开始）`;
 }
 function register(s, tx, key, wins) {
@@ -1167,16 +1218,22 @@ function register(s, tx, key, wins) {
   if (L.discussion) (s.discussions ||= {})[key] = L.discussion;
   tx.log({ ...L.event, ...(L.discussion ? {} : { pane: wins[key].pane }) });
 }
-function recoverLaunches(dir) {
-  const dead = (L) => procAlive(L.pid) === false;
+// sure：人核实过它的启动进程不在了（在别的主机或容器里，这里判断不了）
+function recoverLaunches(dir, sure, reason) {
+  const dead = (L, key) => key === sure || procAlive(L.pid) === false;
   const first = readState(dir);
-  if (!Object.values(first.launching || {}).some(dead)) return;
-  if (spawnSync('tmux', ['has-session', '-t', `=${first.session}`]).status !== 0) return;
+  if (!Object.entries(first.launching || {}).some(([k, L]) => dead(L, k))) return;
+  if (spawnSync('tmux', ['has-session', '-t', `=${first.session}`]).status !== 0) {
+    if (sure) die(`tmux 里找不到会话 ${first.session}，没法看窗口开没开。先在协调窗口里重新 crew init`);
+    return;
+  }
+  const back = [];
   for (const text of change(dir, (s, tx) => {
     const windows = tmux('-u', 'list-panes', '-a', '-F', '#{pane_id} #{window_id} #{pane_start_command}').split('\n');
     const told = [];
     for (const [key, L] of Object.entries(s.launching || {})) {
-      if (!dead(L)) continue;
+      if (!dead(L, key)) continue;
+      const how = key === sure ? { by: me(), reason } : {};
       const wins = {};
       for (const [id, rec] of Object.entries(L.tasks)) {
         const hit = windows.find((w) => w.includes(`'CREW_INSTANCE=${rec.instance}'`));
@@ -1188,18 +1245,22 @@ function recoverLaunches(dir) {
       const found = Object.keys(wins).length;
       if (found === Object.keys(L.tasks).length) {
         register(s, tx, key, wins);
-        tx.log({ type: 'launch-recovered', id: key });
+        tx.log({ type: 'launch-recovered', id: key, ...how });
+        back.push(...Object.keys(L.tasks));
         told.push(`${key} 上次启动时 crew 中途没了，窗口已经开好，补上了登记`);
         continue;
       }
-      for (const w of Object.values(wins)) tx.done.push(() => tmux('kill-pane', '-t', w.pane));
+      for (const w of Object.values(wins)) tmux('kill-pane', '-t', w.pane);   // 先关再放登记：关完断了，下次找不到窗口照样放掉；反过来会剩下没人认的窗口
       for (const [id, rec] of Object.entries(L.tasks)) if (s.plans?.[id] && rec.mode === 'worktree') s.plans[id].workdir = rec.workdir; // 下次派它时认得这个目录
       release(s, key);
-      tx.log({ type: 'launch-released', id: key, opened: found });
+      tx.log({ type: 'launch-released', id: key, opened: found, ...how });
       told.push(`${key} 上次启动断在半路，${found ? `只开了 ${found} 个窗口，已关掉` : '窗口没有开'}，可以重新启动`);
     }
     return told;
   }, { hold: true })) tell(text);
+  // 断的时候启动对话框可能还挡着，没人点
+  const { tasks } = readState(dir);
+  for (const id of back) tell(`${id}：${startupNote(tasks[id].pane, tasks[id])}`);
 }
 
 // 任务卡给的短名。short 是现在用的，cardShort 是定名时卡上的：卡没改过，crew name 改的名字在接续时保留
@@ -1380,6 +1441,28 @@ const offText = (p) => `偏离默认 ${label(p.default)}：${p.why || '没写理
 
 const NO_PHASE = '--phase 已取消，改用本轮卡。去掉它重试；还没写本轮卡就先 ' + ROUND_USE;
 
+// 上次建 worktree 时断了留下的半个目录。git 建的时候先放一个写着 initializing 的 locked，文件都放好才写 index，最后拿掉 locked。
+// 只认得准的才算，认不准就照旧用：算错了会删掉别人做的东西。
+// 建它的 git 可能还活着（只杀了 crew）：等它，它接着写完或自己清掉都行
+function halfTree(workdir) {
+  const ps = spawnSync('ps', ['-A', '-ww', '-o', 'args='], { encoding: 'utf8', maxBuffer: 1 << 26 }).stdout || '';
+  if (ps.split('\n').some((l) => / worktree add /.test(l) && `${l} `.includes(` ${workdir} `))) die(`上次启动留下的 git 还在建 ${workdir}，等它停下再运行一次`);
+  if (!fs.existsSync(workdir)) return true;
+  const names = fs.readdirSync(workdir);
+  if (!names.length) return true;
+  const at = names.includes('.git') && fs.statSync(path.join(workdir, '.git')).isFile() && read(path.join(workdir, '.git')).match(/^gitdir: (.*)/)?.[1];
+  if (!at) return false;   // 不是 git 建的样子，不猜，照旧用
+  if (!fs.existsSync(at)) return names.length === 1;
+  const lock = path.join(at, 'locked');
+  return fs.existsSync(lock) && (/^initializing/.test(read(lock)) || !fs.existsSync(path.join(at, 'index')));
+}
+function dropTree(repo, workdir) {
+  spawnSync('git', ['-C', repo, 'worktree', 'remove', '--force', '--force', workdir]);
+  fs.rmSync(workdir, { recursive: true, force: true });
+  git(repo, 'worktree', 'prune');
+  tell(`上次启动断在建 ${workdir} 的半路，那个目录没建完，已重建`);
+}
+
 function cmdSpawn(argv) {
   const { pos, opt } = parse(argv, ['readonly', 'lead', 'judge']);
   const id = checkId(pos[0]);
@@ -1401,7 +1484,7 @@ function cmdSpawn(argv) {
     checkChildId(who, id);
     if (prev && prev.parent !== who) die(`${id} 不是你的下级`);
     if (opt.lead) die('路线负责人只能由协调会话设定');
-    if (opt.gpu && !opt.allow) die('给下级分配 GPU 要有用户授权：先 crew decide 记账，核对范围包括用 GPU，再加 --allow U…（用 --card 记的也要写出来）');
+    if (opt.gpu && [undefined, NO_GRANT].includes(opt.allow?.trim())) die('给下级分配 GPU 要有用户授权：先 crew decide 记账，核对范围包括用 GPU，再加 --allow U…（用 --card 记的也要写出来）');
   }
   const parent = prev?.parent || (who === 'coord' ? 'coord' : who);
   const role = opt.lead || prev?.role === 'lead' ? 'lead' : null;
@@ -1446,9 +1529,11 @@ function cmdSpawn(argv) {
     branch = `crew/${id}`;
     mode = 'worktree';
     const branchExists = spawnSync('git', ['-C', st.repo, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]).status === 0;
-    if (fs.existsSync(workdir)) {
-      if (!prev && st.plans?.[id]?.workdir !== workdir) die(`worktree 目录已存在，但不是本协作目录登记的任务: ${workdir}`);
-    } else makeTree = () => {
+    const there = fs.existsSync(workdir);
+    if (there && !prev && st.plans?.[id]?.workdir !== workdir) die(`worktree 目录已存在，但不是本协作目录登记的任务: ${workdir}`);
+    const half = there && halfTree(workdir);
+    if (!there || half) makeTree = () => {
+      if (half) dropTree(st.repo, workdir);
       // 接续时沿用原分支；第一次启动从基线新建
       git(st.repo, 'worktree', 'add', ...(branchExists ? [workdir, branch] : ['-b', branch, workdir, st.base]));
       undoTree = () => { try { git(st.repo, 'worktree', 'remove', '--force', workdir); if (!branchExists) git(st.repo, 'branch', '-D', branch); } catch {} };
@@ -1495,26 +1580,28 @@ function cmdSpawn(argv) {
     if ((now && now.state !== 'closed') || now?.starts !== prev?.starts) throw new Error(`${id} 刚被另一处启动了，这次没有启动（看 crew status）`);
     const late = oldCard ? '' : wayIssue(dir, s, id, way, marked);
     if (late) throw new Error(`${late}（${cardPath}）`);
-    if (s.method?.name !== st.method?.name || (s.method && fingerprint(cardPath) !== seen)) throw new Error(`检查完以后任务卡或研究方法又改过，${id} 没有启动，再运行一次`);
+    if (JSON.stringify(s.method) !== JSON.stringify(st.method) || (s.method && fingerprint(cardPath) !== seen)) throw new Error(`检查完以后任务卡或研究方法又改过，${id} 没有启动，再运行一次`);
     if (unmetHelp(s, id)) throw new Error(unmetHelp(s, id));
+    if (allow) checkGrants(dir, s, idList(allow)); // 检查的这一会儿里可能刚被收回
     const judge = s.judge || Object.keys(s.launching || {}).find((k) => s.launching[k].judge);
     if (opt.judge && judge && judge !== id) throw new Error(`已有守门者 ${judge}`);
     planned(dir, s, id);
     const fromCard = nameFromCard(read(cardPath), id);
     const needs = needsNow(s, id);
     const history = prev ? [...(prev.history || []), {
-      agent: prev.agent, spawnedAt: prev.spawnedAt, closedAt: prev.closedAt, resume: prev.resume, ...(prev.result ? { result: prev.result } : {}),
+      agent: prev.agent, starts: prev.starts || 1, ...(prev.instance ? { instance: prev.instance } : {}), spawnedAt: prev.spawnedAt, closedAt: prev.closedAt, resume: prev.resume, ...(prev.result ? { result: prev.result } : {}), ...(prev.reason ? { reason: prev.reason } : {}), ...(prev.allow ? { allow: prev.allow } : {}),
     }] : [];
     const rec = {
-      instance, ...(prev ? { strictInstance: 'restart' } : {}),   // 第二次启动起，命令必须带实例编号：上一次的会话还开着也冒充不了
+      instance, ...(prev ? { strictInstance: prev.strictInstance || 'restart' } : {}),   // 第二次启动起，命令必须带实例编号：上一次的会话还开着也冒充不了
       agent, state: 'running', short: now?.cardShort === fromCard ? now.short : fromCard, cardShort: fromCard, mode, workdir, branch, base: st.base,
       gpu: opt.gpu || null, model, effort, ...(pick ? { pick } : {}), sessionId: agent === 'claude' ? randomUUID() : null,
       card: cardPath, brief: briefOf(dir, id), report, progress, spawnedAt: nowIso(), parent, ...(role ? { role } : {}), allow,
       rounds: prev?.rounds || 0, starts, ...(needs.length ? { needs } : {}), ...(oldCard ? {} : { way: keepWay(way) }), ...(s.method ? { method: s.method.name } : {}), basis: basisOf(dir, route, cardPath, way, !!role), cardAtSpawn: fingerprint(cardPath), history,
+      ...(prev?.rounds ? { oldReport: { from: '接续', digest: fingerprint(report) } } : {}), // 接续时报告还是上次交的那份；交付时一个字没改就提醒审查的人
     };
     rec.health = healthFor(rec.basis);
     reserve(s, id, { by: who, tasks: { [id]: rec }, ...(opt.judge ? { judge: true } : {}),
-      event: { type: 'spawn', id, agent, workdir, branch, parent, role, by: who, instance, starts, ...(pick ? { kind: pick.kind, model, effort, default: pick.default, off: pick.off, why: pick.why, of: pick.of } : {}) } });
+      event: { type: 'spawn', id, agent, workdir, branch, parent, role, by: who, instance, starts, ...(allow ? { allow } : {}), ...(pick ? { kind: pick.kind, model, effort, default: pick.default, off: pick.off, why: pick.why, of: pick.of } : {}) } });
   });
   let started;
   try {
@@ -1532,11 +1619,13 @@ function cmdSpawn(argv) {
     }, { hold: true });
   } catch (e) {
     if (!prev) undoTree();
-    try { change(dir, (s) => { stillMine(s, id); release(s, id); }, { hold: true }); } catch {}
+    try { change(dir, (s) => { if (s.launching?.[id]?.pid === procToken()) release(s, id); }, { hold: true }); } catch {}
     throw e;
   }
   const { pane, window, winName, brief, left } = started;
   const note = startupNote(pane, { agent, model, effort });
+  const owed = backlog(dir, readState(dir), id);   // 上次的窗口没了、没送到的
+  if (mailFor(readState(dir), id).some(([, m]) => m.state === 'queued') || oldMail(dir, id).length) startFlusher(dir, id);
   const warn = projectWarnings(dir);
   const after = readState(dir);
   if (wrongJudge(dir, after) === id) warn.push(wrongJudgeText(after, id));
@@ -1547,7 +1636,7 @@ function cmdSpawn(argv) {
   提醒：任务卡没有“## 是不是实验”一节，按不是处理，不会写进实验总表；是实验就补上这一节写“是”，再 crew rebrief ${id}` : ''}${oldCard ? `
   提醒：任务卡没有“## 方向”一节，结果不会记进任何方向。是做实验、分析结果的任务，就照 ${path.join(PKG, 'templates', 'task.md')} 补上，再 crew rebrief ${id}` : ''}
   窗口  ${st.session}:${winName}（看它：Ctrl-b w 选择，或 tmux select-window -t ${q(window)}；改名用 crew name ${id} 短名）
-  目录  ${workdir}${branch ? `（分支 ${branch}）` : ''}${picked}${grants}${left.length ? `\n  硬约束 没抄给别的角色的小节：${left.join('、')}` : ''}
+  目录  ${workdir}${branch ? `（分支 ${branch}）` : ''}${picked}${grants}${owed ? `\n  消息   ${owed}；能送的后台接着送` : ''}${left.length ? `\n  硬约束 没抄给别的角色的小节：${left.join('、')}` : ''}
   开工包 ${brief}
   子会话读完文件后会发理解回执到本窗口；交付时会收到 “[crew ${id} 交付] …”。`);
 }
@@ -1584,7 +1673,8 @@ function writeBrief(dir, st, id, info, tx) {
   const forbid = defaultForbid({ id, mode, workdir, dir, gpu, lead });
   const cardForbid = (findSection(card, '禁止') || '').split('\n').map((l) => l.replace(/^[-*\s]+/, '').trim()).filter(Boolean);
   const forbidText = [...forbid, ...cardForbid].map((l) => `- ${l}`).join('\n')
-    + (allow ? `\n\n本任务特许（优先于上面的默认禁止；只限原话和范围所说的。标“协调会话代批”的是代批，不是用户原话；其余是用户的决定）：${allowText(st, allow)}` : '')
+    + (allow ? `\n\n本任务特许（优先于上面的默认禁止；只限原话和范围所说的。标“协调会话代批”的是代批，不是用户原话；其余是用户的决定）：${allowText(st, allow, dir)}` : '')
+    + (info.withdrawn?.length ? `\n\n以前给过、现在收回的，不能再照它做：${info.withdrawn.map((u) => grantText(st.decisions, u)).join('；')}` : '')
     + (info.legacyAllow ? `\n\n${info.legacyAllow}` : '');
   const crew = commandPrefix(dir, id, info.instance);
   const way = wayOf(info);
@@ -1631,6 +1721,7 @@ function writeBrief(dir, st, id, info, tx) {
       ? tpl('brief-direction.md', { ID: way.dir, TITLE: st.directions[way.dir].title, GUESS: way.guess, QUESTION: pageOf(dir, way.dir)?.question || '见方向页。', CREW: crew }) : '',
     LEAD: lead ? `\n${tpl('lead.md', { ID: id, CREW: crew, PARENT: whoName(parent), PROJECT: projPath, LIMIT: SECTION_LIMIT, CHARS: CHAR_LIMIT, MODELS: models, IDEAS: path.join(PKG, 'references', 'ideas.md') })}` : '',
   });
+  info.text = text;
   if (info.later) { tx.swap(brief, text); return brief; }
   const old = fs.existsSync(brief) ? read(brief) : null;
   tx.undo.push(() => (old === null ? fs.rmSync(brief, { force: true }) : fs.writeFileSync(brief, old)));   // 状态没写成，开工包也退回去
@@ -1653,6 +1744,12 @@ function tableNote(dir) {
 const rebrief = (dir, s, id, tx) => { tx.log({ type: 'rebrief', id }); return briefAgain(dir, s, id, tx); };
 function briefAgain(dir, s, id, tx) {
   const t = s.tasks[id];
+  // 收回了的授权从这里卸下，开工包里写明不能再用
+  const gone = idList(t.allow).filter((u) => grantIssue(s.decisions, u));
+  if (gone.length) {
+    t.withdrawn = [...new Set([...(t.withdrawn || []), ...gone])];
+    t.allow = idList(t.allow).filter((u) => !gone.includes(u)).join(',') || null;
+  }
   // 旧版 spawn --allow 写的是自由文字，没存进状态：从旧开工包里原样搬过来
   const legacyAllow = !t.allow && fs.existsSync(t.brief) ? (read(t.brief).match(/^本任务特许（协调会话已获用户同意.*$/m) || [])[0] : null;
   writeBrief(dir, s, id, { ...t, parent: t.parent || 'coord', route: routeOf(s, id), resume: '', legacyAllow, later: true }, tx);
@@ -1696,7 +1793,17 @@ function paneInfo(pane) {
   if (!server || actual !== pane) return null;
   const start = argv.join(' ');
   return { server, session, window, pane, pid, dead: dead === '1', tag, command: digest(start),
-    instance: start.match(/'CREW_INSTANCE=([a-f0-9]+)'/)?.[1] };
+    instance: start.match(/'CREW_INSTANCE=([a-f0-9]+)'/)?.[1], task: start.match(/'CREW_TASK=([^']+)'/)?.[1] };
+}
+
+// 发消息前看窗格里还是不是这个任务的进程：tmux 重启过，旧编号会落到别人的窗口上。窗口被用户挪了位置不算换人；轮换中、轮换过的照全套核对。
+// 旧版没登记窗口的任务看启动命令里的任务号
+function holds(id, t) {
+  if (t.binding && (t.rotation || t.strictInstance === true)) { try { return !!verifiedPane(t); } catch { return false; } }
+  const p = paneInfo(t.pane);
+  if (!p) return false;
+  if (t.binding) return (p.server === t.binding.server && p.pid === t.binding.pid) || (!!p.instance && p.instance === t.instance);
+  return p.task === id;
 }
 
 function verifiedPane(t) {
@@ -1807,9 +1914,10 @@ function handoffBrief(dir, s, id, tx) {
       + (r.withheld ? `授权依据需重核，暂停 ${r.withheld.join('、')} 并告知上级。` : ''),
     pending: pendingLines(s, id).slice(0, 12).map(line => '   - ' + line.replace(/\s+/g, ' ').slice(0, 100)).join('\n'),
   };
-  writeBrief(dir, s, id, { ...t, parent: t.parent || 'coord', route, handoff }, tx);
+  const info = { ...t, parent: t.parent || 'coord', route, handoff, later: true };
+  writeBrief(dir, s, id, info, tx);
   r.basis = left.length ? handoffBasis(dir, s, id).stamp : stamp;
-  r.brief = fingerprint(t.brief);
+  r.brief = digest(info.text);
 }
 
 function requireManager(s, id) {
@@ -2296,11 +2404,23 @@ function cmdRebrief(argv) {
     const way = newWay(dir, s, id);
     if (way?.held) return way;
     if (way) x.way = way;
-    tx.log({ type: 'rebrief', id });
-    tx.post(id, '[crew 开工包更新]', `已按当前规则重写 ${x.brief} 。完整重读一遍（包括第 1 节列的项目页各节）；任务和手上的对话不变，和之前的说明冲突时以新开工包为准。不用回复这条`);
-    return briefAgain(dir, s, id, tx);
+    const had = idList(x.allow); const stale = staleNeeds(s, id);
+    const file = briefAgain(dir, s, id, tx);
+    const gone = had.filter((u) => !idList(x.allow).includes(u));
+    checkedNeeds(s, id);
+    tx.log({ type: 'rebrief', id, ...(gone.length ? { withdrawn: gone.join(',') } : {}), ...(stale.length ? { needs: stale.join(',') } : {}) });
+    tx.post(id, '[crew 开工包更新]', `已按当前规则重写 ${x.brief} 。完整重读一遍（包括第 1 节列的项目页各节）；任务和手上的对话不变，和之前的说明冲突时以新开工包为准。${gone.length ? `授权 ${gone.join('、')} 已收回，不能再照它做。` : ''}不用回复这条`);
+    return file;
   });
   if (brief.held) throw new Error(`未重发开工包。${wayHeld(brief.held)}`);
+}
+
+// 上级看过前置现在的结果了：按现在的重记，以后再变才再提醒
+function checkedNeeds(s, id) {
+  const t = s.tasks[id];
+  if (!t.needs) return;
+  t.needs = needsNow(s, id);
+  if (!t.needs.length) delete t.needs;
 }
 
 // 设定或撤销路线负责人。普通会话常常是先讨论 idea、再变成负责人，所以角色可以随时切换
@@ -2334,9 +2454,13 @@ function cmdLead(argv) {
   const kids = Object.entries(st.tasks).filter(([, x]) => x.parent === id && !x.group).map(([k]) => k);
   const liveKids = kids.filter((k) => st.tasks[k].state !== 'closed');
   const reqs = Object.entries(st.discussions || {}).filter(([, d]) => d.phase === 'requested' && d.approver === id).map(([g]) => g);
+  const plans = Object.keys(st.plans || {}).filter((k) => st.plans[k].parent === id);
   const ways = updateState(dir, (s, tx) => {
+    const now = Object.keys(s.launching || {}).filter((k) => Object.values(s.launching[k].tasks).some((x) => x.parent === id && !x.group));
+    if (now.length) throw new Error(`它的下级 ${now.join('、')} 正在启动，等启动完再撤`);
     delete s.tasks[id].role;
     for (const k of kids) s.tasks[k].parent = 'coord';
+    for (const p of Object.values(s.plans || {})) if (p.parent === id) p.parent = 'coord';
     for (const g of reqs) s.discussions[g].approver = 'coord';
     const ways = handOver(s, id);
     tx.log({ type: 'lead-off', id, kids, ...(ways.length ? { directions: ways } : {}) });
@@ -2345,7 +2469,7 @@ function cmdLead(argv) {
     if (live) tx.post(id, '[crew 角色变更]', `你不再是路线负责人${liveKids.length ? `，下级 ${liveKids.join('、')} 已转给协调会话` : ''}${ways.length ? `，方向 ${ways.join('、')} 改由协调会话带` : ''}。完整重读开工包 ${rebrief(dir, s, id, tx)} ，按普通任务继续；不用回复这条`);
     return ways;
   });
-  console.log(`${id} 不再是路线负责人。${liveKids.length ? `下级 ${liveKids.join('、')} 转给你了。` : ''}${ways.length ? `方向 ${ways.join('、')} 转给你了。` : ''}${reqs.length ? `待批的讨论申请 ${reqs.join('、')} 转给你了。` : ''}项目页里“路线 ${id}”一节改由你维护或删掉。`);
+  console.log(`${id} 不再是路线负责人。${liveKids.length ? `下级 ${liveKids.join('、')} 转给你了。` : ''}${plans.length ? `还没启动的 ${plans.join('、')} 也转给你了。` : ''}${ways.length ? `方向 ${ways.join('、')} 转给你了。` : ''}${reqs.length ? `待批的讨论申请 ${reqs.join('、')} 转给你了。` : ''}项目页里“路线 ${id}”一节改由你维护或删掉。`);
 }
 
 function cmdReopen(argv) {
@@ -2373,6 +2497,8 @@ function cmdReopen(argv) {
     if (save) tx.swap(old, read(x.report));
     const other = way !== x.way;
     x.state = 'running'; delete x.delivered;
+    checkedNeeds(s, id);
+    if (x.oldReport?.digest !== fingerprint(x.report)) x.oldReport = { from: '打回', digest: fingerprint(x.report) };
     if (other) { x.way = way; briefAgain(dir, s, id, tx); }
     x.basis = taskBasis(dir, s, id);
     const kept = save || had ? old : '';
@@ -2425,12 +2551,10 @@ function searchCodexSession(workdir, since) {
 }
 
 // 同一窗口可能有用户的其他 pane，特别是同窗补建之后。只收掉登记的 pane。
-function closePane(t) {
-  if (t.binding) {
-    try { verifiedPane(t); } catch (e) {
-      console.error(`没有关掉归属不明的窗格 ${t.pane}：${e.message}`);
-      return false;
-    }
+function closePane(dir, t, id) {
+  try { if (t.binding) verifiedPane(t); else if (!oldPane(dir, t, id)) throw new Error(`旧版没登记窗口归属，启动命令也对不上 ${id}，多半是别人的窗口。确实是它的就自己关`); } catch (e) {
+    console.error(`没有关掉归属不明的窗格 ${t.pane}：${e.message}`);
+    return false;
   }
   tmux('kill-pane', '-t', t.pane);
   return true;
@@ -2465,7 +2589,7 @@ function closeTask(dir, s, tx, id, keep, { result, reason } = {}) {
   }
   tx.log({ type: 'close', id, resume, result: x.result, ...(reason ? { reason } : {}) });
   if (tried?.seen) tx.log({ type: 'direction-try', id, direction: tried.dir, seen: tried.seen, moved: tried.moved });
-  if (!keep) tx.done.push(() => { if (paneAlive(t.pane)) closePane(t); });
+  if (!keep) tx.done.push(() => { if (paneAlive(t.pane)) closePane(dir, t, id); });
   return { t, resume, tried, ways };
 }
 
@@ -2570,6 +2694,13 @@ function cmdClose(argv) {
   const dir = crewDir();
   const st = readState(dir);
   const how = { result: opt.result, reason: opt.reason };
+  const L = st.launching?.[id];
+  if (L) {
+    if (!far(L) || !opt.reason) die(launchingText(st, id));
+    if (me() !== 'coord' && me() !== L.by) die(`只有协调会话和启动它的 ${L.by} 能放掉这条启动登记`);
+    recoverLaunches(dir, id, opt.reason);
+    return;
+  }
   if (opt.result !== undefined && !RESULTS[opt.result]) die('--result 写 completed（已完成）或 aborted（已中止）');
   if (!st.tasks[id] && !st.discussions?.[id]) { console.log(markResult(dir, id, opt.result, opt.reason)); return; }
   const d = st.discussions?.[id];
@@ -2583,7 +2714,14 @@ function cmdClose(argv) {
   if (d) {
     if (opt.archive) die('--archive 只用于路线负责人：讨论在项目页没有自己的一节');
     if (d.phase === 'closed' && opt.result) { console.log(markResult(dir, id, opt.result, opt.reason)); return; }
-    if (d.phase === 'closed') die(`讨论 ${id} 已经关闭了`);
+    if (d.phase === 'closed') {
+      // 上次关的时候断在关窗口之前，成员的窗口会留着
+      const left = opt['keep-window'] ? [] : d.members.filter((m) => st.tasks[m]?.state === 'closed' && paneAlive(st.tasks[m].pane));
+      const shut = left.filter((m) => closePane(dir, st.tasks[m], m));
+      if (shut.length) { console.log(`讨论 ${id} 早已关闭，已关掉留下的窗口：${shut.join('、')}。`); return; }
+      if (left.length) return;
+      die(`讨论 ${id} 已经关闭了`);
+    }
     console.log(updateState(dir, (s, tx) => closeDiscussion(dir, s, tx, id, opt['keep-window'], how)));
     return;
   }
@@ -2596,7 +2734,7 @@ function cmdClose(argv) {
     // 不碰窗口：tmux 重启过的话，旧编号可能已经是别的任务的窗口
     if (opt.archive) { console.log(archive()); return; }
     if (!opt['keep-window'] && paneAlive(prevT.pane)) {
-      if (closePane(prevT)) console.log(`${id} 早已关闭，已关掉它留下的窗口。`);
+      if (closePane(dir, prevT, id)) console.log(`${id} 早已关闭，已关掉它留下的窗口。`);
       return;
     }
     die(`${id} 已经关闭了。恢复对话：${prevT.resume}`);
@@ -2674,6 +2812,8 @@ function appendIndex(dir, tx, line) {
 }
 function indexTask(dir, st, tx, id) {
   const t = st.tasks[id];
+  // 接续以后没交付、报告也没动过的：那条结论上次关的时候已经登记过
+  if (t.state !== 'done' && t.oldReport?.from === '接续' && t.oldReport.digest === fingerprint(t.report)) return null;
   const rep = fs.existsSync(t.report) ? sections(read(t.report)) : {};
   const concl = firstLine(rep['结论']);
   if (!concl) return null;
@@ -2867,7 +3007,7 @@ function cmdDiscuss(argv) {
   }, { hold: true });
   let launched;
   try { launched = open(); } catch (e) {
-    try { change(dir, (s) => { stillMine(s, g); release(s, g); }, { hold: true }); } catch {}
+    try { change(dir, (s) => { if (s.launching?.[g]?.pid === procToken()) release(s, g); }, { hold: true }); } catch {}
     throw e;
   }
   const notes = launched.map((L, i) => `  ${L.id}（${describe(specs[i])}）：${specs[i].filled.length ? `按分工表补上了 ${specs[i].filled.join('/')}；` : ''}${startupNote(L.pane, specs[i])}；窗口 ${st.session}:${L.winName}`);
@@ -3191,8 +3331,16 @@ function linkAnswer(dir, st, who, opt) {
   const qs = openQuestions(st, opt.for);
   const self = isSelf(st.decisions[opt.as]);
   if (self) checkSelfAnswer(st, qs);
+  // 收回了的决定不能拿来回答；“没同意”也是回答，只要后来没改主意
+  const usable = (s) => {
+    const d = s.decisions[opt.as];
+    if (d.no ? d.replacedBy : grantIssue(s.decisions, opt.as)) throw new Error(`${d.no ? `${opt.as} 已被 ${d.replacedBy} 取代` : grantIssue(s.decisions, opt.as)}，不能拿它回答 ${qs.join('、')}。用户后来定的是哪条就挂哪条，没定就问用户`);
+    if (!d.no) checkGrants(dir, s, [opt.as]);
+  };
+  usable(st);
   const ok = updateState(dir, (s, tx) => {
     if (qs.some((k) => s.questions[k].state !== 'open')) return false;
+    usable(s);
     for (const k of qs) Object.assign(s.questions[k], { state: 'answered', answer: opt.as, answeredAt: nowIso(), linked: `补挂：${opt.as} 早已回答，${localTime()} 由 ${who} 挂上` });
     tx.log({ type: 'decide-link', id: opt.as, by: who, for: qs.join(',') });
     for (const k of qs) {
@@ -3283,13 +3431,16 @@ const checkLines = (r, full) => {
 function cmdDecide(argv) {
   if (argv[0] === '--check') return cmdLedgerCheck(argv.slice(1));
   if (argv[0] === '--reindex') return cmdReindex(argv.slice(1));
-  const { quote: said, opt } = parseDecide(argv);
+  const { quote: typed, opt } = parseDecide(argv);
+  const lf = (x) => x?.replace(/\r\n?|[\u2028\u2029]/g, '\n'); // 换行只用一种，账本才拆得开
+  const said = lf(typed); opt.scope = lf(opt.scope);
   const dir = crewDir();
   const who = me();
   const st = readState(dir);
   if (opt.self && (who !== 'coord' || !said || !opt.scope || ['no', 'as', 'case', 'round'].some((k) => opt[k] !== undefined))) die('用法: crew decide --self "批了什么" --scope "量、机器、时长、位置；推进哪个问题" [--under 依据的用户委托 U编号]（只有协调会话能用，可以加 --for、--card、--replaces），没有记账');
   const quote = opt.self && !isSelf({ quote: said }) ? SELF_TAG + said.replace(/\s+/g, ' ') : said;
   const self = isSelf({ quote });
+  if (self && who !== 'coord') die('代批只有协调会话能记。用户在你窗口里说的，照原话记，不加“代批”；没听到用户说，就 crew ask 上级。没有记账');
   if (st.tasks[who]?.group) die('讨论组成员不记录用户决定；把用户的话告诉发起讨论的会话');
   if (opt.rotate !== undefined) die('--rotate 已改成 --round 变了 或 --round 重评，没有记账');
   if (opt.round !== undefined && (who !== 'coord' || !ROUND.includes(opt.round))) die(`只有主会话记新决定时写 --round ${ROUND.join('|')}，没有记账`);
@@ -3359,15 +3510,11 @@ function cmdDecide(argv) {
     (s.decisions ||= {})[k] = { quote, scope, by: who, for: qs.join(',') || null, at, iso: nowIso(), ...(opt.no ? { no: true } : {}), ...(cardPath ? { card: opt.card } : {}),
       ...(under.length ? { under: under.join(',') } : {}), ...(replaces.length ? { replaces: replaces.join(',') } : {}), ...(heard ? { heard } : {}) };
     for (const u of under) if (grantIssue(s.decisions, u)) throw new Error(`${grantIssue(s.decisions, u)}，没有记账`);
+    if (under.length) checkGrants(dir, s, under);
     for (const u of replaces) { if (s.decisions[u].replacedBy) throw new Error(`${u} 刚被 ${s.decisions[u].replacedBy} 取代，没有记账`); s.decisions[u].replacedBy = k; }
     for (const x of qs) Object.assign(s.questions[x], { state: 'answered', answer: k, answeredAt: nowIso() });
     if (cardPath) ((s.cardAllow ||= {})[opt.card] ||= []).push(k);
-    tx.append(book, `\n${headOf(k, { at, by: who, quote, scope })}`
-      + (under.length ? `- 依据委托：${under.map((u) => `${u}「${s.decisions[u].quote.replace(/\s+/g, ' ')}」`).join('、')}\n` : '')
-      + (replaces.length ? `- 取代：${replaces.join('、')}\n` : '')
-      + (heard ? `- 会话：${heard.agent} ${heard.id}\n` : '')
-      + qs.map((x) => `- 回答：${x}（${s.questions[x].from} 问：${s.questions[x].text}）\n`).join('')
-      + (cardPath ? `- 任务卡：${opt.card}\n` : ''), tpl('DECISIONS.md', {}));
+    tx.append(book, `\n${headOf(k, s.decisions[k])}${tailOf(s.decisions[k], s.decisions, s.questions)}`, tpl('DECISIONS.md', {}));
     if (cardPath) tx.swap(cardPath, fillBlankU(read(cardPath), k));
     if (judged) {
       const line = caseLine({ ...judged, quote, uid: k });
@@ -3399,8 +3546,8 @@ function cmdDecide(argv) {
     : `；派任务时用 --allow ${uid} 放开它授权的事。`}${judged ? `\n也记进了 ${judged.file} 的“${SAID}”。` : ''}${self && !under.length ? '\n没写依据哪条用户委托。用户说过这类事由你批的，下次加 --under U编号：子任务和以后核对的人都看得到依据和范围。' : ''}`);
   if (replaces.length) {
     const s = readState(dir);
-    const off = Object.entries(s.tasks).filter(([, t]) => t.state !== 'closed' && idList(t.allow).some((u) => grantIssue(s.decisions, u))).map(([id, t]) => `${id}（${idList(t.allow).filter((u) => grantIssue(s.decisions, u)).join('、')}）`);
-    console.log(`${replaces.join('、')} 从此不能再当授权用，依据它的代批也一样。${off.length ? `还在跑、带着它们的任务：${off.join('、')}。程序不会停它们，要停要改发消息说清楚。` : '没有在跑的任务带着它们。'}`);
+    const off = [...Object.entries(s.tasks), ...Object.values(s.launching || {}).flatMap((l) => Object.entries(l.tasks))].filter(([, t]) => t.state !== 'closed' && idList(t.allow).some((u) => grantIssue(s.decisions, u))).map(([id, t]) => `${id}（${idList(t.allow).filter((u) => grantIssue(s.decisions, u)).join('、')}）`);
+    console.log(`${replaces.join('、')} 从此不能再当授权用，依据它的代批也一样。${off.length ? `还在跑、带着它们的任务：${off.join('、')}。程序不会停它们：crew rebrief 编号 重写开工包，写明哪条不能再用；要马上停手的，先 crew send 说清楚。` : '没有在跑的任务带着它们。'}`);
   }
 }
 
@@ -3409,16 +3556,15 @@ function cmdLedgerCheck(argv) {
   const { pos, opt } = parse(argv, ['json'], []);
   if (pos.length) die('用法: crew decide --check [--json]');
   const dir = crewDir();
-  const st = readState(dir);
-  const issues = ledgerIssues(dir, st);
-  const refs = danglingRefs(st);
+  const { st, issues, refs } = settled(dir, (s) => ({ st: s, issues: ledgerIssues(dir, s), refs: danglingRefs(s) }));
   if (opt.json) { console.log(JSON.stringify({ schemaVersion: 1, ledger: ledgerPath(dir), decisions: Object.keys(st.decisions || {}).length, ok: !issues.length && !refs.length, issues, dangling: refs }, null, 2)); return; }
   if (!issues.length && !refs.length) { console.log(`账本和 crew.json 一致，共 ${Object.keys(st.decisions || {}).length} 条。`); return; }
-  const show = (d) => (d ? `「${d.quote}」｜范围：${d.scope}｜${d.at} ${d.by}` : '（没有）');
+  const show = (d) => (d ? `「${d.quote}」｜范围：${d.scope}｜${d.at} ${d.by}${d.under ? `｜依据 ${d.under}` : ''}${d.replaces ? `｜取代 ${d.replaces}` : ''}` : '（没有）');
   for (const x of issues) {
     console.log(`${x.text}`);
     if (['duplicate', 'unreadable'].includes(x.kind)) { console.log(`  打开 ${ledgerPath(dir)} 改好那一段再查一遍`); continue; }
     console.log(`  账本：${show(x.ledger)}\n  crew.json：${show(st.decisions?.[x.id])}`);
+    if (x.loose) console.log(`  范围下面这几行说不准算不算范围，按账本补之前要先写清（算就每行前面加两个空格，不算就在第一行前面写“- 备注：”）：\n${x.loose.map((l) => `    ${l}`).join('\n')}`);
     if (x.ledger) console.log(`  以账本为准：crew decide --reindex ${x.id} --from ledger --expect ${x.digest}`);
     if (st.decisions?.[x.id]) console.log(`  以 crew.json 为准：crew decide --reindex ${x.id} --from state --expect ${x.digest}`);
   }
@@ -3444,7 +3590,7 @@ function cmdReindex(argv) {
     const text = fs.existsSync(book) ? read(book) : tpl('DECISIONS.md', {});
     const now = compareLedger(text, s.decisions).find((x) => x.id === id);
     if (now && now.digest !== opt.expect) throw new Error(`${id} 和你看过的不一样了，什么都没改。重新 crew decide --check`);
-    const r = repairLedger(text, s.decisions, id, opt.from, localTime());
+    const r = repairLedger(text, s.decisions, id, opt.from, localTime(), s.questions);
     const before = opt.from === 'ledger' ? s.decisions?.[id] || null : now.ledger || null;
     if (r.record) {
       const { replaces } = r.record;
@@ -3524,6 +3670,7 @@ function cmdDone(argv) {
   const t = task(st, id);
   if (t.state === 'closed') die(`${id} 已关闭`);
   if (t.strictInstance === true && me() !== id) die('轮换后的任务只能由当前实例交付');
+  if (![id, 'coord', parentOf(st, id)].includes(me())) die(`只有 ${id} 自己和它的上级能交付 ${id}`);
   if (t.group) return memberDone(dir, id, t);
   const raw = read(t.report);
   const rep = sections(raw);
@@ -3552,6 +3699,7 @@ function cmdDone(argv) {
   }
   methodGate(dir, st, 'done', id);
   const changed = basisChanged(dir, st, id);
+  const same = t.oldReport?.digest && t.oldReport.digest === fingerprint(t.report) ? `报告和${t.oldReport.from}前一个字没改` : '';
   updateState(dir, (s, tx) => {
     const x = s.tasks[id];
     const to = parentOf(s, id);
@@ -3559,12 +3707,15 @@ function cmdDone(argv) {
     const run = (y) => JSON.stringify([y.state, y.starts, y.rounds, y.way]);
     if (run(x) !== run(t)) throw new Error(`核对报告的时候，${id} 的状态或方向刚被改过，这次没有交付。看有没有新的 [crew 消息，按新的开工包 ${t.brief} 核对报告，再 crew done`);
     Object.assign(x, { state: 'done', delivered: got ? { seen: got.seen, moved: got.moved } : true, doneAt: nowIso(), rounds: (x.rounds || 0) + 1 });
-    tx.log({ type: 'done', id, to, changed, round: x.rounds });
+    delete x.oldReport;
+    tx.log({ type: 'done', id, to, changed, round: x.rounds, ...(same ? { same: true } : {}) });
     tx.post(to, `[crew ${id} 交付]`,
       `${firstLine(rep['结论'])}${got ? `｜方向 ${way.dir} ${way.guess}：${got.seen}，那个数${got.moved}` : ''}｜报告 ${t.report}${codeNote}`
       + (changed.length ? `｜注意：开工后 ${changed.join('、')} 改过，子会话未被告知，审查按新版本核对` : '')
+      + (same ? `｜注意：${same}` : '')
       + `｜审查后 crew close ${id}，或 crew reopen ${id} "原因"`);
   });
+  if (same) console.log(`提醒：${same}，已照常交付，也告诉了审查的人。这次做的事没写进去的话，补上再 crew done`);
   const long = [...rep['结论']].length;
   if (long > CONCL_LIMIT) console.log(`提醒：“结论”一节有 ${long} 字（建议 5 行以内、不超过 ${CONCL_LIMIT} 字）。这次已照常交付，不用改；下次把细节放“证据”`);
 }
@@ -3802,15 +3953,13 @@ function observedState(dir) {
 // 正在送、但送它的进程已经不在了，就是不知道送到没有；下一次投递或处置时才改记录
 const unsureNow = (m) => m.state === 'uncertain' || (m.state === 'sending' && procAlive(m.sender) === false);
 function backlog(dir, st, to) {
-  const box = outbox(dir, to);
   const mail = mailFor(st, to);
   const files = new Set(mail.map(([, m]) => m.file));
   const lost = mail.filter(([, m]) => unsureNow(m)).map(([k]) => k);
   const n = mail.length - lost.length + oldMail(dir, to).filter((f) => !files.has(f)).length;
   const unsure = lost.length ? `${lost.length} 条不知道送到没有（${lost.join('、')}，核实后 crew send --resolve ${lost[0]}）` : '';
   if (!n) return unsure;
-  let why = '';
-  try { why = read(`${box}.status`).split(' ')[0]; } catch {}
+  const why = whyNot(dir, st, to);
   return `${n} 条待送${why ? `（${{ rotation: '交接中', identity: '窗格归属不符', dead: '窗口已不存在', dialog: '对话框挡着', typing: '输入框有字', size: '屏幕没画对', unsent: '在输入框里没发出去', shell: '窗口里没有 agent' }[why] || why}）` : ''}${unsure && `；${unsure}`}`;
 }
 
@@ -3879,24 +4028,28 @@ function relationLines(st, id) {
 // ---------- 要处置的事、下一步 ----------
 // 每件事一个固定的代号，给人看的话，能照着做的命令。文字版和 --json 用同一份
 function alerts(dir, st) {
+  const out = findAlerts(dir, st);
+  // 账本、日志和 crew.json 是分开读的，正好有人在提交就会看着对不上：读齐了再看一次
+  return out.some((x) => ['ledger-mismatch', 'event-gap', 'unfinished-commit'].includes(x.code)) ? settled(dir, (s) => findAlerts(dir, s)) : out;
+}
+function findAlerts(dir, st) {
   const out = [];
   const add = (code, id, message, fix) => out.push({ code, id, message, fix });
   for (const [k, m] of Object.entries(st.mail || {})) {
     if (unsureNow(m)) add('uncertain-message', k, `${k} 不知道送到 ${m.to} 没有`, `crew send --resolve ${k}`);
   }
   for (const to of new Set(Object.values(st.mail || {}).filter((m) => m.state === 'queued').map((m) => m.to))) {
-    let why = '';
-    try { why = read(`${outbox(dir, to)}.status`).split(' ')[0]; } catch {}
+    const why = whyNot(dir, st, to);
     if (['dead', 'identity', 'shell'].includes(why)) add('message-stuck', to, `给 ${to} 的消息送不进去：${WHY[why]}`, `crew status ${to}`);
   }
-  for (const k of Object.keys(st.launching || {})) if (procAlive(st.launching[k].pid) === false) add('launch-unconfirmed', k, launchingText(st, k), 'crew init');
+  for (const [k, L] of Object.entries(st.launching || {})) if (far(L) || procAlive(L.pid) === false) add('launch-unconfirmed', k, launchingText(st, k), far(L) ? `crew close ${k} --reason "怎么确认的"` : 'crew init');
   for (const [id, t] of Object.entries(st.tasks)) {
     if (t.state === 'closed') continue;
     if (!t.rotation && !paneAlive(t.pane)) add('window-gone', id, `${id} 的窗口没了，${t.state === 'done' ? '已交付的报告还在' : '它没在干活'}`, t.group ? `crew status ${t.group}` : t.state === 'done' ? `crew close ${id}` : `crew close ${id} --reason "窗口没了"，要接着做再 crew spawn ${id} ${t.agent}`);
     if (t.rotation?.phase === 'failed' || t.rotation?.error) add('rotation-stuck', id, `${id} 换会话没成：${t.rotation.error || phases[t.rotation.phase]}`, `crew status ${id}`);
-    if (staleNeeds(st, id).length) add('stale-dependency', id, `${id} 开工后前置变了：${staleNeeds(st, id).join('、')}`, `核对它用的结果，要改就 crew reopen ${id} "原因" 或 crew send ${id} "说明"`);
+    if (staleNeeds(st, id).length) add('stale-dependency', id, `${id} 开工后前置变了：${staleNeeds(st, id).join('、')}`, `等它们关了，核对它用的结果：不用改就 crew rebrief ${id}，记下核对过了；要改就 crew reopen ${id} "原因"`);
     const off = idList(t.allow).map((u) => grantIssue(st.decisions, u)).filter(Boolean);
-    if (off.length) add('grant-revoked', id, `${id} 还带着不能用的授权：${off.join('；')}`, `crew send ${id} "说明"`);
+    if (off.length) add('grant-revoked', id, `${id} 还带着不能用的授权：${off.join('；')}`, `crew rebrief ${id}（卸掉这几条，开工包里写明不能再用；要马上停手的先 crew send）`);
   }
   for (const id of Object.keys(st.plans || {})) {
     if (st.plans[id].aborted) continue;
@@ -3910,7 +4063,7 @@ function alerts(dir, st) {
   if (kept.length) add('write-conflict', null, `有 ${kept.length} 份内容因为文件被别人同时改过、没写进去：${kept.slice(0, 5).join('、')}`, `对照 ${conflictDir(dir)} 补进去，补完删掉那一份`);
   for (const f of unfinished(dir)) add('unfinished-commit', null, `提交 ${f} 还没写齐`, '看上面的报错，排除后随便运行一条 crew 命令就会接着补');
   const tail = lastSeq(dir);
-  if (st.method && !fs.existsSync(st.method.dir)) add('method-missing', null, `研究方法“${st.method.name}”的目录不在了：${st.method.dir}`, `crew method <新位置> --by ${st.method.by}`);
+  if (st.method && methodIssue(st.method)) add('method-missing', null, methodIssue(st.method), `crew method <位置> --by ${st.method.by}`);
   if (tail !== null && tail !== (st.eventSeq || 0) && !unfinished(dir).length) add('event-gap', null, `log.jsonl 最后一条是 ${tail}，crew.json 记到 ${st.eventSeq || 0}`, 'crew log --check');
   return out;
 }
@@ -3965,12 +4118,13 @@ function taskJson(dir, st, id, full) {
     grants: idList(t?.allow), gpu: t?.gpu || null, mode: t?.mode || null, workdir: t?.workdir || null, branch: t?.branch || null,
     card: has(card), brief: has(t?.brief), report: has(t?.report), progress: has(t?.progress), changedSinceStart: live ? basisChanged(dir, st, id) : [],
     createdAt: p?.at || null, startedAt: t?.spawnedAt || null, deliveredAt: t?.doneAt || null, closedAt: t?.closedAt || p?.aborted?.at || null, resume: t?.state === 'closed' ? t.resume || null : null,
-    ...(full ? { history: t?.history || [] } : {}),
+    ...(full ? { history: (t?.history || []).map((h, i) => ({ starts: i + 1, instance: null, result: null, reason: null, ...h })) } : {}),
   };
 }
+const groupOf = (st, g) => st.launching?.[g]?.discussion || st.discussions?.[g];
 function discussionJson(st, g) {
-  const d = st.discussions[g]; const { phase } = phaseOf(st, g);
-  return { id: g, phase, step: d.phase, initiator: d.initiator || 'coord', members: d.members || [], round: d.round || 0, rounds: d.rounds || 0, submitted: d.submitted || [], card: d.card, dir: d.ddir || null, needs: needsOf(st, g), neededBy: neededBy(st, g) };
+  const d = groupOf(st, g); const { phase } = phaseOf(st, g);
+  return { id: g, phase, step: st.launching?.[g] ? 'launching' : d.phase, initiator: d.initiator || 'coord', members: d.members || [], round: d.round || 0, rounds: d.rounds || 0, submitted: d.submitted || [], card: d.card, dir: d.ddir || null, needs: needsOf(st, g), neededBy: neededBy(st, g) };
 }
 function statusJson(dir, st, { one, all }) {
   const everyone = [...new Set([...Object.keys(st.tasks), ...Object.keys(st.plans || {}), ...Object.keys(st.launching || {}).filter((k) => !st.launching[k].discussion)])];
@@ -3979,7 +4133,7 @@ function statusJson(dir, st, { one, all }) {
   for (const p of phase.values()) counts[p]++;
   const head = { schemaVersion: SCHEMA, rev: st.rev || 0, eventSeq: st.eventSeq || 0, at: nowIso(), dir };
   if (one) {
-    if (st.discussions?.[one]) return { ...head, discussion: discussionJson(st, one), tasks: st.discussions[one].members?.map((id) => taskJson(dir, st, id, true)) || [] };
+    if (groupOf(st, one)) return { ...head, discussion: discussionJson(st, one), tasks: (groupOf(st, one).members || []).filter((id) => st.tasks[id]).map((id) => taskJson(dir, st, id, true)) };
     if (!everyone.includes(one)) die(`没有任务 ${one}`);
     return { ...head, tasks: [taskJson(dir, st, one, true)] };
   }
@@ -3989,7 +4143,7 @@ function statusJson(dir, st, { one, all }) {
     coord: { agent: coord.agent, pane: coord.pane, alive: paneAlive(coord.pane), rotation: coord.rotation ? { key: coord.rotation.key, phase: coord.rotation.phase } : null, rotationDue: coord.rotationDue || null, round: coord.round ? { question: coord.round.question, done: coord.round.done } : null },
     method: st.method || null, judge: st.judge || null, counts, next: nextSteps(st), alerts: alerts(dir, st),
     tasks: everyone.filter((id) => all || !OVER.includes(phase.get(id))).map((id) => taskJson(dir, st, id, false)),
-    discussions: Object.keys(st.discussions || {}).filter((g) => all || st.discussions[g].phase !== 'closed').map((g) => discussionJson(st, g)),
+    discussions: [...new Set([...Object.keys(st.discussions || {}), ...Object.keys(st.launching || {}).filter((g) => st.launching[g].discussion)])].filter((g) => all || groupOf(st, g).phase !== 'closed').map((g) => discussionJson(st, g)),
     directions: Object.entries(st.directions || {}).map(([id, d]) => ({ id, title: d.title, state: d.state, stuck: !!d.stuck, owner: d.owner, tries: (d.tries || []).length, page: directionPath(dir, id) })),
     judgments: Object.entries(st.judgments || {}).filter(([, j]) => j.state === 'open').map(([id, j]) => ({ id, from: j.from, to: j.to, text: j.text })),
     questions: Object.entries(st.questions || {}).filter(([, x]) => x.state === 'open').map(([id, x]) => ({ id, from: x.from, text: x.text, consent: x.consent || null, at: x.askedAt })),
@@ -4004,8 +4158,7 @@ function cmdLog(argv) {
   const { pos, opt } = parse(argv, ['json', 'check'], ['type', 'after', 'limit', 'export']);
   if (pos.length > 1 || pos[0]?.startsWith('-') || [opt.after, opt.limit].some((n) => n !== undefined && !/^\d+$/.test(n)) || (opt.json && opt.export !== undefined)) die(USE);
   const dir = crewDir();
-  const st = readState(dir);
-  const text = fs.existsSync(logPath(dir)) ? read(logPath(dir)) : '';
+  const { st, text } = settled(dir, (s) => ({ st: s, text: fs.existsSync(logPath(dir)) ? read(logPath(dir)) : '' }));
   const every = parseEvents(text);
   const bad = checkEvents(every, st.eventSeq || 0);
   const old = every.filter((e) => e.seq === null && e.type !== 'unreadable').length;
@@ -4024,7 +4177,8 @@ function cmdLog(argv) {
   if (opt.export !== undefined) {
     const f = path.resolve(opt.export);
     try { fs.writeFileSync(f, lines(), { flag: 'wx' }); } catch (e) { die(e.code === 'EEXIST' ? `${f} 已经有了，不覆盖。换个名字` : e.message); }
-    console.log(`已导出 ${list.length} 条到 ${f}（${old} 条旧版的没有编号）。${bad.length ? `\n原日志有 ${bad.length} 处不对，照样导出了，crew log --check 看是哪些。` : ''}`);
+    const plain = list.filter((e) => e.seq === null && e.type !== 'unreadable').length;
+    console.log(`已导出 ${list.length} 条到 ${f}（${plain} 条旧版的没有编号）。${opt.after !== undefined && old ? `--after 按编号取，日志里 ${old} 条没编号的旧事件不在里面；要它们就不写 --after。` : ''}${bad.length ? `\n原日志有 ${bad.length} 处不对，照样导出了，crew log --check 看是哪些。` : ''}`);
     return;
   }
   if (total > list.length) console.log(`共 ${total} 条，只列${opt.after === undefined ? '最后' : '前'} ${list.length} 条（--limit 改条数，--export 导出全部）`);
@@ -4041,7 +4195,7 @@ function cmdStatus(argv) {
   if (pos.length > 1 || (pos.length && opt.all) || pos[0]?.startsWith('-')) die('用法: crew status [<ID> | --all] [--json]');
   const one = pos.length ? checkId(pos[0]) : null;
   const dir = crewDir();
-  if (opt.json) { process.stdout.write(JSON.stringify(statusJson(dir, readState(dir), { one, all: opt.all }), null, 2) + '\n'); return; } // 只读，不顺手更新“开工后改过”的计数
+  if (opt.json) { process.stdout.write(JSON.stringify(settled(dir, (s) => statusJson(dir, s, { one, all: opt.all })), null, 2) + '\n'); return; } // 只读，不顺手更新“开工后改过”的计数
   const st = observedState(dir);
   const group = one && st.discussions?.[one];
   const notes = one ? relationLines(st, one) : [];
@@ -4165,10 +4319,10 @@ function cmdMethod(argv) {
     if (!u) throw new Error(`决定账本里没有 ${opt.by}。用户说的话先 crew decide 记账`);
     const bad = isSelf(u) ? `${opt.by} 是代批，换研究方法要用户定` : grantIssue(s.decisions, opt.by);
     if (bad) throw new Error(bad);
-    if (next?.name !== s.method?.name) {
+    if ((next || s.method) && !sameMethod(s.method, next)) {
       const live = Object.keys(s.tasks).filter((id) => s.tasks[id].state !== 'closed' && !s.tasks[id].group);
       const open = Object.keys(s.directions || {}).filter((f) => s.directions[f].state !== 'stopped');
-      if (live.length || Object.keys(s.launching || {}).length) throw new Error(`还有没关闭的任务 ${[...live, ...Object.keys(s.launching || {})].join('、')}，它们按现在的方法开的工，关了再换`);
+      if (live.length || Object.keys(s.launching || {}).length) throw new Error(`还有没关闭的任务 ${[...live, ...Object.keys(s.launching || {})].join('、')}，它们按现在的方法开的工${next?.name === s.method?.name ? `，而 ${next.dir} 里的内容和登记的不一样` : ''}，关了再换`);
       if (open.length) throw new Error(`还有没停掉的方向 ${open.join('、')}，换了以后没有规则管它们。用户定了停掉再换`);
     }
     const from = s.method?.name || BUILTIN;
@@ -4471,7 +4625,8 @@ const table = {
 if (!cmd || cmd === 'help' || cmd === '-h' || cmd === '--help') { console.log(USAGE); process.exit(0); }
 if (!table[cmd]) die(`未知命令 ${cmd}\n\n${USAGE}`);
 // 这几个不附：init 刚登记完，skills 可以不在项目里跑；其余命令走到成功退出时，协作目录一定已经找到
-if (!['init', 'skills', 'rules', '_flush', '_rotate'].includes(cmd)) process.on('exit', (code) => { if (!code) try { resendRules(); } catch {} });
+// 给程序读的（--json）也不附：说好了只读，附了规则卡会记一条事件
+if (!['init', 'skills', 'rules', '_flush', '_rotate'].includes(cmd) && !(['status', 'log', 'decide'].includes(cmd) && rest.includes('--json'))) process.on('exit', (code) => { if (!code) try { resendRules(); } catch {} });
 try {
   const at = ['init', 'skills'].includes(cmd) ? null : here().d;
   if (at) {
@@ -4482,7 +4637,10 @@ try {
       process.on('exit', () => { try { resumeStranded(at); } catch {} });
     }
   }
-  if (!['status', 'log', 'skills', 'pending', 'mainline', 'rules', '_flush', '_rotate'].includes(cmd) && !(cmd === 'judge' && rest.length === 1 && /^J\d+$/.test(rest[0])) && (cmd !== 'init' || process.env.CREW_TASK)) {
+  // 只看不改的，交接中、换过会话也能用
+  const looks = ['status', 'log', 'skills', 'pending', 'mainline', 'rules', '_flush', '_rotate'].includes(cmd)
+    || (cmd === 'judge' && rest.length === 1 && /^J\d+$/.test(rest[0])) || (cmd === 'decide' && rest[0] === '--check') || (cmd === 'method' && !rest.length);
+  if (!looks && (cmd !== 'init' || process.env.CREW_TASK)) {
     caller = me();
     if (caller === 'coord' && process.env.CREW_INSTANCE) die('有实例编号，缺少正确的任务身份，请按开工包带齐前缀');
     checkWriter(readState(crewDir()));

@@ -91,8 +91,27 @@ await withProject(async () => {
   no(/还没交总结，不能记为已完成/, () => crew(null, 'close', 'D1', '--result', 'completed'));
   crew(null, 'close', 'D1'); assert.deepEqual([phase('D1'), phase('T6')], ['aborted', 'waiting']);
 
+  // 9. 申请被驳回的讨论：等它的任务停在那里，说清楚怎么办，不放行
+  fill('tasks/L1.md', CARD); as('L1', 'new', 'L1-D1', '怎么选', '--discuss'); fill('tasks/L1-D1.md', ['议题', '主线对应', '要产出']);
+  no(/讨论/, () => as('L1', 'spawn', 'L1-D1', 'claude', '--kind', 'search', '--readonly'));
+  as('L1', 'discuss', 'L1-D1', '--members', 'claude,agy'); as('L1', 'relate', 'L1-2', 'add', 'needs', 'L1-D1'); crew(null, 'discuss', 'L1-D1', '--reject', '不用讨论');
+  assert.equal(phase('L1-2'), 'waiting'); no(/L1-D1 [^]*relate L1-2 remove needs L1-D1/, () => as('L1', 'spawn', 'L1-2', 'claude', '--kind', 'search', '--readonly'));
+  as('L1', 'relate', 'L1-2', 'remove', 'needs', 'L1-D1', '--reason', '不讨论了'); assert.equal(phase('L1-2'), 'pending');
+
+  // 10. 前置变过、上级核对后重发开工包：记成已核对，以后再变才再提醒
+  spawn('T5'); spawn('T1'); assert.match(crew(null, 'status', 'T5'), /开工后前置变了：T1/); crew(null, 'rebrief', 'T5'); assert.match(crew(null, 'status', 'T5'), /开工后前置变了：T1/, 'T1 还在跑，没有可核对的结果');
+  const index = () => text('results/INDEX.md').split('\n').filter((l) => l.includes('**T1**')).length; const n = index();
+  assert.match(crew(null, 'close', 'T1', '--reason', '白接续一次'), /已中止/); assert.equal(index(), n, '没交付、报告没动的，不再往索引里抄一遍旧结论');
+  spawn('T1'); assert.match(as('T1', 'done'), /报告和接续前一个字没改/); assert.ok(events().some((e) => e.type === 'queued' && e.to === 'coord' && /T1 交付[^]*一个字没改/.test(e.text))); crew(null, 'close', 'T1'); assert.equal(index(), n + 1);
+  assert.match(crew(null, 'status', 'T5'), /开工后前置变了：T1/); crew(null, 'rebrief', 'T5'); assert.doesNotMatch(crew(null, 'status', 'T5'), /前置变了/);
+
+  // 11. 负责人也在等它的下级：下级等的东西反过来等负责人，是绕了一圈
+  make('T7', '--needs', 'L1'); no(/绕成一圈/, () => as('L1', 'relate', 'L1-2', 'add', 'needs', 'T7'));
+  // 撤掉负责人：还没启动的下级也转给协调会话，编号不丢
+  crew(null, 'lead', 'L1', '--off'); assert.deepEqual([state().plans['L1-2'].parent, state().tasks['L1-1'].parent], ['coord', 'coord']); spawn('L1-2'); assert.equal(phase('L1-2'), 'running');
+
   // 事件和状态对得上
   const L = events(); assert.deepEqual(L.filter((e) => e.seq).map((e) => e.seq), Array.from({ length: state().eventSeq }, (_, i) => i + 1));
-  assert.deepEqual(L.filter((e) => e.id === 'T1' && ['new', 'spawn', 'done', 'close', 'result'].includes(e.type)).map((e) => e.type), ['new', 'spawn', 'done', 'close', 'spawn', 'done', 'close', 'result']);
+  assert.deepEqual(L.filter((e) => e.id === 'T1' && ['new', 'spawn', 'done', 'close', 'result'].includes(e.type)).map((e) => e.type), ['new', 'spawn', 'done', 'close', 'spawn', 'done', 'close', 'result', 'spawn', 'close', 'spawn', 'done', 'close']);
 });
 console.log('phases: 全部通过');

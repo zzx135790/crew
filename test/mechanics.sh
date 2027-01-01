@@ -62,8 +62,9 @@ echo "- 新约束" >> "$CREW_DIR/PROJECT.md"
 "$CREW" reopen T1 补一处 >/dev/null
 [[ -f $CREW_DIR/results/T1.r1.md ]] || fail "上一轮报告应另存为 T1.r1.md"
 grep '打回' "$(logx)" | grep -q 'PROJECT.md 改过.*“用户硬约束”一节一起读' || fail "打回消息应提示依据变化"
+echo '按打回的补了' >> "$CREW_DIR/results/T1.md"
 CREW_TASK=T1 "$CREW" done >/dev/null
-grep 'T1 交付' "$(logx)" | tail -1 | grep -q '注意' && fail "reopen 已刷新依据，不应再提醒"
+grep 'T1 交付' "$(logx)" | tail -1 | grep -q '注意' && fail "reopen 已刷新依据、报告也改过，不应再提醒"
 
 # 3. 依据在交付前变化 → 交付通知提醒协调会话
 echo "- 又一条" >> "$CREW_DIR/tasks/T1.md"
@@ -289,7 +290,7 @@ NODE
 card T1; "$CREW" spawn T1 codex --readonly >/dev/null
 TP=$(dec tasks.T1.pane | tr -d '"')
 node -e 'const f=process.argv[1],fs=require("fs"),s=JSON.parse(fs.readFileSync(f));delete s.tasks.T1.binding;s.tasks.T1.strictInstance=false;fs.writeFileSync(f,JSON.stringify(s))' "$CREW_DIR/crew.json"
-tmux respawn-pane -k -t "$TP" "exec node '$T/eat.mjs' '$T/eat-T1' 99"
+tmux respawn-pane -k -t "$TP" "exec env 'CREW_TASK=T1' node '$T/eat.mjs' '$T/eat-T1' 99" # 旧版没登记窗口的，靠启动命令里的任务号认
 for _ in $(seq 100); do [[ -e $T/eat-T1.up ]] && break; sleep 0.1; done
 CREW_TEST_UNSENT_MS=1000 TMUX_PANE=$P "$CREW" send T1 "$long" | grep -q '还没发出去' || fail "T1 应报没发出去"
 told() { grep -c '"type":"queued","to":"coord".*T1 没收到消息' "$CREW_DIR/log.jsonl" || true; }

@@ -22,6 +22,8 @@ export const run = (cmd, args, vars = {}) => execFileSync(cmd, args, {
   cwd: tmp, env: { ...env, ...vars }, encoding: 'utf8', timeout: 20000, stdio: 'pipe', maxBuffer: 1 << 26,
 }).trim();
 export const mux = (...args) => run('tmux', args);
+// 超时被 timeout 停掉时，也把自己起的那个 tmux 服务收掉（socket 在 tmp 里，碰不到别人的）
+for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(sig, () => { try { mux('kill-server'); } catch {} process.exit(1); });
 export const info = (pane, format) => mux('display-message', '-p', '-t', pane, format);
 export const text = (file) => fs.readFileSync(path.join(dir, file), 'utf8');
 export const state = () => JSON.parse(text('crew.json'));

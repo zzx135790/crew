@@ -106,7 +106,7 @@ await withProject(async () => {
     const d = path.join(tmp, `c${++k}`); fs.cpSync(dir, d, { recursive: true, verbatimSymlinks: true });
     fs.cpSync(path.join(tmp, 'repo'), `${d}-repo`, { recursive: true }); // worktree 和分支也各用各的
     const s = JSON.parse(fs.readFileSync(path.join(d, 'crew.json'), 'utf8').replaceAll(dir + '/', d + '/').replaceAll(`"${tmp}/repo"`, `"${d}-repo"`));
-    const pane = (who) => mux('new-window', '-d', '-t', 'probe:', '-P', '-F', '#{pane_id} #{window_id}', `exec cat >> ${d}/got-${who}`).split(' ');
+    const pane = (who) => mux('new-window', '-d', '-t', 'probe:', '-P', '-F', '#{pane_id} #{window_id}', `: 'CREW_TASK=${who}'; exec cat >> ${d}/got-${who}`).split(' ');
     const [c] = pane('coord'); const [p, w] = pane('T1');
     s.coord.pane = c; Object.assign(s.tasks.T1, { pane: p, window: w }); delete s.tasks.T1.binding;
     fs.writeFileSync(path.join(d, 'crew.json'), JSON.stringify(s, null, 2) + '\n');

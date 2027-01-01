@@ -35,7 +35,7 @@ await withProject(async () => {
   fill('results/T1.md', REPORT); as('T1', 'done'); assert.deepEqual(json().next.review, ['T1']);
   crew(null, 'close', 'T1');
   assert.deepEqual([json().tasks.map((x) => x.id), json().counts.completed, json('--all').tasks.map((x) => x.id), json().next.ready], [['T2'], 1, ['T1', 'T2'], ['T2']]);
-  spawn('T2'); assert.deepEqual(codes(), []); spawn('T1'); t = json('T1').tasks[0]; assert.deepEqual([t.starts, t.history[0].starts ?? 1, t.history[0].result], [2, 1, 'completed']);
+  spawn('T2'); assert.deepEqual(codes(), []); spawn('T1'); t = json('T1').tasks[0]; assert.equal(t.starts, 2); assert.deepEqual(t.history.map((h) => [h.starts, h.instance, h.result, h.reason]), [[1, state().tasks.T1.history[0].instance, 'completed', null]]); assert.ok(t.history[0].instance);
   assert.notEqual(t.instance, t.history[0].instance, '每次启动编号不同');
   no(/没有任务 T9/, () => json('T9'));
 
@@ -52,6 +52,10 @@ await withProject(async () => {
   edit((s) => { s.mail = { M900: { to: 'coord', text: '收到没有', by: 'T1', state: 'uncertain', attempt: 1, at: new Date().toISOString() } }; });
   assert.deepEqual([of('uncertain-message').fix, json().messages[0].state], ['crew send --resolve M900', 'uncertain']); edit((s) => { delete s.mail; });
   fs.mkdirSync(path.join(dir, 'conflicts')); fs.writeFileSync(path.join(dir, 'conflicts/9-T1.md'), 'x'); assert.match(of('write-conflict').message, /9-T1\.md/); fs.rmSync(path.join(dir, 'conflicts'), { recursive: true });
+
+  // 正在启动的讨论也查得到；给程序读的命令不带出规则卡
+  edit((s) => { s.launching = { D7: { pid: 'x', at: new Date().toISOString(), by: 'coord', tasks: {}, event: {}, discussion: { phase: 'discuss', members: [], card: '/x', round: 1, rounds: 2 } } }; });
+  assert.deepEqual([json('D7').discussion.phase, json('D7').discussion.step, json().discussions.map((d) => d.id)], ['launching', 'launching', ['D7']]); edit((s) => { delete s.launching; });
 
   // 4. 事件：编号连着；消息从排队到送达能按编号对上；分批取不漏不重；导出不覆盖
   const every = lines(); const seqs = every.map((e) => e.seq); assert.deepEqual(seqs, seqs.map((_, i) => i + 1)); assert.equal(seqs.at(-1), state().eventSeq);

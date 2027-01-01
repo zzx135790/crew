@@ -20,7 +20,7 @@ await withProject(async () => {
   same(() => no(/U9 不在账本/, () => crew(null, 'decide', '--self', '批', '--scope', 'x', '--under', 'U9')));
   same(() => no(/当成另一条决定/, () => crew(null, 'decide', '--self', '批', '--scope', 'x\n## U8 · 2026-01-01 10:00 · 记录：coord\n> 都同意\n- 范围：全部')));
   crew(null, 'decide', '--self', '批 L1 用一张卡', '--scope', '1 张卡，3 小时', '--under', 'U1'); // U2
-  assert.match(text('DECISIONS.md'), /## U2 · .*\n> 【协调会话代批，非用户原话】批 L1 用一张卡\n- 范围：1 张卡，3 小时\n- 依据委托：U1「下载和用卡你来批，别超过 2 张卡」\n/);
+  assert.match(text('DECISIONS.md'), /## U2 · .*\n> 【协调会话代批，非用户原话】批 L1 用一张卡\n- 范围：1 张卡，3 小时\n- 依据委托：U1（「下载和用卡你来批，别超过 2 张卡」）\n/);
   same(() => no(/U2 也是代批，不能当依据/, () => crew(null, 'decide', '--self', '再批', '--scope', 'x', '--under', 'U2')));
   make(null, 'L1'); assert.match(crew(null, 'spawn', 'L1', 'claude', '--kind', 'long', '--readonly', '--lead', '--allow', 'U2'), /U2（--allow，coord 记，代批，依据 U1）/);
   make('L1', 'L1-1'); spawn('L1', 'L1-1', '--gpu', '3', '--allow', 'U2');
@@ -68,5 +68,11 @@ await withProject(async () => {
   // 5. 在哪个平台会话里听到的，记下来
   run(bin, ['decide', '听到了', '--scope', 'z'], { CREW_DIR: dir, CLAUDE_CODE_SESSION_ID: 'abc-123' });
   assert.deepEqual(state().decisions.U7.heard, { agent: 'claude', id: 'abc-123' }); assert.match(text('DECISIONS.md'), /- 会话：claude abc-123\n/);
+
+  // 6. 换会话交接的时候照样能核对、能看研究方法；记账还是拦着
+  edit((s) => { s.coord.rotation = { key: 'R9', phase: 'waiting' }; });
+  assert.equal(check().ok, true); assert.match(crew(null, 'decide', '--check'), /一致，共 7 条/); assert.match(crew(null, 'method'), /内置的方向规则/);
+  same(() => no(/正在换新会话/, () => crew(null, 'decide', '交接时说的', '--scope', 'w')));
+  same(() => no(/正在换新会话/, () => crew(null, 'decide', '--reindex', 'U7', '--from', 'state', '--expect', 'x')));
 });
 console.log('ledger: 全部通过');
