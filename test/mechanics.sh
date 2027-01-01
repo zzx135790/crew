@@ -341,7 +341,8 @@ echo 再议A > "$DD/r3-A.md"; CREW_TASK=D1-A "$CREW" done >/dev/null
 echo 再议B > "$DD/r3-B.md"; CREW_TASK=D1-B "$CREW" done >/dev/null
 grep '"to":"coord".*crew D1 总结' "$(logx)" | grep -q '派一个子 agent.*discuss-summary.md' || fail "应请协调会话派子 agent 总结"
 grep '"to":"D1-A".*crew D1\]' "$(logx)" | grep -q '发起讨论的会话' || fail "应告诉成员由发起者总结"
-if CREW_TASK=D1-A "$CREW" done 2>/dev/null; then fail "成员在总结阶段 done 应拒绝"; fi
+out=$(CREW_TASK=D1-A "$CREW" done 2>&1) && fail "成员在总结阶段 done 应拒绝"
+grep -q '发言轮次已结束，总结由发起讨论的会话写' <<<"$out" || fail "应说清总结归谁写: $out"
 if "$CREW" done D1 2>/dev/null; then fail "总结没写应拒绝"; fi
 printf '## 结论\n推荐甲\n## 共识\n无\n## 立场变化审计\n无改动\n## 分歧\nA 与 B\n## 提出的方法\n甲（A）\n## 需要用户决定的问题\n选甲还是乙\n' > "$DD/summary.md"
 out=$("$CREW" done D1)

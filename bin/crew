@@ -2828,7 +2828,7 @@ function summaryDone(dir, g, id) {
       : `讨论 ${g} 还在等守门者定问法，现在不收总结。${questionNext(st, d, g)}`);
   }
   {
-    if (id !== d.summarizer) die(`讨论 ${g} 的发言轮次已结束${d.phase === 'summary' ? `，总结由 ${st.tasks[d.summarizer].letter || d.summarizer} 写` : ''}；有补充直接告诉用户`);
+    if (id !== d.summarizer) die(`讨论 ${g} 的发言轮次已结束${d.phase === 'summary' ? '，总结由发起讨论的会话写' : ''}；有补充直接告诉用户`);
     const f = path.join(d.ddir, 'summary.md');
     const sec = fs.existsSync(f) ? sections(read(f)) : {};
     const miss = SUMMARY_REQUIRED.filter((h) => !findSection(sec, h));
