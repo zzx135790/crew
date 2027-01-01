@@ -28,17 +28,23 @@ own_tmux "$S"
 P=$(tmux display -p -t "$S:coord" "#{pane_id}")
 export CREW_TEST_CLI=1
 out=$(TMUX_PANE=$P "$PKG/bin/crew" init "$T/crew" --repo "$T/repo" --base main --agent other)
-! grep -q T9_OUTER_CLAUDE_CANARY <<<"$out"
+if grep -q T9_OUTER_CLAUDE_CANARY <<<"$out"; then
+  echo "FAIL: crew init 读到了外层 Claude canary" >&2
+  exit 1
+fi
 export CREW_DIR=$T/crew
 sed -i "s/^## 用户硬约束与已否定方案$/&\n无/; s/^## 已作废，不要作为依据$/&\n无/" "$CREW_DIR/PROJECT.md"
 "$PKG/bin/crew" new T9-home test >/dev/null
 sed -i "s/^## \(目标\|主线对应\|只做\|不做\|完成标准\|停下来问\)$/&\n测试/; s/^## 方向$/&\n不涉及/" "$CREW_DIR/tasks/T9-home.md"
 "$PKG/bin/crew" spawn T9-home codex --readonly >/dev/null
-day=$(date -u +%Y/%m/%d)
+started=$(node -e "const s=require(process.argv[1]); process.stdout.write(s.tasks[\"T9-home\"].spawnedAt)" "$CREW_DIR/crew.json")
+day=$(node -e "const d=new Date(process.argv[1]); process.stdout.write([d.getFullYear(), String(d.getMonth()+1).padStart(2,\"0\"), String(d.getDate()).padStart(2,\"0\")].join(\"/\"))" "$started")
 mkdir -p "$OUTER/.codex/sessions/$day"
-stamp=$(date -u +%Y-%m-%dT%H:%M:%S.000Z)
-printf "{\"payload\":{\"id\":\"T9_OUTER_CODEX_CANARY\",\"timestamp\":\"%s\",\"cwd\":\"%s\"}}\\n" "$stamp" "$T/repo" > "$OUTER/.codex/sessions/$day/rollout-T9-canary.jsonl"
+printf "{\"payload\":{\"id\":\"T9_OUTER_CODEX_CANARY\",\"timestamp\":\"%s\",\"cwd\":\"%s\"}}\\n" "$started" "$T/repo" > "$OUTER/.codex/sessions/$day/rollout-T9-canary.jsonl"
 out=$("$PKG/bin/crew" close T9-home)
-! grep -q T9_OUTER_CODEX_CANARY <<<"$out"
+if grep -q T9_OUTER_CODEX_CANARY <<<"$out"; then
+  echo "FAIL: crew close 读到了外层 Codex canary" >&2
+  exit 1
+fi
 echo "home isolate: 全部通过"
 ' _ "$PKG" "$OUTER"
