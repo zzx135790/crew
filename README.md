@@ -244,7 +244,7 @@ crew discuss D1 --members codex:gpt-6.3-astra/max,claude:opus/high,agy:gemini-4-
 | `crew name <ID> [短名]` * | 改窗口名里的短名（窗口叫“任务号-短名”，2 到 6 个汉字，说它在做什么）；不写短名就按任务卡的“窗口名”或标题重取。任务自己也能改自己的，讨论组编号则全体成员一起改 |
 | `crew reopen <ID> <原因>` * | 打回交付，保存旧报告并将原因发回原窗口 |
 | `crew close <ID> [--keep-window] [--archive]` * | 关闭任务 pane、记录恢复命令、归档结论到 `results/INDEX.md`；`--archive` 将已结束路线从 `PROJECT.md` 移入 `history/routes.md` |
-| `crew discuss <ID> --members 平台[:模型[/effort]],… [--rounds 2]` | 启动多模型讨论组 |
+| `crew discuss <ID> --members 平台[:模型[/effort]],… [--rounds 2]` | 启动多模型讨论组；Codex 成员没写的型号和档位按分工表补 |
 | `crew discuss <ID> --approve \| --reject <原因> \| --escalate <原因>` * | 批准、驳回下级的讨论组申请，或上报给协调会话 |
 | `crew discuss <ID> --more <本轮要求>` | 给讨论加一轮（上限 5 轮，完结后重写总结）；“先定问法”讨论首次调用用于下发定好的问法并继续走 2 轮 |
 | `crew direction new <名称>` * | 新建研究方向页（初始进入排队） |

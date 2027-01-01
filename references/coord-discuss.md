@@ -6,7 +6,7 @@
 1. `crew new D1 <标题> --discuss`，填写 `tasks/D1.md`：议题（写成问句，有候选就列出）、主线对应、要产出；可选：背景与必读（≤3 个绝对路径）、不讨论。
 2. `crew discuss D1 --members codex:gpt-6.3-astra/max,claude:opus/high,agy:gemini-4-carbon [--rounds 2]`
    - 成员写法 `平台[:模型[/effort]]`，2–6 个，按顺序记为 A、B、C…；agy 的型号照 `agy models` 列的写，不加 `/effort`。
-   - 成员尽量来自不同平台，模型按 `references/models.md` 选（讨论组里的 Codex 用 astra / max）。作者的经验是，讨论 idea 时 agy carbon-high 常能提出合适的方法。
+   - 成员尽量来自不同平台，模型按 `references/models.md` 选（讨论组里的 Codex 用 astra / max，没写的 crew 会补上）。作者的经验是，讨论 idea 时 agy carbon-high 常能提出合适的方法。
    - 默认 2 轮。
    - 找新想法、但还没想好该怎么问的，议题卡“先定问法”写“是”，不写 `--rounds`：第 1 轮每人只交一句问法，附上说不通的事和它推进目标的哪一部分，交齐后停下，你会收到 `[crew D1 问法]`。交守门者定了，再 `crew discuss D1 --more "定下的问法"`，成员按它找论文、提想法，再走 2 轮后总结。
 3. 之后 crew 自动推进，你不用转发：

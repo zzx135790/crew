@@ -17,7 +17,7 @@ import { listSkills } from '../lib/skills.mjs';
 import { readonlyOutputWarning, readonlyWritePolicy } from '../lib/readonly-preflight.mjs';
 import { SECTIONS as HARD_SECTIONS, pickConstraints, sectionsFor, roleOf, isReview, leftNote } from '../lib/constraints.mjs';
 import { parseModels, modelProblem, shownModel, shownNote } from '../lib/agymodel.mjs';
-import { KINDS, kindOf, choose, label, defaultText, altText, nameHere, reviewedBy } from '../lib/kinds.mjs';
+import { KINDS, CODEX, kindOf, choose, label, defaultText, altText, nameHere, reviewedBy } from '../lib/kinds.mjs';
 import { sessionOf, due, markFresh, boundSession, platformHelper } from '../lib/rules.mjs';
 import {
   LIMIT as DIR_LIMIT, MISSES, VERDICTS, TRIED, SAID, named, cardDirection, keepWay, sameWay, wayName, readPage, appendTo, caseLine, relatedGuesses, linkedCases, readOutcome, addTry, stateName, directionTable,
@@ -94,6 +94,7 @@ const USAGE = `用法: crew <命令>
                                   --archive：路线结束了，把项目页“路线 <ID>”一节原样移到 history/routes.md（已关闭的也能用）
   discuss <ID> --members 平台[:模型[/effort]],… [--rounds 2]
                                   讨论组：每个成员一个只读窗口，按轮次讨论议题卡；发言结束后由你派子 agent 写总结；
+                                  Codex 成员没写的型号和档位补成 ${CODEX.model}/${CODEX.effort}，别的平台没写就用平台默认；
                                   议题卡“先定问法”写“是”的，第 1 轮只交问题，交齐后停下等守门者（用户，或项目指定的 AI）定问法
   discuss <ID> --approve | --reject <原因> | --escalate <原因>
                                   批准、驳回下级的讨论申请，或转给自己的上级定
@@ -1148,26 +1149,27 @@ function spawnLine(id, agent, opt, extra) {
 // 负责人给自己的下级派审查时写 T3-rev，审的不是它自己：不从编号猜，让它写 --of
 const targetOf = (st, id) => { const of = reviewedBy(st.tasks, id); return of === me() ? null : of; };
 function kindHelp(st, id, opt, problem) {
-  const of = targetOf(st, id);
-  const k = kindOf(opt.lead ? 'talk' : of ? 'review' : opt.readonly ? 'search' : 'edit');
+  const of = opt.of || targetOf(st, id); // 明写的 --of 已核对过存在，优先于编号和 --lead
+  const k = kindOf(opt.of ? 'review' : opt.lead ? 'talk' : of ? 'review' : opt.readonly ? 'search' : 'edit');
   return `${problem}，没有启动。新派的任务要写它是哪一类：\n`
     + KINDS.map((x) => `  ${x.kind.padEnd(7)} ${x.what}｜默认 ${defaultText(x)}`).join('\n')
     + `\n照抄这条就能派，按“${k.what}”算；不是这一类就换掉 --kind 和平台：\n`
-    + `${spawnLine(id, (k.pick || k.by[st.tasks[of].agent]).agent, opt, ['--kind', k.kind])}\n`
+    + `${spawnLine(id, (k.pick || k.by[st.tasks[of].agent]).agent, opt, ['--kind', k.kind, ...(opt.of ? ['--of', opt.of] : [])])}\n`
     + `备选和什么时候用：${path.join(PKG, 'references', 'models.md')}`;
 }
 // 返回实际用的型号和档位、要记进状态的 pick（旧任务接续没有）、给派工者看的一行
 function pickFor(st, { id, agent, opt, prev }) {
   const why = opt.why === undefined ? null : opt.why.replace(/\s+/g, ' ').trim();
   if (why !== null && (!why || why.startsWith('--') || why === WHY_BLANK)) die('--why 后面要写真正的理由，没有启动');
+  if (opt.judge && opt.kind !== undefined && opt.kind !== 'review') die(`守门者固定是 review，不能写成 ${opt.kind}，没有启动。去掉 --kind 重试`);
+  if (opt.of !== undefined && !st.tasks[opt.of]) die(`--of 要写被审的任务号，没有任务 ${opt.of}，没有启动`);
   const old = prev?.pick;
-  const kind = opt.kind ?? (opt.judge ? 'review' : old?.kind); // 守门者只判断，固定算审查
+  const kind = opt.judge ? 'review' : opt.kind ?? old?.kind; // 守门者只判断，固定算审查
   const asked = { model: opt.model || null, effort: opt.effort || null };
   if (!kind && prev) return { ...asked, note: '' };
   if (!kind) die(kindHelp(st, id, opt, '没写 --kind'));
   if (!kindOf(kind)) die(kindHelp(st, id, opt, `没有 ${kind} 这个类型`));
   if (opt.of !== undefined && kind !== 'review') die('只有 review 用 --of 指明被审的任务');
-  if (opt.of !== undefined && !st.tasks[opt.of]) die(`--of 要写被审的任务号，没有任务 ${opt.of}`);
 
   // 同一个平台接着做、什么都没改：沿用上次的选择和理由
   const same = old?.kind === kind && opt.kind === undefined && prev.agent === agent && !opt.model && !opt.effort;
@@ -1177,7 +1179,7 @@ function pickFor(st, { id, agent, opt, prev }) {
     : choose(kind, { agent, ...asked, target: of && st.tasks[of].agent, agyName });
   const reason = why || (same ? old.why : null);
 
-  if (opt.kind !== undefined && !reason) {
+  if (opt.kind !== undefined && !opt.judge && !reason) {
     if (!got.def) die(`认不出 ${id} 审的是哪个任务，没有启动。加 --of <任务号>；没有被审的任务就写 --why "审的是什么"`);
     if (got.off) {
       const k = kindOf(kind);
@@ -2476,7 +2478,9 @@ function parseMember(spec) {
   const m = spec.trim().match(/^([a-z]+)(?::([^/]+))?(?:\/(\w+))?$/);
   if (!m || !AGENTS.includes(m[1])) die(`成员写法不对: ${spec}（平台[:模型[/effort]]，平台是 ${AGENTS.join('|')}）`);
   checkModel(m[1], m[2], m[3]);
-  return { agent: m[1], model: m[2] || null, effort: m[3] || null };
+  // Codex 不按平台默认启动：没写的型号和档位照表补，明写的照写；别的平台不动
+  const base = m[1] === 'codex' ? CODEX : {};
+  return { agent: m[1], model: m[2] || base.model || null, effort: m[3] || base.effort || null, filled: [!m[2] && base.model, !m[3] && base.effort].filter(Boolean) };
 }
 const describe = (x) => `${x.agent}${x.model ? ` ${x.model}` : ''}${x.effort ? `/${x.effort}` : ''}`;
 const MAX_ROUNDS = 5;
@@ -2606,7 +2610,7 @@ function cmdDiscuss(argv) {
     return launched;
   });
   log(dir, { type: 'discuss', id: g, members: launched.map((L, i) => `${L.id}=${describe(specs[i])}`), rounds, summarizer, ...(askFirst ? { askFirst } : {}) });
-  const notes = launched.map((L, i) => `  ${L.id}（${describe(specs[i])}）：${startupNote(L.pane, specs[i])}；窗口 ${st.session}:${L.winName}`);
+  const notes = launched.map((L, i) => `  ${L.id}（${describe(specs[i])}）：${specs[i].filled.length ? `按分工表补上了 ${specs[i].filled.join('/')}；` : ''}${startupNote(L.pane, specs[i])}；窗口 ${st.session}:${L.winName}`);
   const who = launched.map((L, i) => `${letters[i]}=${describe(specs[i])}`).join('，');
   console.log(`讨论 ${g} 已开始：${askFirst ? `先定问法。第 1 轮每人只交问题，交齐后你会收到 “[crew ${g} 问法]”，拿给守门者挑；问法定了再走 ${QUESTION_ROUNDS} 轮` : `${rounds} 轮`}，发言结束后由你派子 agent 写总结。
 ${notes.join('\n')}

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 派工要写任务类型：缺类型、错类型、按默认补齐、偏离要理由、审查换平台、旧数据兼容。cat 代替 agent，只用临时的 tmux 服务。
+# 派工要写任务类型：缺类型、错类型、按默认补齐、偏离要理由、审查换平台、旧数据兼容、报错里的命令能照抄、讨论组的 Codex 档位。cat 代替 agent，只用临时的 tmux 服务。
 # 用法：test/kinds.sh；SHOW=1 时把几段实际输出也打出来
 set -euo pipefail
 CREW="$(cd "$(dirname "$0")/.." && pwd)/bin/crew"
@@ -101,4 +101,38 @@ ok status; grep '^C ' "$T/o" | grep -q 偏离 && fail "旧任务不标"
 ok reopen C 旧任务; ok rebrief C; ok rotate C; ok rotate C --cancel R1
 ok spawn B claude --readonly; is B.model null; is B.pick null; ! grep -q '^  类型' "$T/o" || fail "旧任务接续不多话"
 ok close B; ok spawn B claude --readonly --kind edit; is B.model '"sonnet"'
+# 7. 报错里给的命令照抄就能跑：交给 shell 真的执行一次，参数里有空格和引号也不走样
+# copy <第几条> [把占位理由换成什么]：取上一条报错里的命令，原样交给 bash
+copy() {
+  local cmd; cmd=$(grep '^  crew spawn ' "$T/o" | sed -n "$1p" | sed 's/^  crew //'); [[ -n $cmd ]] || fail "没有第 $1 条命令: $(cat "$T/o")"
+  [[ -z ${2:-} ]] || cmd=${cmd/"$placeholder"/$2}
+  bash -c "\"\$CREW_UNDER_TEST\" $cmd" > "$T/o" 2>&1 || fail "照抄跑不通: crew $cmd: $(cat "$T/o")"; show "$cmd"
+}
+export CREW_UNDER_TEST=$CREW
+odd="$T/有 空格 it's \"x\" \$HOME"; mkdir "$odd"; oddjson=$(node -p 'JSON.stringify(process.argv[1])' "$odd")
+card Q1; no '没写 --kind' spawn Q1 claude --dir "$odd"; copy 1; is Q1.workdir "$oddjson"; is Q1.pick.kind '"edit"'
+card Q2; no 'edit 的默认是' spawn Q2 codex --kind edit --dir "$odd"; copy 1; is Q2.workdir "$oddjson"; is Q2.agent '"claude"'
+card Q3; no 'edit 的默认是' spawn Q3 codex --kind edit --model "my 'odd' model" --dir "$odd"; copy 2 '要 两遍'
+is Q3.workdir "$oddjson"; is Q3.model "\"my 'odd' model\""; is Q3.effort '"max"'; is Q3.pick.why '"要 两遍"'
+
+# 8. 漏写类型但写了 --of：按审查建议，平台看被审的任务，--of 不丢
+card V1; no '没写 --kind' spawn V1 codex --of Q1 --readonly; has 'crew spawn V1 codex --kind review --of Q1 --readonly$'; copy 1; is V1.pick.of '"Q1"'; is V1.pick.off false
+card V2; no '没有 coding 这个类型' spawn V2 codex --kind coding --of Q3 --readonly; has 'crew spawn V2 claude --kind review --of Q3 --readonly$'; copy 1; is V2.model '"opus"'
+card V3; no '没有任务 没有这个' spawn V3 codex --of 没有这个 --readonly; ! grep -q 照抄 "$T/o" || fail "被审任务不存在时不该给命令"
+
+# 9. 守门者固定算 review，不能换成别的类型
+ok close G; card G2
+no '守门者固定是 review' spawn G2 codex --readonly --judge --kind edit --why 试试
+no '守门者固定是 review' spawn G2 codex --readonly --judge --kind coding
+ok spawn G2 codex --readonly --judge --kind review; is G2.pick.kind '"review"'
+
+# 10. 讨论组：Codex 成员没写的型号和档位补成表里的，明写的照写，别的平台不动
+topic() { "$CREW" new "$1" 议题 --discuss >/dev/null; sed -i 's/^## \(议题\|主线对应\|要产出\)$/&\nx/' "$CREW_DIR/tasks/$1.md"; }
+topic D1; ok discuss D1 --members codex,claude,agy
+has '补上了 gpt-6.3-astra/max'; is D1-A.model '"gpt-6.3-astra"'; is D1-A.effort '"max"'
+is D1-B.model null; is D1-B.effort null; is D1-C.model null; is D1-C.effort null
+grep '"type":"discuss"' "$CREW_DIR/log.jsonl" | grep -q 'D1-A=codex gpt-6.3-astra/max' || fail "日志应记实际的型号和档位"
+topic D2; ok discuss D2 --members codex/high,codex:别的型号,codex:gpt-6.3-astra/ultra
+has '补上了 gpt-6.3-astra；'; has '补上了 max；'; is D2-A.model '"gpt-6.3-astra"'; is D2-A.effort '"high"'; is D2-B.model '"别的型号"'; is D2-B.effort '"max"'; is D2-C.effort '"ultra"'
+topic D3; ok discuss D3 --members codex:gpt-6.3-astra/max,claude:opus/high; ! grep -q 补上了 "$T/o" || fail "都写了就没有要补的"
 echo "kinds: 全部通过"
