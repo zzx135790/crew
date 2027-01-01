@@ -198,10 +198,13 @@ crew discuss D1 --members codex:gpt-6.3-astra/max,claude:opus/high,agy:gemini-4-
 
 - **实例隔离**：子会话命令须按开工包带齐 `CREW_INSTANCE`、`CREW_DIR`、`CREW_TASK`，用于拦截旧实例迟到的 `crew` 操作（不隔离进程直接写文件）。
 
-**主会话到期后，新会话接管前不能派新工作。** 每轮开始时主会话写一张本轮卡：`crew round "这一轮要回答的问题" --done "怎样算答完"`，没有它不能开新工作。答完、问题变了或需要独立重评时，crew 要求轮换。压缩、上下文用量、消息数和任务做完一批都不触发。
+**主会话到期后，新会话接管前不能派新工作。** 每轮开始时主会话从项目页“主线待答问题”里选一条，写一张本轮卡：`crew round "这一轮要回答的问题" --done "怎样算答完" --for 问1 --then "答完后问1能往前走到哪"`，没有它不能开新工作。答完、问题变了或需要独立重评时，crew 要求轮换。压缩、上下文用量、消息数和任务做完一批都不触发。
 
 - 主会话记每条决定都要对照本轮卡，写 `--round 没变|变了|重评`，不写不记账。你在负责人或任务窗口里说的话，由那个窗口记账，crew 通知主会话用 `crew round --check U3 …` 对照，对照完才能开新工作。
-- 答完了用 `crew round --answered "答案"`。没有新决定时用 `crew rotate coord --due phase` 或 `--due rethink`。
+- **接手的先看主线**：`crew mainline` 把目标、主线待答问题、你最近的原话、前几轮各推进了什么从原件直接抄出来，不经上一任转述。上一任对下一步的建议单独存放，新会话选完问题才看到。
+- **没推进会刹车**：连着 2 轮没推进主线，要写清卡在哪、换什么做法才能开下一轮；连着 4 轮必须来问你。
+- **资源由主会话批**：下载、安装、训练、用卡、磁盘由它按能不能推进主线决定，用 `crew decide --self` 记账并标明不是你的原话；任务互相抢的也由它排。主线要大改、改硬约束、方向启停、push 和对外发布、删别处的东西、花钱或用你的账号，才问你。
+- 答完了用 `crew round --answered "答案" --moved "问1 现在多知道了什么"`，没推进写 `--moved 没有`。没有新决定时用 `crew rotate coord --due phase` 或 `--due rethink`。
 - 用户正在聊天、交付审到一半或本窗口有实验和后台作业时先收尾。可以答疑、记账、关任务，用 `crew send --finish T3 "内容"` 通知收尾。安全时告知用户并运行 `crew rotate coord`，写好 `results/coord.progress.md` 后 `--ready R1` 并结束本轮。
 - 窗口空闲后 crew 切换对话。Codex 弹出可识别的 `/new` 菜单时保留当前 Git worktree。新会话按接班说明里的完整前缀运行 `--accept R1`。取消、超时、重新绑定都保留已到期的限制。
 
@@ -231,7 +234,9 @@ crew discuss D1 --members codex:gpt-6.3-astra/max,claude:opus/high,agy:gemini-4-
 | `crew init <协作目录> [--pane %编号] [--repo 仓库] [--base 分支] [--ledger 文件,…]` | 在当前 tmux 窗口登记协调会话；`--ledger` 登记外部决定记录供 `done` 核对原话 |
 | `crew new <ID> <标题> [--discuss]` * | 按模板新建任务卡（`--discuss` 为讨论组议题卡） |
 | `crew spawn <ID> <claude\|codex\|agy> [--readonly \| --dir 目录] [--gpu 0,1] [--allow U3,…] [--model 模型] [--effort 级别] [--lead \| --judge]` * | 校验任务卡、准备 worktree 并在新窗口启动子会话；`--allow` 指定携带的账本授权（未写时自动带 `decide --card` 绑定的条目，负责人给下级分 GPU 必写）；`--lead` 设为负责人；`--judge`（仅协调者配合 `--readonly`）设为守门者 |
-| `crew round "问题" --done "怎样算答完"` / `--answered "答案"` / `--check U3 没变\|变了\|重评` | 写、答完、对照本轮卡；不带参数只看 |
+| `crew mainline` | 看主线：目标、待答问题、用户最近的原话、前几轮各推进了什么 |
+| `crew round "问题" --done "怎样算答完" --for 问1 --then "答完后会怎样"` / `--answered "答案" --moved "推进了什么"` / `--check U3 没变\|变了\|重评` | 写、答完、对照本轮卡；不带参数只看 |
+| `crew decide --self "批了什么" --scope "量、时长、位置；推进哪个问题"` | 主会话自己批资源并记账，标明不是用户原话 |
 | `crew lead <ID> [--off]` | 将任务升为路线负责人，或撤销（下级与待批申请转回协调会话） |
 | `crew rotate coord [--due phase\|rethink]` / `crew rotate <ID>` * | 协调会话自轮换，或保留任务在原 pane 轮换子会话（含 `--ready / --switch / --sleep / --accept / --cancel`） |
 | `crew rebrief <ID>` * | 按最新规则重写运行中任务的开工包，并通知其重读 |
