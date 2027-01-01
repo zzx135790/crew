@@ -142,7 +142,7 @@ const USAGE = `用法: crew <命令>
   pending [ID]                    查看当前身份或指定任务的交接待办
   rules                           当前身份的规则卡。会话压缩过上下文后，crew 会在它下一条命令后面自动附上
   status [<ID> | --all]           待用户决定的问题、没关闭的任务（编号后面是窗口的短名）、窗口、积压消息和本次会话轮换建议。
-                                  --all 连已关闭的一起列；给编号只看那一个，已关闭的带恢复命令
+                                  --all 连已关闭的一起列；给编号只看那一个（讨论连成员一起），已关闭的带恢复命令
   table                           从已关闭实验的交付报告重新生成实验总表里的程序块（协作目录里有 EXPERIMENTS.md 才有用；
                                   crew close 会自动做，改了报告的“实验登记”之后手动跑一次）
   skills [claude|codex|agy] [--grep 关键词]
@@ -764,7 +764,7 @@ function startFlusher(dir, to) {
 const WHY = {
   identity: 'pane 归属不符，消息留在队列，请核实窗口',
   rotation: '会话交接中，消息已排队，接管后再送',
-  dead: '目标窗口已不存在，消息留在 outbox 里（crew status 可见）',
+  dead: '目标窗口已不存在，消息留在 outbox 里（crew status 可见，已关闭的任务用 crew status <ID> 看）',
   dialog: '对方窗口正显示对话框，已排队，后台每几秒重试',
   typing: '对方输入框里有没发出的文字（可能是用户在打字），已排队，后台每几秒重试；超过 3 分钟会让对方重画屏幕再看',
   unsent: '消息已打进对方输入框，但补按了几次回车还没发出去；后台继续补按。框里多了别的字时不按，免得把用户没写完的一起发出去',
@@ -3414,14 +3414,16 @@ function projectStatus(dir, st) {
   else if (st.coord.health) console.log(`  ${healthLine(st.coord.health, process.stdout.isTTY, false)}`);
   if (turn && st.coord.rotationDue) console.log(`  轮换原因：${st.coord.rotationDue.reason}`);
   if (st.coord.round) for (const l of [roundNow(st.coord), ...checkLines(st.coord.round)]) console.log(`  ${l}`);
-  for (const [g, d] of Object.entries(st.discussions || {})) {
-    if (d.phase === 'closed') continue;
-    const waiting = d.phase === 'discuss' ? d.members.filter((m) => st.tasks[m].state !== 'closed' && !d.submitted.includes(m)) : [];
-    const approver = d.approver || 'coord';
-    const where = { discuss: `第 ${d.round}/${d.rounds} 轮，还差 ${waiting.join(' ') || '无'}`, summary: atQuestion(d) ? (liveMembers(st, d).length < 2 ? `问法没定，成员不到两人，待 crew close ${g}` : `问法交齐，等守门者定（${d.initiator} 去问）`) : `总结中（${d.initiator}）`, done: '已完成，待 crew close',
-      requested: `等${approver === 'coord' ? '你' : ` ${approver} `}批准（crew discuss ${g} --approve 或 --reject "原因"）`, approved: `已批准，等 ${d.initiator} 启动` }[d.phase];
-    console.log(`讨论 ${g}${d.initiator && d.initiator !== 'coord' ? `（${d.initiator} 发起）` : ''}：${where}｜${d.ddir || d.card}`);
-  }
+  for (const [g, d] of Object.entries(st.discussions || {})) if (d.phase !== 'closed') console.log(discussionLine(st, g));
+}
+
+function discussionLine(st, g) {
+  const d = st.discussions[g];
+  const waiting = d.phase === 'discuss' ? d.members.filter((m) => st.tasks[m].state !== 'closed' && !d.submitted.includes(m)) : [];
+  const approver = d.approver || 'coord';
+  const where = { discuss: `第 ${d.round}/${d.rounds} 轮，还差 ${waiting.join(' ') || '无'}`, summary: atQuestion(d) ? (liveMembers(st, d).length < 2 ? `问法没定，成员不到两人，待 crew close ${g}` : `问法交齐，等守门者定（${d.initiator} 去问）`) : `总结中（${d.initiator}）`, done: '已完成，待 crew close', closed: '已关闭',
+    requested: `等${approver === 'coord' ? '你' : ` ${approver} `}批准（crew discuss ${g} --approve 或 --reject "原因"）`, approved: `已批准，等 ${d.initiator} 启动` }[d.phase];
+  return `讨论 ${g}${d.initiator && d.initiator !== 'coord' ? `（${d.initiator} 发起）` : ''}：${where}｜${d.ddir || d.card}`;
 }
 
 // 默认只列没关闭的任务：关闭的只增不减，几百个时每次都要读一遍
@@ -3431,10 +3433,11 @@ function cmdStatus(argv) {
   const one = pos.length ? checkId(pos[0]) : null;
   const dir = crewDir();
   const st = observedState(dir);
-  if (one) task(st, one); else projectStatus(dir, st);
+  const group = one && st.discussions?.[one];
+  if (group) console.log(discussionLine(st, one)); else if (one) task(st, one); else projectStatus(dir, st);
   const all = Object.keys(st.tasks);
-  if (!all.length) { console.log('还没有任务'); return; }
-  const ids = one ? [one] : opt.all ? all : all.filter((id) => st.tasks[id].state !== 'closed');
+  if (!one && !all.length) { console.log('还没有任务'); return; }
+  const ids = group ? group.members : one ? [one] : opt.all ? all : all.filter((id) => st.tasks[id].state !== 'closed');
   let windows = null; // 列不出来（比如 tmux 没在跑）就只写记下的短名
   try { windows = listWindows(); } catch {}
   // 窗口开着就照它现在的名字写，用户在 tmux 里手工改过的也对得上
@@ -3460,7 +3463,9 @@ function cmdStatus(argv) {
     if (t.state !== 'closed' && t.health) console.log(`  ${t.lastRotation ? t.lastRotation + ' 已接管｜' : ''}${healthLine(t.health, process.stdout.isTTY)}`);
     if (t.state !== 'closed' && t.pick?.off) console.log(`  ${offText(t.pick)}`);
   }
-  if (!one && ids.length < all.length) console.log(`另有 ${all.length - ids.length} 个已关闭：看全部用 crew status --all，看一个用 crew status <ID>`);
+  if (one || ids.length === all.length) return;
+  const unsent = all.filter((id) => st.tasks[id].state === 'closed' && backlog(dir, id)).length;
+  console.log(`另有 ${all.length - ids.length} 个已关闭${unsent ? `（${unsent} 个有没送到的消息）` : ''}：看全部用 crew status --all，看一个用 crew status <ID>`);
 }
 
 function cmdSkills(argv) {

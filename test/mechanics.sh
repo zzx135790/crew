@@ -95,6 +95,9 @@ grep -q '^T1 .* done ' "$T/st" && ! grep -q '^T2 ' "$T/st" && ! grep -q 协作�
 out=$("$CREW" status 没有这个 2>&1) && fail "编号不合规应报错"
 out=$("$CREW" status T404 2>&1) && fail "没有的任务应报错"; grep -q '没有任务 T404' <<<"$out" || fail "提示: $out"
 out=$("$CREW" status --al 2>&1) && fail "认不出的选项应报错"; grep -q '用法: crew status' <<<"$out" || fail "提示: $out"
+out=$("$CREW" send T1-rev 补一句); grep -q '已关闭的任务用 crew status <ID> 看' <<<"$out" || fail "没送到的消息在哪看: $out"
+"$CREW" status > "$T/st"; grep -q '另有 1 个已关闭（1 个有没送到的消息）' "$T/st" || fail "已关闭的任务有没送到的消息时应说明: $(cat "$T/st")"
+"$CREW" status T1-rev | grep -q '1 条待送（窗口已不存在）' || fail "单看时应写出待送的消息"
 "$CREW" send T1 "修正一处小错，无需再 done" >/dev/null
 echo c > "$WT/f.txt"
 git -C "$WT" -c user.name=t -c user.email=t@t commit -qam small
@@ -318,6 +321,8 @@ grep '"to":"D1-A".*D1 第 2 轮' "$(logx)" | head -1 | grep -q 'r1-A.md' && fail
 out=$(CREW_TASK=D1-A "$CREW" discuss D1 --more 想加 2>&1) && fail "成员不能加轮"
 "$CREW" discuss D1 --more 重点X | grep -q '共 3 轮' || fail "发言中加轮"
 "$CREW" status | grep -q '讨论 D1：第 2/3 轮' || fail "加轮后进度"
+"$CREW" status D1 > "$T/st"
+grep -q '^讨论 D1：第 2/3 轮' "$T/st" && [[ $(grep -c '^D1-[ABC] ' "$T/st") == 3 ]] && ! grep -q '协作目录\|个已关闭' "$T/st" || fail "讨论编号应只写这一组: $(cat "$T/st")"
 "$CREW" send D1 用户插话 >/dev/null
 [[ $(grep -c 'coord→D1 全体' "$(logx)") -ge 3 ]] || fail "广播给全体成员"
 echo 回应A > "$DD/r2-A.md"; CREW_TASK=D1-A "$CREW" done >/dev/null
@@ -348,6 +353,7 @@ sed 's/推荐甲/改推荐乙/' "$DD/summary.before-r4.md" > "$DD/summary.md"
 "$CREW" discuss D1 --more 五 >/dev/null || fail "第 5 轮应允许"
 out=$("$CREW" discuss D1 --more 六 2>&1) && fail "超过 5 轮应拒绝"
 "$CREW" close D1 | grep -q '讨论 D1 已关闭' || fail "关闭讨论"
+"$CREW" status D1 > "$T/st"; grep -q '^讨论 D1：已关闭' "$T/st" && grep -q '^D1-A .*恢复：cd ' "$T/st" || fail "关闭的讨论也能单看: $(cat "$T/st")"
 node -e 'const s=require(process.argv[1]); if(s.discussions.D1.phase!=="closed"||s.tasks["D1-A"].state!=="closed") process.exit(1)' "$CREW_DIR/crew.json" || fail "讨论和成员都应关闭"
 out=$("$CREW" spawn D1 claude 2>&1) && fail "讨论编号不能再当任务号"
 
@@ -456,6 +462,7 @@ CREW_TASK=T9 "$CREW" discuss T9-D1 --members codex,claude | grep -q '已向上�
 grep '"to":"coord"' "$(logx)" | grep -q 'T9 申请开讨论\] T9-D1.*--approve' || fail "协调会话应收到申请"
 [[ -e "$CREW_DIR/tasks/T9-D1-A.brief.md" ]] && fail "批准前不应启动成员"
 "$CREW" status | grep -q '讨论 T9-D1（T9 发起）：等你批准' || fail "status 应显示待批准"
+[[ $("$CREW" status T9-D1) == '讨论 T9-D1（T9 发起）：等你批准'* ]] || fail "还没成员的讨论也能单看"
 out=$(CREW_TASK=T9 "$CREW" discuss T9-D1 --members codex,claude 2>&1) && fail "等批准时不能启动"
 out=$(CREW_TASK=T9 "$CREW" discuss T9-D1 --approve 2>&1) && fail "执行会话不能自己批准"
 out=$("$CREW" discuss T9-D1 --reject 2>&1) && fail "驳回要写原因"
