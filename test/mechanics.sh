@@ -1557,7 +1557,9 @@ tmux capture-pane -p -J -t "$P" > "$T/pane"; grep -q '^/clear' "$T/pane" || fail
 if co old rotate coord --accept R1; then fail "旧会话不能接管"; fi; grep -q 还是旧会话 "$T/o" || fail "$(cat "$T/o")"
 if co new new T9 x; then fail "接管前新会话不能操作"; fi
 co new pending coord && grep -q '交接时的问题' "$T/o" || fail 待办
+grep -q '上一轮（已结束.*选哪个方案' "$T/o" || fail "换会话期间旧卡应标明已结束: $(cat "$T/o")"
 co new rotate coord --accept R1 || fail "$(cat "$T/o")"; is 无 || fail 没结束
+grep -q '上一轮已结束.*本轮卡' "$T/o" && grep -q 不用等用户再催 "$T/o" || fail "接管后应说明接着做: $(cat "$T/o")"
 until_ seen 交接时的问题 || fail "接管后应送出排队的消息"
 co new rotate coord --accept R1; grep -q 未重复 "$T/o" || fail 重复接管
 if co new new T9 x; then fail "到期换来的新会话要先写自己的本轮卡"; fi; grep -q '还没有本轮卡' "$T/o" || fail "$(cat "$T/o")"

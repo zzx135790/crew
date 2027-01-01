@@ -11,7 +11,7 @@ import {
   stripAnsi, inputText, boxEmpty, draftState, hasDialog, codexCurrentWorktree, dialogClosableByEsc, isBusy, pickOption,
   sections, findSection, firstLine, cutSection,
 } from '../lib/text.mjs';
-import { CLEAR, coordPhases, coordReminder, requireRotation, ROUND, ROUND_USE, roundLine, checkUse, guardRound, unseenWay, seeWay, buildCli, healthFor, healthLine, guardActor, instanceTag, guardTransition, prepareRotation, phases, rotationAt } from '../lib/lifecycle.mjs';
+import { CLEAR, coordPhases, coordReminder, requireRotation, ROUND, ROUND_USE, roundLine, roundNow, checkUse, guardRound, unseenWay, seeWay, buildCli, healthFor, healthLine, guardActor, instanceTag, guardTransition, prepareRotation, phases, rotationAt } from '../lib/lifecycle.mjs';
 import { listSkills } from '../lib/skills.mjs';
 import { SECTIONS as HARD_SECTIONS, pickConstraints, sectionsFor, roleOf, isReview, leftNote } from '../lib/constraints.mjs';
 import { parseModels, modelProblem, shownModel, shownNote } from '../lib/agymodel.mjs';
@@ -1799,7 +1799,7 @@ function rotateCoord(op, key, extra) {
   log(dir, { type: 'rotation', id: 'coord', key, action: 'accept', from: st.coord.rotation?.from });
   console.log(`${key} 接管成功，排队的消息会接着送来。用几句话告诉用户：现在在跑什么、哪些等用户定、交接里哪里对不上`);
   const { round } = readState(dir).coord;
-  console.log(round ? `本轮卡接着用。${roundLine(round)}` : `开新工作前先写本轮卡：${ROUND_USE}`);
+  console.log(`${round ? `本轮卡接着用。${roundLine(round)}` : `上一轮已结束。开新工作前先写本轮卡：${ROUND_USE}`}\n用户已经交代、还没做的事，核对授权后这一轮就接着做，不用等用户再催。授权不清楚的才问。`);
   resumeDelivery(dir, 'coord');
 }
 
@@ -3240,7 +3240,7 @@ function pendingLines(st, id) {
   const lines = [];
   const notice = id === 'coord' && coordReminder(st.coord);
   if (notice) lines.push(notice);
-  if (id === 'coord' && st.coord.round) lines.push(roundLine(st.coord.round), ...checkLines(st.coord.round));
+  if (id === 'coord' && st.coord.round) lines.push(roundNow(st.coord), ...checkLines(st.coord.round));
   const mine = from => from === id || parentOf(st, from) === id;
   for (const [key, j] of Object.entries(st.judgments || {})) {
     if (j.state === 'open' && [j.from, j.to, 'coord'].includes(id)) lines.push(`${key} 待裁决 ${j.from} → ${j.to}｜${questionPreview(j.text, `judgments.${key}.text`)}`);
@@ -3345,7 +3345,7 @@ function cmdStatus() {
   if (turn) console.log(`  coord · ${turn.key} ${coordPhases[turn.phase]}${turn.error ? '｜' + turn.error : ''}`);
   else if (st.coord.health) console.log(`  ${healthLine(st.coord.health, process.stdout.isTTY, false)}`);
   if (turn && st.coord.rotationDue) console.log(`  轮换原因：${st.coord.rotationDue.reason}`);
-  if (st.coord.round) for (const l of [roundLine(st.coord.round), ...checkLines(st.coord.round)]) console.log(`  ${l}`);
+  if (st.coord.round) for (const l of [roundNow(st.coord), ...checkLines(st.coord.round)]) console.log(`  ${l}`);
   for (const [g, d] of Object.entries(st.discussions || {})) {
     if (d.phase === 'closed') continue;
     const waiting = d.phase === 'discuss' ? d.members.filter((m) => st.tasks[m].state !== 'closed' && !d.submitted.includes(m)) : [];
