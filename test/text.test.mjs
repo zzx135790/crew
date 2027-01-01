@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseFrontmatter } from '../lib/skills.mjs';
-import { inputText, boxEmpty, hasDialog, codexCurrentWorktree, isBusy, pickOption, sections, findSection, cutSection, stripAnsi } from '../lib/text.mjs';
+import { inputText, boxEmpty, draftState, hasDialog, codexCurrentWorktree, isBusy, pickOption, sections, findSection, cutSection, stripAnsi } from '../lib/text.mjs';
 
 // 以下截屏片段取自 2026-12-02 实测（tmux capture-pane -e）
 const E = '\x1b';
@@ -145,4 +145,32 @@ test('agy 的输入框：彩色提示算空，草稿和认不出的不算（2026
   for (const s of [box(p), box(`${p} ${E}[38;5;109mAuto mode: edits${E}[39m`), box(p) + panel]) assert.ok(boxEmpty(s, 'agy'), s);
   for (const s of [box(`${p} draft`), box(p, '  第二行'), box(`${p} /mod`), box(`${p} draft`) + panel, box(`${E}[38;5;111m!${E}[39m`), `${bar}\n${p}`, ''])
     assert.ok(!boxEmpty(s, 'agy'), s);
+});
+
+test('刚打进去的消息还在不在输入框里', () => {
+  const E = '\x1b';
+  const bar = '─'.repeat(40);
+  const msg = '[crew 打回] 第1项：计分单位逐例交代，一条样本是否就是完整四格，results/T1.md 里写明。第2项：分母怎么算。';
+  const wrap = (s) => `› ${s.match(/.{1,20}/g).join('\n  ')}`;
+  const foot = `  ${E}[38;5;6mGPT-6.3${E}[39m · ~/x · ${E}[38;5;5m${msg.slice(0, 30)}${E}[39m`; // Codex 底栏会带上对话标题
+  const idle = `› ${E}[2mAsk Codex to do anything${E}[0m`;
+  const ruled = (s) => `› 旧消息\n正文\n${bar}\n${s}\n${bar}\n${foot}`;
+  const plain = (s) => `› 旧消息\n\n正文\n\n${s}\n\n${foot}`;
+  for (const screen of [ruled, plain]) {
+    const at = (s) => draftState(screen(s), msg, 'codex');
+    assert.equal(at(wrap(msg)), 'held');
+    assert.equal(at(wrap(msg.slice(0, 30))), 'held'); // 还没显示全
+    assert.equal(at(wrap(msg.slice(25))), 'held'); // 框放不下，只露出后半段
+    assert.equal(at(wrap(`${msg} 等等我还没说完`)), 'mixed');
+    assert.equal(at(wrap(`等等 ${msg}`)), 'mixed');
+    assert.equal(at(idle), 'gone');
+    assert.equal(at('› 分母'), 'gone'); // 用户新打的，碰巧消息里也有
+    assert.equal(at('› 继续'), 'gone');
+  }
+  // 发出去以后消息进了上面的对话，不能认成还在框里
+  assert.equal(draftState(plain(idle).replace('旧消息', msg), msg, 'codex'), 'gone');
+  assert.equal(draftState('没有输入框', msg, 'codex'), null);
+  assert.equal(draftState(`${ruled(wrap(msg))}\n  Enter to confirm · Esc to cancel`, msg, 'claude'), null);
+  assert.equal(draftState(`${bar}\n> ${msg}\n${bar}\n底栏`, msg, 'agy'), 'held');
+  assert.equal(draftState(`${bar}\n> ${E}[38;5;109mAuto mode: edits${E}[39m\n${bar}\n底栏`, msg, 'agy'), 'gone');
 });
