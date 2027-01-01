@@ -19,6 +19,8 @@
 | `tasks` `discussions` | 见下 |
 | `questions` `asks` | 还没答的。`text` 是原话 |
 | `messages` | 还没送到的消息。`state`：`queued` 在排队，`sending` 正在打，`uncertain` 不知道打进去没有 |
+| `method` `judge` | 研究方法由哪个技能提供（`null` 是内置的），守门者是谁 |
+| `directions` `judgments` | 研究方向（连停掉的）和还没答的裁决 |
 | `coord` | 协调窗口还在不在、是否在换会话、这一轮在回答什么 |
 
 `tasks[]` 里：
@@ -26,6 +28,7 @@
 - `phase`：`pending` 待执行，`waiting` 等前置，`launching` 正在启动，`running` 执行中，`blocked` 阻塞（`why` 写等什么），`delivered` 已交付待审，`completed` 已完成，`aborted` 已中止，`unknown` 旧版关的、结果没记。
 - `starts` 第几次启动，`instance` 这一次的编号，`rounds` 交付过几次。同一个任务接续后编号不同，旧编号发来的命令会被拒绝。
 - `needs`、`neededBy`、`staleNeeds`（开工以后又变了的前置）、`supersedes`、`supersededBy`。
+- `direction` 挂在哪个方向、验证哪条猜测（`{id, guess}`），`method` 按哪个技能的研究方法做的；不涉及就是 `null`。
 - `grants` 启动时带的授权编号；`card`、`brief`、`report`、`progress` 是文件路径，文件不在就是 `null`。
 
 `alerts[].code`：
@@ -40,6 +43,7 @@
 | `stale-dependency` | 开工以后前置被打回或接续 |
 | `prerequisite-stuck` | 前置已中止，或旧版关的没记结果，不会自己放行 |
 | `grant-revoked` | 带着的授权已被用户收回，或没有同意 |
+| `method-missing` | 提供研究方法的技能目录不在了，启动和交付会被拦住 |
 | `ledger-mismatch` | `DECISIONS.md` 和 `crew.json` 对不上 |
 | `write-conflict` | 有内容因为文件被别人同时改过，另存了一份没写进去 |
 | `unfinished-commit` | 上次提交还没写齐，这次也没补上 |
