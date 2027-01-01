@@ -316,7 +316,7 @@ crew discuss D1 --members codex:gpt-6.3-astra/max,claude:opus/high,agy:gemini-4-
   - `references/`：按需加载的操作手册——模型匹配表（`models.md`）、讨论组（`coord-discuss.md` / `discuss.md`）、方向与实验总表（`coord-research.md`）、找新想法（`ideas.md`）、原位轮换（`coord-rotate.md`）。
   - `templates/`：项目页、任务卡、开工包、规则卡、交付报告、讨论总结模板。
   - `DESIGN.md`：设计取舍、踩坑记录与真实端到端实测归档。
-- **测试**：自测都在各自临时的 tmux 服务里跑，不碰你正在用的窗口。运行 `npm test` 会依次执行单元测试（`test/*.test.mjs`）及并行 CLI 自测（`test/rotation-probe.mjs` 轮换/唤醒探测、`test/mechanics.sh` 全机制模拟、`test/table.sh` 与 `test/table-faults.sh` 实验总表及故障注入）。修改代码后可用 `test/same-without-table.sh <旧提交>` 验证未启用实验总表的项目行为逐字兼容。
+- **测试**：自测都在各自临时的 tmux 服务里跑，不碰你正在用的窗口。运行 `npm test` 先跑单元测试（`test/*.test.mjs`），再由 `test/run.sh` 并行跑命令行自测（`test/mechanics.sh` 分段模拟全部机制，`test/rotation-probe.mjs` 测轮换和唤醒，`test/coord-handoff.mjs` 测协调会话交接，`test/table.sh` 与 `test/table-faults.sh` 测实验总表及故障注入，另有派工类型和 HOME 隔离两项）。修改代码后可用 `test/same-without-table.sh <旧提交>` 验证未启用实验总表的项目行为逐字兼容。
 
 ## 许可
 
