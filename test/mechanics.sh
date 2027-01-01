@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
 # crew 机制自测：用 cat 代替真实 agent（CREW_TEST_CLI=1），不消耗任何模型额度。
 # 覆盖：spawn / done / 依据变更提醒 / reopen 保留上一轮报告 / close / 接续 spawn / GPU 重叠提醒 / 讨论组（协调会话发起、执行会话发起）/ 路线负责人层级 / 决定账本与原话核对 / 结论索引。
-# 用法：test/mechanics.sh [段名]；不带参数按顺序全跑，--list 列出段名。各段互不依赖，npm test 用 test/run.sh 并行跑。
+# 用法：test/mechanics.sh <段名>；--list 列出段名。各段互不依赖，test/run.sh 照这个名单并行跑。
 set -euo pipefail
 ONLY=${1:-}
-PARTS=$(sed -n 's/^if part \([^ ;]*\); then$/\1/p' "$0")
+# 段名从下面的 part 调用里认，怎么换行、加不加注释都算，免得哪一段悄悄没跑
+PARTS=$(grep -v '^ *#' "$0" | grep -oE '\bpart "?[a-z][a-z0-9_-]*' | sed 's/.*[ "]//' | awk '!seen[$0]++')
 if [[ $ONLY == --list ]]; then echo "$PARTS"; exit; fi
-[[ -z $ONLY ]] || grep -qxF -- "$ONLY" <<<"$PARTS" || { echo "没有这一段: $ONLY"; exit 2; }
-part() { [[ -z $ONLY || $ONLY == "$1" ]]; }
+grep -qxF -- "$ONLY" <<<"$PARTS" || { echo "没有这一段: ${ONLY:-（没写段名）}。段名有："$PARTS; exit 2; }
+part() { [[ $ONLY == "$1" ]]; }
 source "$(dirname "$0")/setup.sh"
 CREW=$PKG/test/with-kind.sh   # spawn 没写类型时补一个，其余原样交给 bin/crew
-setup
+setup --repo "$T/repo"
 sed -i 's/^## 主线待答问题$/&\n- 问1：哪种读出能用（U3）\n  - 现在知道：第一种能跑\n- 问2：换个物体还行不行/' "$CREW_DIR/PROJECT.md"
 MAIN=(--for 问1 --then 就能定用哪种)
 
@@ -1404,6 +1405,8 @@ refuse '必须轮换.*已答完' spawn Next codex
 [[ ! -e $CREW_DIR/worktrees/Next && ! -e $CREW_DIR/results/Next.md && ! -e $CREW_DIR/tasks/Next.brief.md ]] || fail "被拦的派工不应留下开工文件"
 [[ $(tmux list-windows -t "$S" | wc -l) == "$n" ]] || fail "拒绝前已开窗口"
 refuse '必须轮换' round 下一个问题 --done 答完 "${MAIN[@]}"
+# 哪些命令不查轮换，是 bin/crew 里按命令名写的，单测看不到
+refuse '必须轮换' judge 先裁决; refuse '必须轮换' reopen A 新任务
 main_run reply A1 收尾
 main_run send --finish B 先收尾
 main_run decide 明白 --scope 收尾
@@ -1774,15 +1777,17 @@ if part readonly; then
 B=$CREW_DIR/tasks
 outside='任务卡要求写到这个范围以外、又没有特许的，写进自己的报告并注明原定文件名，由上级归档'
 card T6; "$CREW" spawn T6 codex --readonly >/dev/null
+grep -Fq "不修改代码仓库 $T/repo 里的任何文件" "$B/T6.brief.md" || fail "只读任务不能改代码仓库"
 grep -Fq "只写 $CREW_DIR/results/T6.md 和 $CREW_DIR/results/T6.progress.md" "$B/T6.brief.md" || fail "只读任务只能写自己的报告和进度"
 grep -Fq '自己发起、卡号以 T6-D 开头并接数字的讨论卡' "$B/T6.brief.md" || fail "只读任务能写自己的讨论卡"
 grep -Fq "$B/T6-D<n>.md" "$B/T6.brief.md" && fail "占位写法不应作为字面路径写进开工包"
 grep -Fq "$outside" "$B/T6.brief.md" || fail "只读任务的开工包应说明任务卡要求写到范围外时怎么办"
 card TL; "$CREW" spawn TL codex --readonly --lead >/dev/null
+grep -Fq "不直接修改代码仓库 $T/repo" "$B/TL.brief.md" || fail "只读负责人不能直接改代码仓库"
 grep -Fq "项目页 $CREW_DIR/PROJECT.md 里“路线 TL”一节" "$B/TL.brief.md" || fail "只读负责人能写自己那节路线"
 grep -Fq "$B/TL-*.md" "$B/TL.brief.md" || fail "只读负责人能写下级和自己讨论的卡"
 grep -Fq "$outside" "$B/TL.brief.md" || fail "只读负责人的开工包也要有这句"
 card T7; "$CREW" spawn T7 codex >/dev/null
 grep -Fq "$outside" "$B/T7.brief.md" && fail "能改代码的任务不加这句"
 fi
-echo "mechanics${ONLY:+ $ONLY}: 全部通过"
+echo "mechanics $ONLY: 全部通过"

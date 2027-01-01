@@ -1,6 +1,6 @@
 # 实验总表两份自测共用的准备（被 source，不单独运行）：独立临时目录和 tmux 会话，cat 代替 agent，建卡填报告的小函数。
 source "$(dirname "${BASH_SOURCE[0]}")/setup.sh"
-setup
+setup   # 不登记代码仓库：派工都用 --dir
 mkdir "$T/work"
 # 实验要挂在一个在做的方向上
 "$CREW" direction new 甲 >/dev/null

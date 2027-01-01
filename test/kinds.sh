@@ -2,7 +2,7 @@
 # 派工要写任务类型：缺类型、错类型、按默认补齐、偏离要理由、审查换平台、旧数据兼容、报错里的命令能照抄、讨论组的 Codex 档位。cat 代替 agent，只用临时的 tmux 服务。
 # 用法：test/kinds.sh；SHOW=1 时把几段实际输出也打出来
 source "$(dirname "$0")/setup.sh"
-setup
+setup --repo "$T/repo"
 
 get() { node -e 'const s=require(process.argv[1]); console.log(JSON.stringify(process.argv[2].split(".").reduce((x,k)=>x?.[k],s.tasks)??null))' "$CREW_DIR/crew.json" "$1"; }
 show() { [[ -z ${SHOW:-} ]] || { echo "\$ crew $*"; cat "$T/o"; echo; }; }

@@ -1,5 +1,5 @@
 # 被各自测 source，不单独运行：先隔离 tmux 和 HOME，再给出临时目录 $T、会话名 $S、被测命令 $CREW 和共用的小函数。
-# 只要一个项目的自测接着调用 setup：仓库 $T/repo、协调窗格 $P（cat 代替 agent）、协作目录 $CREW_DIR。
+# 只要一个项目的自测接着调用 setup：临时仓库 $T/repo、协调窗格 $P（cat 代替 agent）、协作目录 $CREW_DIR。
 set -euo pipefail
 PKG=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 CREW=$PKG/bin/crew
@@ -23,9 +23,10 @@ open_coord() {
   own_tmux "$1"
   P=$(tmux display -p -t "$1:coord" '#{pane_id}')
 }
+# setup [crew init 的其他参数]：要登记仓库就写 --repo "$T/repo"，不写就是没有代码仓库的项目
 setup() {
   new_repo "$T/repo"; open_coord "$S" "$T"
-  TMUX_PANE=$P "$CREW" init "$T/crew" --repo "$T/repo" --agent other > "$T/init.out"
+  TMUX_PANE=$P "$CREW" init "$T/crew" --agent other "$@" > "$T/init.out"
   export CREW_DIR=$T/crew
   fill_project
 }

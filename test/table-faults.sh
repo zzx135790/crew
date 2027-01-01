@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # 实验总表故障自测：T152-1 审查找到的问题，每类一段复现。用管道卡住程序，在指定的一步插进别的操作或中断它。
 # 覆盖：1 写表时有人在改 / 2 关闭中断 / 3 表没写齐 / 4 缺项混过去 / 5 取代关系矛盾 / 6 重做中的任务留在表里的旧标记和新登记矛盾。
-# 用法：test/table-faults.sh [1-6]。各段互不依赖，不带参数就依次全跑；test/run.sh 让它们并行。
+# 用法：test/table-faults.sh <1-6>。各段互不依赖，test/run.sh 让它们并行。
+[[ ${1:-} == [1-6] ]] || { echo "用法: test/table-faults.sh <1-6>"; exit 2; }
 source "$(dirname "$0")/table-setup.sh"
 
 mkdir "$X"; echo '# 总表' > "$O"
@@ -144,5 +145,5 @@ same "先关 T2 时表不应变"; warns T2 || fail "先关 T2 时 status 应提�
 row T1 | grep -q 'T1 已被 T2 取代】' && ! row T2 | grep -q '【crew' && quiet || fail "T1 关闭后应自动写齐: $(row T1; row T2)"
 }
 
-for i in ${1:-1 2 3 4 5 6}; do "part$i"; done
-echo "table-faults${1:+ 第 $1 段}: 全部通过"
+"part$1"
+echo "table-faults 第 $1 段: 全部通过"

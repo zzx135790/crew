@@ -13,7 +13,8 @@ PKG=$1
 OUTER=$2
 source "$PKG/test/setup.sh"
 [[ "$HOME" != "$OUTER" && "$CLAUDE_CONFIG_DIR" == "$HOME/.claude" && "$CODEX_HOME" == "$HOME/.codex" ]]
-setup
+setup --repo "$T/repo"
+[[ -s $T/init.out ]] || fail "没有 crew init 的输出"
 if grep -q T9_OUTER_CLAUDE_CANARY "$T/init.out"; then
   echo "FAIL: crew init 读到了外层 Claude canary" >&2
   exit 1
