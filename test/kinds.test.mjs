@@ -36,9 +36,9 @@ test('审查的默认看执行者是哪个平台', () => {
   assert.equal(def('claude').agent, 'codex');
   for (const t of ['codex', 'agy']) assert.deepEqual(def(t), { agent: 'claude', model: 'opus', effort: 'high' });
   assert.equal(def(null), null);
-  const tasks = { T5: {}, 'T3-3': {} };
+  const tasks = { T5: {}, 'T7-2': {} };
   assert.equal(reviewedBy(tasks, 'T5-rev'), 'T5');
-  assert.equal(reviewedBy(tasks, 'T3-3-rev2'), 'T3-3');
+  assert.equal(reviewedBy(tasks, 'T7-2-rev2'), 'T7-2');
   assert.equal(reviewedBy(tasks, 'T9-rev'), null, '没有这个任务');
   assert.equal(reviewedBy(tasks, 'T5-revise'), null);
   assert.equal(reviewedBy(tasks, 'T5'), null);
