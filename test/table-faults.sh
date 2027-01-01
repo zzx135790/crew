@@ -53,10 +53,11 @@ part3() {
 exp T3; regall T3 VLA; finish T3 >/dev/null                                 # 先有一个程序块
 quiet || fail "写齐时不应提醒: $("$CREW" status)"
 exp T9; regall T9 VLA; cp "$X/VLA.md" "$T/good"
-sed -i '/crew:end/d' "$X/VLA.md"; finish T9 | grep -q '实验总表没更新' || fail "块坏了应提示"
+sed -i '/crew:end/d' "$X/VLA.md"; finish T9 | grep -q '实验总表没更新：.*不成对' || fail "块坏了应提示"
+is_closed T9 || fail "块坏了任务也应关掉"
 warns 不成对 || fail "块还坏着时 status 应提醒"
 cp "$T/good" "$X/VLA.md"; warns T9 || fail "块修好但没重建时 status 应提醒 T9"
-"$CREW" table >/dev/null; quiet || fail "写齐后不应再提醒"
+"$CREW" table >/dev/null; quiet && row T9 >/dev/null || fail "修好后应补写，不再提醒"
 exp T10; regall T10 VLA; CREW_TASK=T10 "$CREW" done >/dev/null
 bash -c 'mkfifo "$CREW_DIR/EXPERIMENTS.md.$$.tmp"; exec "$1" close T10' _ "$CREW" >/dev/null 2>&1 & p=$!   # 分页写完、总览写之前停住
 until_ok row T10 >/dev/null

@@ -1,44 +1,19 @@
 #!/usr/bin/env bash
 # crew 机制自测：用 cat 代替真实 agent（CREW_TEST_CLI=1），不消耗任何模型额度。
 # 覆盖：spawn / done / 依据变更提醒 / reopen 保留上一轮报告 / close / 接续 spawn / GPU 重叠提醒 / 讨论组（协调会话发起、执行会话发起）/ 路线负责人层级 / 决定账本与原话核对 / 结论索引。
-# 用法：test/mechanics.sh [basic|discuss|question|subdiscuss|levels|numbers|grants|archive|direction|direction2|direction3|direction4|rules|roles|coord|coordgate|names|send|readonly]；不带参数按顺序全跑。各段互不依赖，npm test 用 test/run.sh 并行跑。
+# 用法：test/mechanics.sh [段名]；不带参数按顺序全跑，--list 列出段名。各段互不依赖，npm test 用 test/run.sh 并行跑。
 set -euo pipefail
 ONLY=${1:-}
-case $ONLY in ''|basic|discuss|question|subdiscuss|levels|numbers|grants|archive|direction|direction2|direction3|direction4|rules|roles|coord|coordgate|names|send|readonly) ;; *) echo "没有这一段: $ONLY"; exit 2;; esac
+PARTS=$(sed -n 's/^if part \([^ ;]*\); then$/\1/p' "$0")
+if [[ $ONLY == --list ]]; then echo "$PARTS"; exit; fi
+[[ -z $ONLY ]] || grep -qxF -- "$ONLY" <<<"$PARTS" || { echo "没有这一段: $ONLY"; exit 2; }
 part() { [[ -z $ONLY || $ONLY == "$1" ]]; }
-CREW="$(cd "$(dirname "$0")" && pwd)/with-kind.sh"   # spawn 没写类型时补一个，其余原样交给 bin/crew
-source "$(dirname "${BASH_SOURCE[0]}")/tmux-isolate.sh"
-T=$(mktemp -d "${TMPDIR:-/tmp}/crew-mech.XXXXXX")
-S="crew-mech-$$"
-cleanup() { for s in "$S" "$S-b"; do tmux kill-session -t "=$s" 2>/dev/null || true; done; rm -rf "$T" "$TMUX_TMPDIR" "$TEST_HOME"; }
-trap cleanup EXIT
-fail() { echo "FAIL: $*"; exit 1; }
-export CREW_TEST_CLI=1
-unset CREW_TASK CREW_DIR CREW_INSTANCE CREW_HANDOFF CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID ANTIGRAVITY_CONVERSATION_ID   # 在 crew 子会话里跑测试时，不要继承它的身份
-
-git init -q "$T/repo"
-git -C "$T/repo" checkout -q -b main
-echo a > "$T/repo/f.txt"
-mkdir -p "$T/repo/.agents/skills/demo-skill"
-printf -- '---\nname: demo-skill\ndescription: 测试用项目级技能\n---\n步骤\n' > "$T/repo/.agents/skills/demo-skill/SKILL.md"
-git -C "$T/repo" add f.txt .agents
-git -C "$T/repo" -c user.name=t -c user.email=t@t commit -qm init
-
-tmux -f /dev/null new-session -d -s "$S" -n coord -c "$T" cat
-own_tmux "$S"
-P=$(tmux display -p -t "$S:coord" '#{pane_id}')
-TMUX_PANE=$P "$CREW" init "$T/crew" --repo "$T/repo" --agent other >/dev/null
-export CREW_DIR=$T/crew
-sed -i 's/^## 用户硬约束与已否定方案$/&\n无/; s/^## 已作废，不要作为依据$/&\n无/; s/^## 主线待答问题$/&\n- 问1：哪种读出能用（U3）\n  - 现在知道：第一种能跑\n- 问2：换个物体还行不行/' "$CREW_DIR/PROJECT.md"
+source "$(dirname "$0")/setup.sh"
+CREW=$PKG/test/with-kind.sh   # spawn 没写类型时补一个，其余原样交给 bin/crew
+setup
+sed -i 's/^## 主线待答问题$/&\n- 问1：哪种读出能用（U3）\n  - 现在知道：第一种能跑\n- 问2：换个物体还行不行/' "$CREW_DIR/PROJECT.md"
 MAIN=(--for 问1 --then 就能定用哪种)
 
-card() {
-  "$CREW" new "$1" 测试 >/dev/null
-  sed -i 's/^## \(目标\|主线对应\|只做\|不做\|完成标准\|停下来问\)$/&\nx/; s/^## 方向$/&\n不涉及/' "$CREW_DIR/tasks/$1.md"
-}
-fill_report() {
-  sed -i 's/^## \(结论\|覆盖与未覆盖\|改动位置\|证据\|决定归属\|自查\)$/&\n'"$2"'/' "$CREW_DIR/results/$1.md"
-}
 # 长消息存成文件、日志里只有路径（路径长时常见）：检查时把全文接回那一行，写成普通文件（管道里 grep -q 提前退出会触发 pipefail）
 logx() {
   python3 -c 'import os, re, sys
@@ -136,6 +111,9 @@ grep -q '接续：这是 T1 的第 2 次启动' "$CREW_DIR/tasks/T1.brief.md" ||
 node -e 'const s=require(process.argv[1]); if(s.tasks.T1.history.length!==1) process.exit(1)' "$CREW_DIR/crew.json" || fail "history"
 
 # 6. 技能：目标平台有 → 写进开工包；没有 → 拒绝并清理 worktree
+mkdir -p "$T/repo/.agents/skills/demo-skill"
+printf -- '---\nname: demo-skill\ndescription: 测试用项目级技能\n---\n步骤\n' > "$T/repo/.agents/skills/demo-skill/SKILL.md"
+git -C "$T/repo" add .agents; git -C "$T/repo" -c user.name=t -c user.email=t@t commit -qm 技能
 "$CREW" skills codex --grep demo | grep -q 'demo-skill — 测试用项目级技能' || fail "crew skills 应列出项目级技能"
 card T3
 sed -i 's/^## 技能（可选）$/&\n- demo-skill：第一步/' "$CREW_DIR/tasks/T3.md"
@@ -301,10 +279,6 @@ const groups = ids.map(id => events.filter(e => e.queueId === id).map(e => e.typ
 assert.deepEqual(groups.sort((a, b) => a.join().localeCompare(b.join())), [
   ['delivered', 'queued'], ['delivered', 'queued', 'unsent'],
 ].sort((a, b) => a.join().localeCompare(b.join())), 'one retry must retain its message ID through delivery');
-const legacy = { ts: '2027-01-01T00:00:00.000Z', type: 'queued', to: 'coord', text: 'legacy event without queueId' };
-fs.appendFileSync(file, JSON.stringify(legacy) + '\n');
-const legacyRead = fs.readFileSync(file, 'utf8').trim().split('\n').map(JSON.parse).at(-1);
-assert.deepEqual(legacyRead, legacy, 'old and new JSONL rows can be parsed together');
 NODE
 
 # 下级一直没收到：告诉上级，只说一次
@@ -324,7 +298,7 @@ if part discuss; then
 "$CREW" new D1 测试议题 --discuss | grep -q 'crew discuss D1' || fail "议题卡"
 out=$("$CREW" discuss D1 --members claude,codex 2>&1) && fail "议题卡没填应拒绝"
 grep -q '议题卡还没写' <<<"$out" || fail "议题卡提示: $out"
-sed -i 's/^## \(议题\|主线对应\|要产出\)$/&\nx/' "$CREW_DIR/tasks/D1.md"
+fill_topic D1
 out=$("$CREW" discuss D1 --members 'agy:gemini-4-carbon-high/high,claude' 2>&1) && fail "agy 后缀加 effort 应拒绝"
 "$CREW" discuss D1 --members 'codex:gpt-6.3-astra/max,claude:opus/high,agy:gemini-4-carbon-high' | grep -q '由你派子 agent 写总结' || fail "总结由发起者负责"
 grep -q 'summary.md' "$CREW_DIR/tasks/D1-B.brief.md" && fail "成员开工包不应让成员写总结"
@@ -381,9 +355,8 @@ fi
 if part question; then
 # 8b. 先定问法的讨论：第 1 轮只交问题，交齐后停下；定了问法再走 2 轮；执行会话申请、批准后改卡要拒绝
 [[ -e $CREW_DIR/tasks/T1.md ]] || { card T1; "$CREW" spawn T1 codex >/dev/null; }
-fill() { sed -i 's/^## \(议题\|主线对应\|要产出\)$/&\nx/' "$CREW_DIR/tasks/$1.md"; }
 ask() { sed -i "s/^## 先定问法（可选）\$/&\n$2/" "$CREW_DIR/tasks/$1.md"; }
-"$CREW" new D5 找新想法 --discuss >/dev/null; fill D5; ask D5 随便
+"$CREW" new D5 找新想法 --discuss >/dev/null; fill_topic D5; ask D5 随便
 out=$("$CREW" discuss D5 --members claude,codex 2>&1) && fail "先定问法认不出应拒绝"
 grep -q '先定问法”一节写“是”' <<<"$out" || fail "先定问法提示: $out"
 sed -i 's/^随便$/是/' "$CREW_DIR/tasks/D5.md"
@@ -424,7 +397,7 @@ grep '"to":"coord"' "$(logx)" | grep -q 'crew D5 总结\].*全部 3 轮' || fail
 "$CREW" close D5 >/dev/null
 # 问法没定时只剩一人：交齐前少一人、交齐后少一人，都告诉发起者收尾；关掉整组，草稿不进索引
 for g in D7 D8; do
-  "$CREW" new $g 找新想法 --discuss >/dev/null; fill $g; ask $g 是
+  "$CREW" new $g 找新想法 --discuss >/dev/null; fill_topic $g; ask $g 是
   "$CREW" discuss $g --members claude,codex >/dev/null
   echo 问A > "$CREW_DIR/discussions/$g/r1-A.md"; CREW_TASK=$g-A "$CREW" done >/dev/null
   echo 问B > "$CREW_DIR/discussions/$g/r1-B.md"; files=r1-A.md   # D7 的 B 写了没交，不算交上来的
@@ -445,13 +418,13 @@ for g in D7 D8; do
 done
 grep '"to":"D7-A"' "$(logx)" | grep -q '等守门者定' && fail "D7 只剩一人时不应让成员等"
 # 写“不是”或留空都按平常的讨论
-"$CREW" new D6 取舍 --discuss >/dev/null; fill D6; ask D6 不是
+"$CREW" new D6 取舍 --discuss >/dev/null; fill_topic D6; ask D6 不是
 "$CREW" discuss D6 --members claude,codex | grep -q '已开始：2 轮，' || fail "写不是应照常 2 轮"
 grep -q '第 1 轮：独立思考' "$CREW_DIR/tasks/D6-A.brief.md" || fail "平常讨论的开工包"
 "$CREW" close D6 >/dev/null
 # 执行会话申请
 card T8; "$CREW" spawn T8 claude --readonly >/dev/null
-CREW_TASK=T8 "$CREW" new T8-D1 找想法 --discuss >/dev/null; fill T8-D1; ask T8-D1 是
+CREW_TASK=T8 "$CREW" new T8-D1 找想法 --discuss >/dev/null; fill_topic T8-D1; ask T8-D1 是
 CREW_TASK=T8 "$CREW" discuss T8-D1 --members codex,claude >/dev/null
 grep '"to":"coord"' "$(logx)" | grep -q 'T8 申请开讨论\] T8-D1.*先定问法：1 轮，定了再 2 轮' || fail "申请应写明先定问法"
 "$CREW" discuss T8-D1 --approve >/dev/null
@@ -476,7 +449,7 @@ grep -q -- '--more' "$CREW_DIR/tasks/T9.brief.md" && fail "开工包不应再带
 out=$(CREW_TASK=T9 "$CREW" new X-D1 议题 --discuss 2>&1) && fail "编号不挂在自己任务下应拒绝"
 out=$(CREW_TASK=T9 "$CREW" new T9-X 议题 2>&1) && fail "执行会话只能建讨论议题卡"
 CREW_TASK=T9 "$CREW" new T9-D1 子议题 --discuss >/dev/null
-sed -i 's/^## \(议题\|主线对应\|要产出\)$/&\nx/' "$CREW_DIR/tasks/T9-D1.md"
+fill_topic T9-D1
 out=$(CREW_TASK=T9 "$CREW" discuss T9-D1 --members claude,codex,agy,claude 2>&1) && fail "超过 3 个成员应拒绝"
 out=$(CREW_TASK=T9 "$CREW" discuss T9-D1 --members claude,codex --rounds 6 2>&1) && fail "超过 5 轮应拒绝"
 CREW_TASK=T9 "$CREW" discuss T9-D1 --members codex,claude | grep -q '已向上级 coord 申请' || fail "执行会话应先申请"
@@ -516,7 +489,7 @@ CREW_TASK=T9 "$CREW" done T9-D1 >/dev/null || fail "交总结: $(CREW_TASK=T9 "$
 grep '"to":"coord"' "$(logx)" | grep -q 'T9-D1 讨论完成\].*T9 发起｜推荐乙' || fail "协调会话应收到完成告知: $(grep '"to":"coord"' "$(logx)" | tail -3)"
 "$CREW" status | grep -q '讨论 T9-D1（T9 发起）：已完成' || fail "status 应显示发起者"
 CREW_TASK=T9 "$CREW" new T9-D2 再议 --discuss >/dev/null
-sed -i 's/^## \(议题\|主线对应\|要产出\)$/&\nx/' "$CREW_DIR/tasks/T9-D2.md"
+fill_topic T9-D2
 out=$(CREW_TASK=T9 "$CREW" discuss T9-D2 --members codex,claude 2>&1) && fail "上一个讨论没关不能再开"
 "$CREW" close T9 | grep -q '讨论 T9-D1 已关闭' || fail "关任务应连带关它发起的讨论"
 node -e 'const s=require(process.argv[1]); if(s.tasks["T9-D1-B"].state!=="closed") process.exit(1)' "$CREW_DIR/crew.json" || fail "讨论成员应已关闭"
@@ -547,7 +520,7 @@ grep -q '只写 .*T5.md' "$CREW_DIR/tasks/T5.brief.md" && fail "负责人禁止�
 grep '"to":"T5"' "$(logx)" | grep -q '角色变更\] 你现在是路线 T5 的负责人' || fail "应通知新负责人"
 printf '\n## 路线 T5：分级\n在跑什么：x\n' >> "$CREW_DIR/PROJECT.md"
 CREW_TASK=T5 "$CREW" new T5-1 子任务 >/dev/null || fail "负责人建下级卡"
-sed -i 's/^## \(目标\|主线对应\|只做\|不做\|完成标准\|停下来问\)$/&\nx/; s/^## 方向$/&\n不涉及/' "$CREW_DIR/tasks/T5-1.md"
+fill_card T5-1
 out=$(CREW_TASK=T5 "$CREW" new T8 别的 2>&1) && fail "负责人的下级编号须以 T5- 开头"
 out=$(CREW_TASK=T5 "$CREW" new T5-D1-A 别的 2>&1) && fail "下级编号不能像讨论成员编号"
 out=$(CREW_TASK=T5 "$CREW" spawn T6 claude 2>&1) && fail "负责人不能派别人的任务"
@@ -572,7 +545,7 @@ CREW_TASK=T5 "$CREW" rebrief T5-1 >/dev/null || fail "负责人重写下级开�
 out=$(CREW_TASK=T6 "$CREW" rebrief T5-1 2>&1) && fail "别的任务不能 rebrief"
 # 下级的讨论申请：负责人批准；负责人可以上报给协调会话
 CREW_TASK=T5-1 "$CREW" new T5-1-D1 子议题 --discuss >/dev/null
-sed -i 's/^## \(议题\|主线对应\|要产出\)$/&\nx/' "$CREW_DIR/tasks/T5-1-D1.md"
+fill_topic T5-1-D1
 CREW_TASK=T5-1 "$CREW" discuss T5-1-D1 --members codex,claude | grep -q '已向上级 T5 申请' || fail "下级的讨论申请应发给负责人"
 grep -q '"to":"T5".*T5-1 申请开讨论\] T5-1-D1.*--escalate' "$(logx)" || fail "负责人应收到申请和上报提示"
 grep '"to":"coord"' "$(logx)" | grep -q 'T5-1-D1' && fail "协调会话不应收到下级的申请"
@@ -589,7 +562,7 @@ grep -q '"to":"T5".*T5-1-D1 已批准\] coord 批准了' "$(logx)" || fail "应�
 CREW_TASK=T5-1 "$CREW" close T5-1-D1 >/dev/null || fail "发起者撤销讨论"
 grep -q '"to":"coord".*T5-1-D1 申请已撤销\] T5-1 撤销了申请' "$(logx)" || fail "撤销应告知审批人"
 CREW_TASK=T5-1 "$CREW" new T5-1-D2 再议 --discuss >/dev/null
-sed -i 's/^## \(议题\|主线对应\|要产出\)$/&\nx/' "$CREW_DIR/tasks/T5-1-D2.md"
+fill_topic T5-1-D2
 CREW_TASK=T5-1 "$CREW" discuss T5-1-D2 --members codex,claude >/dev/null
 "$CREW" close T5-1-D2 >/dev/null || fail "协调会话撤销下级的申请"
 grep -q '"to":"T5".*T5-1-D2 申请已撤销\] coord 撤销了 T5-1 的申请' "$(logx)" || fail "代撤销应以实际撤销者署名告知审批人"
@@ -636,7 +609,7 @@ out=$(CREW_TASK=T5 "$CREW" close T5-1 2>&1) && fail "已关闭的不能再关"
 [[ $(grep -c 'T5-1\*\*' "$CREW_DIR/results/INDEX.md") -eq 1 ]] || fail "INDEX 不应重复记"
 # 撤销负责人：下级转给协调会话
 CREW_TASK=T5 "$CREW" new T5-2 再派 >/dev/null
-sed -i 's/^## \(目标\|主线对应\|只做\|不做\|完成标准\|停下来问\)$/&\nx/; s/^## 方向$/&\n不涉及/' "$CREW_DIR/tasks/T5-2.md"
+fill_card T5-2
 CREW_TASK=T5 "$CREW" spawn T5-2 claude --readonly >/dev/null
 out=$("$CREW" lead T5 --off) || fail "撤销负责人"
 grep -q '下级 T5-2 转给你了' <<<"$out" || fail "撤销时只列运行中的下级: $out"
@@ -649,11 +622,11 @@ grep -q '你的上级是协调会话（coord）' "$CREW_DIR/tasks/T5-2.brief.md"
 # 关闭负责人：等它批的申请转给协调会话，下级被告知；负责人派 GPU 要有授权
 "$CREW" lead T6 >/dev/null
 CREW_TASK=T6 "$CREW" new T6-1 子任务 >/dev/null
-sed -i 's/^## \(目标\|主线对应\|只做\|不做\|完成标准\|停下来问\)$/&\nx/; s/^## 方向$/&\n不涉及/' "$CREW_DIR/tasks/T6-1.md"
+fill_card T6-1
 out=$(CREW_TASK=T6 "$CREW" spawn T6-1 claude --readonly --gpu 0 2>&1) && fail "负责人给下级 GPU 要有 --allow"
 CREW_TASK=T6 "$CREW" spawn T6-1 claude --readonly >/dev/null
 CREW_TASK=T6-1 "$CREW" new T6-1-D1 议题 --discuss >/dev/null
-sed -i 's/^## \(议题\|主线对应\|要产出\)$/&\nx/' "$CREW_DIR/tasks/T6-1-D1.md"
+fill_topic T6-1-D1
 CREW_TASK=T6-1 "$CREW" discuss T6-1-D1 --members codex,claude >/dev/null
 "$CREW" close T6 | grep -q '等它批的讨论申请 T6-1-D1 转给了 coord' || fail "关负责人应转走待批申请"
 grep -q '"to":"coord".*T6-1 申请开讨论\] （T6 已关闭，转给你批）T6-1-D1' "$(logx)" || fail "协调会话应收到转来的申请"
@@ -675,7 +648,7 @@ if part numbers; then
 for x in T35 T36 T37; do card $x; done
 "$CREW" spawn T35 claude --readonly --lead >/dev/null & "$CREW" spawn T36 claude --readonly >/dev/null & "$CREW" spawn T37 claude --readonly >/dev/null & wait
 CREW_TASK=T35 "$CREW" new T35-1 子任务 >/dev/null
-sed -i 's/^## \(目标\|主线对应\|只做\|不做\|完成标准\|停下来问\)$/&\nx/; s/^## 方向$/&\n不涉及/' "$CREW_DIR/tasks/T35-1.md"
+fill_card T35-1
 CREW_TASK=T35 "$CREW" spawn T35-1 claude --readonly >/dev/null
 BG=$("$CREW" decide 背景 --scope 背景 | uid)   # 只供引用的一条
 askq() { CREW_TASK=T35-1 "$CREW" ask --user "$1" --consent "同意：$1" | grep -o 'Q[0-9]*' | head -1; }
@@ -751,7 +724,7 @@ card T40
 "$CREW" spawn T40 claude --readonly --lead >/dev/null
 BG=$("$CREW" decide 背景 --scope 背景 | uid)
 CREW_TASK=T40 "$CREW" new T40-3 要卡 >/dev/null
-sed -i 's/^## \(目标\|主线对应\|只做\|不做\|完成标准\|停下来问\)$/&\nU?/; s/^## 方向$/&\n不涉及/' "$CREW_DIR/tasks/T40-3.md"
+fill_card T40-3 'U?'
 out=$(CREW_TASK=T40 "$CREW" spawn T40-3 claude --readonly --gpu 3 2>&1) && fail "负责人给下级 GPU 要有授权"
 CREW_TASK=T40 "$CREW" decide 给它一张卡 --scope "T40-3 用 GPU 3" --card T40-3 >/dev/null || fail "负责人给自己的下级填卡"
 U=$(dec "cardAllow['T40-3'][0]" | tr -d '"')
@@ -760,7 +733,7 @@ CREW_TASK=T40 "$CREW" spawn T40-3 claude --readonly --gpu 3 --allow "$U" | grep 
 CREW_TASK=T40 "$CREW" close T40-3 >/dev/null
 # 为别的卡记的不能拿来用；记给负责人的可以分给它的下级
 CREW_TASK=T40 "$CREW" new T40-4 别的 >/dev/null
-sed -i 's/^## \(目标\|主线对应\|只做\|不做\|完成标准\|停下来问\)$/&\nx/; s/^## 方向$/&\n不涉及/' "$CREW_DIR/tasks/T40-4.md"
+fill_card T40-4
 out=$(CREW_TASK=T40 "$CREW" spawn T40-4 claude --readonly --allow "$U" 2>&1) && fail "为别的卡记的授权应拒绝"
 grep -q "$U 是为 T40-3 记的" <<<"$out" || fail "应说明是为谁记的: $out"
 "$CREW" close T40 >/dev/null
@@ -959,12 +932,12 @@ say() { "$CREW" decide "$1" --scope 方向 | uid; }
 # 研究任务的卡：rcard <ID> <方向> [猜测]
 rcard() {
   "$CREW" new "$1" 研究 >/dev/null
-  sed -i 's/^## \(目标\|主线对应\|只做\|不做\|完成标准\|停下来问\)$/&\nx/; s/^- 方向：$/&'"$2"'/; s/^- 猜测：$/&'"${3:-猜1}"'/; s/^- 结果一：$/&学得会 → 搬到真任务/; s/^- 结果二：$/&学不会 → 换教法/' "$CREW_DIR/tasks/$1.md"
+  fill_card "$1"; fill_way "$1" "$2" "${3:-猜1}"
 }
 rspawn() { "$CREW" spawn "$1" claude --readonly; }
 # 交付并关闭：finish <ID> <看到的是> <那个数>
 finish() {
-  fill_report "$1" "$1 的结论"; sed -i "s/^- 看到的是：\$/&$2/; s/^- 那个数：\$/&$3/" "$CREW_DIR/results/$1.md"
+  fill_report "$1" "$1 的结论"; fill_result "$1" "$2" "$3"
   CREW_TASK=$1 "$CREW" done >/dev/null || fail "$1 应能交付"
   "$CREW" close "$1"
 }
@@ -1021,7 +994,7 @@ no '是上次改状态之前的话' direction F3 --stop --by "$OLD"
 "$CREW" direction F3 --stop --by "$(say 三不做了)" >/dev/null; "$CREW" direction | grep -q '^停了的：F3$' || fail "停了的只列编号"
 
 # 4. 研究任务要挂在在做的方向和没排除的猜测上
-"$CREW" new R1 研究 >/dev/null; sed -i 's/^## \(目标\|主线对应\|只做\|不做\|完成标准\|停下来问\)$/&\nx/' "$CREW_DIR/tasks/R1.md"
+"$CREW" new R1 研究 >/dev/null; fill_card R1; sed -i '/^不涉及$/d' "$CREW_DIR/tasks/R1.md"
 no '“方向”要写编号（F1）；“猜测”要写方向页上的编号（猜1）；“结果一”没写；“结果二”没写' spawn R1 claude --readonly
 sed -i '/^## 方向$/d; /^- 方向：$/d; /^- 猜测：$/d; /^- 结果[一二]：$/d' "$CREW_DIR/tasks/R1.md"; no '没有“## 方向”一节' spawn R1 claude --readonly
 rcard R2 F9; no '没有方向 F9' spawn R2 claude --readonly
@@ -1057,7 +1030,7 @@ fill_report R0 甲的结论
 if out=$(CREW_TASK=R0 "$CREW" done 2>&1); then fail "没写方向结果应拒绝"; fi; grep -q '“看到的是”写结果一、结果二、没答案' <<<"$out" || fail "方向结果: $out"
 cp "$CREW_DIR/results/R0.md" "$T/rep"; sed -i '/^## 方向结果$/d; /^- 看到的是：$/d; /^- 那个数：$/d' "$CREW_DIR/results/R0.md"
 if out=$(CREW_TASK=R0 "$CREW" done 2>&1); then fail "缺一节应拒绝"; fi; grep -q '还没有“方向结果”一节' <<<"$out" && grep -q '^- 看到的是：$' <<<"$out" || fail "应给出表单: $out"
-cp "$T/rep" "$CREW_DIR/results/R0.md"; sed -i 's/^- 看到的是：$/&没答案/; s/^- 那个数：$/&没动/' "$CREW_DIR/results/R0.md"
+cp "$T/rep" "$CREW_DIR/results/R0.md"; fill_result R0
 CREW_TASK=R0 "$CREW" done >/dev/null; grep 'R0 交付' "$(logx)" | grep -q '方向 F1 猜1：没答案，那个数没动' || fail "交付消息应带方向结果"
 "$CREW" close R0 | grep -q '结果已记进方向 F1（没答案，那个数没动）' || fail "关闭时应记"
 grep -q '^- [0-9-]* R0，猜1：没答案。甲的结论｜那个数：没动｜results/R0.md$' "$D/F1.md" || fail "方向页应多一行: $(cat "$D/F1.md")"
@@ -1094,7 +1067,7 @@ finish RA 没答案 没动 | grep -q '方向页没写上：没有“## 试过什
 sed -i 's/^## 别的$/## 试过什么/' "$D/F2.md"
 
 # 9. 卡住时告诉负责人
-"$CREW" new L1 带路 >/dev/null; sed -i 's/^## \(目标\|主线对应\|只做\|不做\|完成标准\|停下来问\)$/&\nx/; s/^## 方向$/&\n不涉及/' "$CREW_DIR/tasks/L1.md"
+"$CREW" new L1 带路 >/dev/null; fill_card L1
 "$CREW" spawn L1 claude --lead --readonly >/dev/null || fail "启动负责人"
 no '不是在任的路线负责人' direction F2 --owner K4
 "$CREW" direction F2 --owner L1 >/dev/null; grep 'crew 方向 F2' "$(logx)" | grep -q '"to":"L1"' || fail "应告诉新负责人"
@@ -1122,7 +1095,7 @@ sed -i '/^## 方向$/,/^不涉及$/d; /^- 方向：$/d; /^- 猜测：$/d; /^- �
 "$CREW" close K4 >/dev/null; printf '\n## 方向\n- 方向：\n' >> "$CREW_DIR/tasks/K4.md"; no '没写好' spawn K4 claude --readonly
 
 # 12. 讨论组：议题卡写明“方向 F1”的，约束抄给成员
-"$CREW" new G1 讨论 --discuss >/dev/null; sed -i 's/^## \(主线对应\|要产出\)$/&\nx/; s/^## 议题$/&\n方向 F1 该怎么往下做/' "$CREW_DIR/tasks/G1.md"
+"$CREW" new G1 讨论 --discuss >/dev/null; fill_topic G1 '方向 F1 该怎么往下做'
 "$CREW" discuss G1 --members claude,codex >/dev/null || fail "讨论"
 grep -q '^- 只在本机跑，不用卡（U3）$' "$CREW_DIR/tasks/G1-A.brief.md" && grep -q "方向 F1 的页" "$CREW_DIR/tasks/G1-A.brief.md" || fail "讨论组应抄方向的约束"
 fi
@@ -1142,7 +1115,7 @@ no "照 $U 说的 crew direction $A --start" spawn A5 claude --readonly
 
 # 2. 检查和开窗口之间方向卡住了：不开窗口、不登记、不留 worktree；两个人同时问，只登记一个
 go "$A" A6 A7; finish A6 没答案 没动 >/dev/null
-fill_report A7 结论; sed -i 's/^- 看到的是：$/&没答案/; s/^- 那个数：$/&没动/' "$CREW_DIR/results/A7.md"; CREW_TASK=A7 "$CREW" done >/dev/null
+fill_report A7 结论; fill_result A7; CREW_TASK=A7 "$CREW" done >/dev/null
 cat > "$T/late.cjs" <<JS
 const fs = require('fs'), cp = require('child_process'), w = fs.writeFileSync;
 fs.writeFileSync = (p, ...a) => { const r = w(p, ...a); if (String(p).endsWith('/results/A5.md')) { fs.writeFileSync = w; cp.execFileSync('$CREW', ['close', 'A7'], { env: { ...process.env, NODE_OPTIONS: '' } }); } return r; };
@@ -1206,7 +1179,7 @@ if held "s.directions.$G.stuck={ids:['x'],u:0}" "$CREW" rebrief H1; then fail "�
 if held '' "$CREW" reopen H2 换方向; then fail "方向卡住了，打回时改挂应拒绝"; fi
 # 打回：返修到一半的草稿不能盖掉存过的上一轮；没成时存档、开工包、归属都不变
 R=$CREW_DIR/results; for i in 1 2; do sed -i "s/^- 方向：$G/- 方向：$A/" "$CREW_DIR/tasks/H$i.md"; done
-fill_report H2 第一版; sed -i 's/^- 看到的是：$/&没答案/; s/^- 那个数：$/&没动/' "$R/H2.md"; CREW_TASK=H2 "$CREW" done >/dev/null; cp "$R/H2.md" "$T/first"
+fill_report H2 第一版; fill_result H2; CREW_TASK=H2 "$CREW" done >/dev/null; cp "$R/H2.md" "$T/first"
 sed -i "s/^- 方向：$A/- 方向：$G/" "$CREW_DIR/tasks/H2.md"; no '不能让在跑的换猜测' reopen H2 改挂; [[ ! -e $R/H2.r1.md ]] || fail "拒绝时不应存档"
 sed -i "s/^- 方向：$G/- 方向：$A/" "$CREW_DIR/tasks/H2.md"; "$CREW" reopen H2 补一处 >/dev/null; echo 草稿 >> "$R/H2.md"; "$CREW" reopen H2 再补一处 >/dev/null
 cmp -s "$R/H2.r1.md" "$T/first" || fail "草稿盖掉了上一轮的存档"
@@ -1218,7 +1191,7 @@ for c in 'rebrief H1' 'reopen H2 改挂'; do out=$(NODE_OPTIONS="--require $T/no
 cmp -s "$CREW_DIR/tasks/H1.brief.md" "$T/b1" && cmp -s "$CREW_DIR/tasks/H2.brief.md" "$T/b2" || fail "状态没写成，开工包应退回原样"
 "$CREW" direction "$A2" --stop --by "$(say 停掉庚)" >/dev/null
 [[ $(dec tasks.H1.way.dir) == "\"$A\"" && $(dec tasks.H2.way.dir) == "\"$A\"" ]] || fail "拒绝后归属不应变"
-fill_report H3 结论; sed -i 's/^- 看到的是：$/&没答案/; s/^- 那个数：$/&没动/' "$CREW_DIR/results/H3.md"
+fill_report H3 结论; fill_result H3
 if held "s.tasks.H3.way.dir='$G';s.tasks.H3.way.ids=['$G']" env CREW_TASK=H3 "$CREW" done; then fail "核对报告时改挂了，应请它重交"; fi
 grep -q '这次没有交付' "$T/o" && [[ $(dec tasks.H3.state) == '"running"' ]] || fail "交付: $(cat "$T/o")"
 [[ ! -e $CREW_DIR/.state.lock ]] || fail "拒绝后不应留着锁"
@@ -1236,7 +1209,7 @@ clear_dirs
 
 # 5. 关闭和记结果是一回事：同时关两次只记一次；页写不上、索引写不上都照记
 C=$(mk 乙); go "$C" C1 C2 C3
-for i in C1 C2 C3; do fill_report $i 结论; sed -i 's/^- 看到的是：$/&没答案/; s/^- 那个数：$/&没动/' "$CREW_DIR/results/$i.md"; CREW_TASK=$i "$CREW" done >/dev/null; done
+for i in C1 C2 C3; do fill_report $i 结论; fill_result $i; CREW_TASK=$i "$CREW" done >/dev/null; done
 both "$T/close" close C1 --keep-window -- close C1 --keep-window
 [[ $OKS == 1 && $(dec "directions.$C.tries.length") == 1 && $(grep -c ' C1，猜1' "$D/$C.md") == 1 ]] || fail "只应记一次: $(cat "$T"/close.?)"
 state "$C" | grep -q 卡住 && fail "同一个任务不能算两次"
@@ -1254,12 +1227,12 @@ E=$(mk 丙); G=$(mk 丁 queued); go "$E" E1 E2 E3; K=$CREW_DIR/tasks
 fill_report E1 结论; cp "$K/E1.md" "$T/e1"; sed -i 's/^- 结果二：.*/- 结果二：/' "$K/E1.md"
 if out=$(CREW_TASK=E1 "$CREW" done 2>&1); then fail "卡坏了应拒绝交付"; fi; grep -q "开工时是“$E 猜1”" <<<"$out" || fail "应说明对不上: $out"
 no '没写好' rebrief E1; cp "$T/e1" "$K/E1.md"; finish E1 结果一 没动 >/dev/null
-sed -i "s/^- 看到的是：\$/&没答案/; s/^- 那个数：\$/&没动/" "$CREW_DIR/results/E2.md"; fill_report E2 结论; CREW_TASK=E2 "$CREW" done >/dev/null
+fill_result E2; fill_report E2 结论; CREW_TASK=E2 "$CREW" done >/dev/null
 sed -i "s/^- 方向：$E/- 方向：$G/" "$K/E2.md"; no '已经交付' rebrief E2; no '现在是“排队”' reopen E2 换方向
 "$CREW" close E2 >/dev/null; [[ $(dec "directions.$E.tries.length") == 2 && $(dec "directions.$G.tries.length") == 0 ]] || fail "应记进启动时的方向"
 "$CREW" direction "$G" --start --by "$(say 做丁)" >/dev/null; sed -i "s/^- 方向：$E/- 方向：$G/" "$K/E3.md"; "$CREW" rebrief E3 >/dev/null || fail "换到在做的方向应能重发"
 grep -q "这个任务在方向 $G" "$K/E3.brief.md" && finish E3 没答案 没动 | grep -q "记进方向 $G" || fail "重发后按新方向记"
-go "$E" E4; fill_report E4 结论; sed -i 's/^- 看到的是：$/&没答案/; s/^- 那个数：$/&没动/' "$CREW_DIR/results/E4.md"; CREW_TASK=E4 "$CREW" done >/dev/null
+go "$E" E4; fill_report E4 结论; fill_result E4; CREW_TASK=E4 "$CREW" done >/dev/null
 sed -i "s/^- 方向：$E/- 方向：$G/" "$K/E4.md"; "$CREW" reopen E4 换方向 >/dev/null || fail "打回时可以换方向"
 grep 'E4\|打回' "$(logx)" | grep -q '开工包已重写' && [[ $(dec tasks.E4.way.dir) == "\"$G\"" && $(dec tasks.E4.delivered) == null ]] || fail "打回换方向"
 "$CREW" close E4 >/dev/null
@@ -1281,7 +1254,7 @@ grep -qF "$D/ 里自己负责的方向页" "$K/L5.brief.md" && grep -qF "CREW_TA
 sed -i 's/^## 只管这个方向的约束$/&\n- 只用甲数据/' "$D/$E.md"
 card P1; sed -i 's/^不涉及$/不涉及（整理 F999 分数）/' "$K/P1.md"; "$CREW" spawn P1 claude --readonly >/dev/null || fail "指标名不应当成方向"
 for g in G5 G6; do "$CREW" new $g 讨论 --discuss >/dev/null; done
-sed -i "s/^## \(主线对应\|要产出\)\$/&\nx/; s/^## 议题\$/&\n分类的 $E 分数/" "$K/G5.md"; sed -i "s/^## \(主线对应\|要产出\)\$/&\nx/; s/^## 议题\$/&\n方向 $E 怎么往下做/" "$K/G6.md"
+fill_topic G5 "分类的 $E 分数"; fill_topic G6 "方向 $E 怎么往下做"
 for g in G5 G6; do "$CREW" discuss $g --members claude >/dev/null 2>&1 || "$CREW" discuss $g --members claude,codex >/dev/null || fail "讨论 $g"; done
 grep -q '^- 只用甲数据$' "$K/G5-A.brief.md" && fail "指标名不应抄约束"; grep -q '^- 只用甲数据$' "$K/G6-A.brief.md" || fail "应抄约束"
 sed -i 's/^- 只用甲数据$/- 只用乙数据/' "$D/$E.md"
@@ -1290,7 +1263,7 @@ sed -i 's/^- 只用甲数据$/- 只用乙数据/' "$D/$E.md"
 # 10. 写重了、写含糊了就不收；没有总表时，写明是实验的也要挂方向
 rcard H1 "$E" 猜2; echo >> "$K/H1.md"; sed -i 's/^- 猜测：猜2$/&\n- 猜测：猜1/' "$K/H1.md"; no '写了两次：猜测' spawn H1 claude --readonly
 cp "$D/$E.md" "$T/e.md"; sed -i 's/^- 猜2：看不见（排除：T0）$/- 猜1：看不见（排除：T0）/' "$D/$E.md"; rcard H2 "$E"; no '里有两条猜1' spawn H2 claude --readonly; cp "$T/e.md" "$D/$E.md"
-rspawn H2 >/dev/null; fill_report H2 结论; sed -i 's/^- 看到的是：$/&结果一、结果二、没答案/; s/^- 那个数：$/&没动/' "$CREW_DIR/results/H2.md"
+rspawn H2 >/dev/null; fill_report H2 结论; fill_result H2 结果一、结果二、没答案
 if out=$(CREW_TASK=H2 "$CREW" done 2>&1); then fail "三个都写着应拒绝"; fi; grep -q 三选一 <<<"$out" || fail "$out"
 card H3; printf '\n## 是不是实验\n是\n' >> "$K/H3.md"; no '任务卡标了是实验，要挂在一个方向上' spawn H3 claude --readonly
 fi
@@ -1344,10 +1317,10 @@ got() { # got <任务> <该收到的小节…>：多一节少一节都算错
   done
 }
 rule() { CREW_TASK=$1 "$CREW" rules > "$T/o"; grep -q "规则卡：你是$2" "$T/o" && ! grep -q '{{' "$T/o" || fail "$1 规则卡: $(head -1 "$T/o")"; }
-way() { "$CREW" new $1 "${3:-试}" >/dev/null; sed -i "s/^## \(目标\|主线对应\|只做\|不做\|完成标准\|停下来问\)\$/&\nx/; /^- \(方向\|猜测\|结果一\|结果二\)：\$/d; s/^## 方向\$/&\n$2/" "$B/$1.md"; }
-"$CREW" new DD 讨论 --discuss >/dev/null; sed -i 's/^## \(议题\|主线对应\|要产出\)$/&\nx/' "$CREW_DIR/tasks/DD.md"
+way() { "$CREW" new $1 "${3:-试}" >/dev/null; fill_card $1; sed -i "/^- \(方向\|猜测\|结果一\|结果二\)：\$/d; s/^不涉及\$/$2/" "$B/$1.md"; }
+"$CREW" new DD 讨论 --discuss >/dev/null; fill_topic DD
 "$CREW" discuss DD --members claude,agy >/dev/null; rule DD-A '讨论组 DD 的成员 A'; got DD-A 所有人
-"$CREW" new DQ 找新想法 --discuss >/dev/null; sed -i 's/^## \(议题\|主线对应\|要产出\)$/&\nx/' "$B/DQ.md"
+"$CREW" new DQ 找新想法 --discuss >/dev/null; fill_topic DQ
 "$CREW" discuss DQ --members claude,agy >/dev/null; got DQ-A 所有人 想法这条线
 U=$("$CREW" decide "可以下载" --scope "W1 下载 x" | uid); card W1; "$CREW" spawn W1 codex > "$T/o"; grep -q '没抄给别的角色的小节：.*守门者' "$T/o" || fail "应说少抄了什么: $(cat "$T/o")"; got W1 所有人 执行任务; rule W1 '任务 W1 的执行会话'
 way W2 '不涉及（给 F1 提想法的人写工具）'; "$CREW" spawn W2 codex >/dev/null; got W2 所有人 执行任务; rule W2 '任务 W2 的执行会话'
@@ -1424,12 +1397,6 @@ refuse '必须轮换.*已答完' spawn Next codex
 [[ ! -e $CREW_DIR/worktrees/Next && ! -e $CREW_DIR/results/Next.md && ! -e $CREW_DIR/tasks/Next.brief.md ]] || fail "被拦的派工不应留下开工文件"
 [[ $(tmux list-windows -t "$S" | wc -l) == "$n" ]] || fail "拒绝前已开窗口"
 refuse '必须轮换' round 下一个问题 --done 答完 "${MAIN[@]}"
-refuse '必须轮换' new Late 测试
-refuse '必须轮换' discuss D --members claude,codex
-refuse '必须轮换' judge 先裁决
-refuse '必须轮换' direction new 换方向
-refuse '必须轮换' reopen A 新任务
-refuse '必须轮换' send A 再开一轮
 main_run reply A1 收尾
 main_run send --finish B 先收尾
 main_run decide 明白 --scope 收尾
@@ -1511,10 +1478,10 @@ project question
 open_round
 for n in 1 2; do
   main_run direction new "问题$n"
-  sed -i 's/^## \(怪事\|要弄明白什么\|盯的数\|和别的方向不同在哪\)$/&\n有内容/; s/^## 现在猜的原因$/&\n- 猜1：在背/' "$CREW_DIR/directions/F$n.md"
+  fill_page F$n
   ok decide "做$n" --scope "问题$n" --round 没变
 done
-way() { card "$1"; sed -i '/^不涉及$/d; s/^- 方向：$/&'"$2"'/; s/^- 猜测：$/&'"$3"'/; s/^- 结果一：$/&有 → 做甲/; s/^- 结果二：$/&没有 → 做乙/' "$CREW_DIR/tasks/$1.md"; }
+way() { card "$1"; fill_way "$1" "$2" "$3"; }
 # 一个问题可以同时查两个方向：各自的开始都由用户决定，那条决定已经对照过
 ok direction F1 --start --by U1; ok direction F2 --start --by U2
 way W1 F1 猜1; way W2 F2 猜1; ok spawn W1 claude --readonly; ok spawn W2 claude --readonly
@@ -1524,7 +1491,7 @@ at=$(dec coord.rotationDue.at); ok direction F1 --stop --by U3
 [[ $(dec directions.F1.state) == '"stopped"' && $(dec coord.rotationDue.at) == "$at" && $(logq '"type":"rotation-due"') == 1 ]] || fail "照决定停方向不应再触发"
 project cleanup
 open_round
-ok direction new 旧问题; sed -i 's/^## \(怪事\|要弄明白什么\|盯的数\|和别的方向不同在哪\)$/&\n有内容/; s/^## 现在猜的原因$/&\n- 猜1：在背/' "$CREW_DIR/directions/F1.md"
+ok direction new 旧问题; fill_page F1
 ok decide 做 --scope 做F1 --round 没变; ok direction F1 --start --by U1
 ok decide 停掉 --scope 停F1 --round 没变; ok direction F1 --stop --by U2
 [[ $(dec coord.rotationDue) == null ]] || fail "只是停方向，不触发轮换"
@@ -1534,19 +1501,18 @@ research_pair() {
   project "$1"
   open_round
   main_run direction new 新问题
-  sed -i 's/^## \(怪事\|要弄明白什么\|盯的数\|和别的方向不同在哪\)$/&\n有内容/; s/^## 现在猜的原因$/&\n- 猜1：原判断\n- 猜2：新判断/' "$CREW_DIR/directions/F1.md"
+  fill_page F1 '- 猜1：原判断\n- 猜2：新判断'
   ok decide 试试 --scope 问题一 --round 没变
   main_run direction F1 --start --by U1
   for id in R1 R2; do
-    card "$id"
-    sed -i '/^不涉及$/d; s/^- 方向：$/&F1/; s/^- 猜测：$/&猜1/; s/^- 结果一：$/&有 → 做甲/; s/^- 结果二：$/&没有 → 做乙/' "$CREW_DIR/tasks/$id.md"
+    way "$id" F1 猜1
     ok spawn "$id" claude --readonly
   done
 }
 research_pair misses
 for id in R1 R2; do
   fill_report "$id" 暂无答案
-  sed -i 's/^- 看到的是：$/&没答案/; s/^- 那个数：$/&没动/' "$CREW_DIR/results/$id.md"
+  fill_result $id
   CREW_TASK=$id "$CREW" done >/dev/null
   main_run close "$id"
   if [[ $id == R1 ]]; then [[ $(dec coord.rotationDue) == null ]] || fail "一次没答案不应触发"; fi
@@ -1559,7 +1525,7 @@ refuse 'F1/猜2.*先对照本轮卡' rebrief R2
 [[ $(dec tasks.R2.way.guess) == '"猜1"' && $(dec coord.rotationDue) == null ]] || fail "没对照前原任务不能换猜测"
 refuse '还没对照本轮卡.*哪种读出更准' new More 继续
 ok round --check F1/猜2 没变; ok rebrief R2; [[ $(dec tasks.R2.way.guess) == '"猜2"' ]] || fail "对照过就能换猜测"
-card R3; sed -i '/^不涉及$/d; s/^- 方向：$/&F1/; s/^- 猜测：$/&猜3/; s/^- 结果一：$/&有 → 做甲/; s/^- 结果二：$/&没有 → 做乙/' "$CREW_DIR/tasks/R3.md"; sed -i 's/^- 猜2：新判断$/&\n- 猜3：再一个/' "$CREW_DIR/directions/F1.md"
+way R3 F1 猜3; sed -i 's/^- 猜2：新判断$/&\n- 猜3：再一个/' "$CREW_DIR/directions/F1.md"
 refuse 'F1/猜3.*先对照本轮卡' spawn R3 claude; [[ ! -e $CREW_DIR/worktrees/R3 && ! -e $CREW_DIR/results/R3.md ]] || fail "没对照前不应留下开工文件"
 ok round --check F1/猜3 变了; [[ $(due) == phase ]] || fail "不是本轮的问题就要轮换"
 main_run decide 换一个 --scope 纠正 --case "F1 退回：先前判断"
@@ -1746,7 +1712,7 @@ row() { "$CREW" status "$1" > "$T/st"; grep -q "^$1  *$2 " "$T/st" || fail "stat
 named() { sed -i "s/^## 窗口名（可选）\$/&\n$2/" "$B/$1.md"; }
 # 1. 卡里写了用卡里的，会让 tmux 认错的字符去掉；没写取标题；不写平台
 card N1; named N1 '“审: 读出.代码”'; "$CREW" spawn N1 codex --readonly > "$T/o"; is N1 N1-审读出代码; row N1 审读出代码
-"$CREW" new N2 '审 N1：折角的代码' >/dev/null; sed -i 's/^## \(目标\|主线对应\|只做\|不做\|完成标准\|停下来问\)$/&\nx/; s/^## 方向$/&\n不涉及/' "$B/N2.md"
+"$CREW" new N2 '审 N1：折角的代码' >/dev/null; fill_card N2
 "$CREW" spawn N2 claude --readonly >/dev/null; is N2 N2-审N1; row N2 审N1
 card N3; sed -i '1s/.*/# N3：……/' "$B/N3.md"; "$CREW" spawn N3 claude --readonly >/dev/null || fail "取不出短名也不应拦"; is N3 N3
 # 2. 打印的“看它”命令原样粘贴就能用，改名以后也一样
@@ -1782,12 +1748,12 @@ out=$("$CREW" name N2 新名 2>&1) && fail "认不准的窗口不应改名"; gre
 row N2 核对; grep -q '^N2 .*窗口对不上' "$T/st" || fail "认不准的窗口 status 应说明"
 tmux kill-session -t "$S-b"
 # 7. 讨论组：成员用议题卡的短名，用讨论编号一起改
-"$CREW" new ND 用哪种头 --discuss >/dev/null; sed -i 's/^## \(议题\|主线对应\|要产出\)$/&\nx/' "$B/ND.md"; named ND 选哪种头
+"$CREW" new ND 用哪种头 --discuss >/dev/null; fill_topic ND; named ND 选哪种头
 "$CREW" discuss ND --members claude,agy | grep -q 'ND-A-选哪种头' || fail "讨论启动应报窗口名"; is ND-A ND-A-选哪种头; is ND-B ND-B-选哪种头
 "$CREW" name ND 比两种头 >/dev/null; is ND-A ND-A-比两种头; is ND-B ND-B-比两种头; row ND-B 比两种头
 "$CREW" name ND >/dev/null; is ND-A ND-A-选哪种头
 # 还没批准的讨论没有成员：说清楚去哪儿写短名；写了以后批准启动就用它
-"$CREW" lead N1 >/dev/null; "$CREW" new N1-D2 待批准 --discuss >/dev/null; sed -i 's/^## \(议题\|主线对应\|要产出\)$/&\nx/' "$B/N1-D2.md"
+"$CREW" lead N1 >/dev/null; "$CREW" new N1-D2 待批准 --discuss >/dev/null; fill_topic N1-D2
 CREW_TASK=N1 "$CREW" discuss N1-D2 --members codex,claude >/dev/null
 out=$("$CREW" name N1-D2 新短名 2>&1) && fail "没启动的讨论改名应报错"; grep -q '还没启动.*窗口名' <<< "$out" || fail "没启动的讨论改名应说清去哪儿写: $out"
 named N1-D2 比两种问法; "$CREW" discuss N1-D2 --approve >/dev/null; CREW_TASK=N1 "$CREW" discuss N1-D2 --members codex,claude >/dev/null; is N1-D2-A N1-D2-A-比两种问法

@@ -1,0 +1,46 @@
+# 被各自测 source，不单独运行：先隔离 tmux 和 HOME，再给出临时目录 $T、会话名 $S、被测命令 $CREW 和共用的小函数。
+# 只要一个项目的自测接着调用 setup：仓库 $T/repo、协调窗格 $P（cat 代替 agent）、协作目录 $CREW_DIR。
+set -euo pipefail
+PKG=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+CREW=$PKG/bin/crew
+source "$PKG/test/tmux-isolate.sh"
+export CREW_TEST_CLI=1
+T=$(mktemp -d "${TMPDIR:-/tmp}/crew-test.XXXXXX")
+S=crew-test-$$
+cleanup() { for s in "$S" "$S-b"; do tmux kill-session -t "=$s" 2>/dev/null || true; done; rm -rf "$T" "$TMUX_TMPDIR" "$TEST_HOME"; }
+trap cleanup EXIT
+fail() { echo "FAIL: $*"; exit 1; }
+
+# new_repo <目录>：main 分支上一个提交
+new_repo() {
+  git init -q "$1"; git -C "$1" checkout -q -b main
+  echo a > "$1/f.txt"; git -C "$1" add f.txt
+  git -C "$1" -c user.name=t -c user.email=t@t commit -qm init
+}
+# open_coord <会话名> <目录>：开协调窗口，窗格号放进 P
+open_coord() {
+  tmux -f /dev/null new-session -d -s "$1" -n coord -c "$2" cat
+  own_tmux "$1"
+  P=$(tmux display -p -t "$1:coord" '#{pane_id}')
+}
+setup() {
+  new_repo "$T/repo"; open_coord "$S" "$T"
+  TMUX_PANE=$P "$CREW" init "$T/crew" --repo "$T/repo" --agent other > "$T/init.out"
+  export CREW_DIR=$T/crew
+  fill_project
+}
+
+# 填模板里的必填小节。模板的小节改名时只改这里
+# fill_project [硬约束]
+fill_project() { sed -i "s/^## 用户硬约束与已否定方案\$/&\n${1:-无}/; s/^## 已作废，不要作为依据\$/&\n无/" "$CREW_DIR/PROJECT.md"; }
+# fill_card <ID> [内容]：方向填“不涉及”；要挂方向的再用 fill_way <ID> <方向> <猜测>
+fill_card() { sed -i "s/^## \(目标\|主线对应\|只做\|不做\|完成标准\|停下来问\)\$/&\n${2:-x}/; s/^## 方向\$/&\n不涉及/" "$CREW_DIR/tasks/$1.md"; }
+fill_way() { sed -i "/^不涉及\$/d; s/^- 方向：\$/&$2/; s/^- 猜测：\$/&$3/; s/^- 结果一：\$/&有 → 做甲/; s/^- 结果二：\$/&没有 → 做乙/" "$CREW_DIR/tasks/$1.md"; }
+# fill_topic <ID> [议题]：讨论题
+fill_topic() { sed -i "s/^## 议题\$/&\n${2:-x}/; s/^## \(主线对应\|要产出\)\$/&\nx/" "$CREW_DIR/tasks/$1.md"; }
+fill_report() { sed -i "s/^## \(结论\|覆盖与未覆盖\|改动位置\|证据\|决定归属\|自查\)\$/&\n$2/" "$CREW_DIR/results/$1.md"; }
+# fill_result <ID> [看到的是] [那个数]：报告里的“方向结果”
+fill_result() { sed -i "s/^- 看到的是：\$/&${2:-没答案}/; s/^- 那个数：\$/&${3:-没动}/" "$CREW_DIR/results/$1.md"; }
+# fill_page <方向> [猜测]
+fill_page() { sed -i "s/^## \(怪事\|要弄明白什么\|盯的数\|和别的方向不同在哪\)\$/&\n有内容/; s/^## 现在猜的原因\$/&\n${2:-- 猜1：在背}/" "$CREW_DIR/directions/$1.md"; }
+card() { "$CREW" new "$1" 测试 >/dev/null; fill_card "$1"; }

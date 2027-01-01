@@ -8,7 +8,8 @@ L=$(mktemp -d "${TMPDIR:-/tmp}/crew-run.XXXXXX")
 trap 'rm -rf "$L" "$TEST_HOME"' EXIT
 names=(); pids=()
 start() { local n=$1; shift; timeout 300 "$@" > "$L/$n" 2>&1 & names+=("$n"); pids+=($!); }
-for p in basic discuss question subdiscuss levels numbers grants archive direction direction2 direction3 direction4 rules roles coord coordgate names send; do start "mechanics-$p" "$D/mechanics.sh" "$p"; done
+parts=$("$D/mechanics.sh" --list); [[ -n $parts ]] || { echo "mechanics.sh 没列出任何一段"; exit 1; }
+for p in $parts; do start "mechanics-$p" "$D/mechanics.sh" "$p"; done
 start table "$D/table.sh"
 start kinds "$D/kinds.sh"
 start home-isolate "$D/home-isolate.sh"

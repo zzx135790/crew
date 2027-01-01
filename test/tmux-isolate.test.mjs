@@ -35,6 +35,6 @@ test('会起 tmux 的自测都先隔离', () => {
   for (const f of fs.readdirSync(here).filter((x) => x.endsWith('.sh'))) {
     const s = fs.readFileSync(path.join(here, f), 'utf8');
     const at = s.search(/^\s*tmux .*new-session/m);
-    if (at >= 0) assert.ok(s.slice(0, at).includes('/tmux-isolate.sh"'), f);
+    if (at >= 0) assert.match(s.slice(0, at), /\/(tmux-isolate|setup)\.sh"/, f);
   }
 });

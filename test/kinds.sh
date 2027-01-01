@@ -1,25 +1,9 @@
 #!/usr/bin/env bash
 # 派工要写任务类型：缺类型、错类型、按默认补齐、偏离要理由、审查换平台、旧数据兼容、报错里的命令能照抄、讨论组的 Codex 档位。cat 代替 agent，只用临时的 tmux 服务。
 # 用法：test/kinds.sh；SHOW=1 时把几段实际输出也打出来
-set -euo pipefail
-CREW="$(cd "$(dirname "$0")/.." && pwd)/bin/crew"
-source "$(dirname "${BASH_SOURCE[0]}")/tmux-isolate.sh"
-T=$(mktemp -d "${TMPDIR:-/tmp}/crew-kinds.XXXXXX")
-S="crew-kinds-$$"
-cleanup() { tmux kill-session -t "=$S" 2>/dev/null || true; rm -rf "$T" "$TMUX_TMPDIR" "$TEST_HOME"; }
-trap cleanup EXIT
-fail() { echo "FAIL: $*"; exit 1; }
-export CREW_TEST_CLI=1
-git init -q "$T/repo"; git -C "$T/repo" checkout -q -b main
-echo a > "$T/repo/f.txt"; git -C "$T/repo" add f.txt; git -C "$T/repo" -c user.name=t -c user.email=t@t commit -qm init
-tmux -f /dev/null new-session -d -s "$S" -n coord -c "$T" cat
-own_tmux "$S"
-P=$(tmux display -p -t "$S:coord" '#{pane_id}')
-TMUX_PANE=$P "$CREW" init "$T/crew" --repo "$T/repo" --agent other >/dev/null
-export CREW_DIR=$T/crew
-sed -i 's/^## 用户硬约束与已否定方案$/&\n无/; s/^## 已作废，不要作为依据$/&\n无/' "$CREW_DIR/PROJECT.md"
+source "$(dirname "$0")/setup.sh"
+setup
 
-card() { "$CREW" new "$1" 测试 >/dev/null; sed -i 's/^## \(目标\|主线对应\|只做\|不做\|完成标准\|停下来问\)$/&\nx/; s/^## 方向$/&\n不涉及/' "$CREW_DIR/tasks/$1.md"; }
 get() { node -e 'const s=require(process.argv[1]); console.log(JSON.stringify(process.argv[2].split(".").reduce((x,k)=>x?.[k],s.tasks)??null))' "$CREW_DIR/crew.json" "$1"; }
 show() { [[ -z ${SHOW:-} ]] || { echo "\$ crew $*"; cat "$T/o"; echo; }; }
 ok() { "$CREW" "$@" > "$T/o" 2>&1 || fail "$* 应放行: $(cat "$T/o")"; show "$@"; }

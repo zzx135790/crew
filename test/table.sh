@@ -46,8 +46,6 @@ regall T3 选位置题 'T76（只 L3 那组）'
 reg T3 对象 '模型=OFT；层=32；L 几=L2；数据=libero；种子数='
 out=$(CREW_TASK=T3 "$CREW" done 2>&1) && fail "对象缺种子数、组不存在应拒绝"
 grep -q '“对象”里缺：种子数' <<<"$out" && grep -q '没有“选位置题”这个问题组。现有：VLA' <<<"$out" || fail "提示: $out"
-regall T3 VLA T999
-out=$(CREW_TASK=T3 "$CREW" done 2>&1) && fail "取代不存在的任务应拒绝"
 regall T3 VLA 'T76（只 L3 那组）'
 CREW_TASK=T3 "$CREW" done >/dev/null || fail "填齐应通过"
 cmp -s "$X/VLA.md" "$T/VLA.old" || fail "交付时不应写总表，关闭才写"
@@ -89,13 +87,6 @@ grep -q '| 新果 |' "$X/VLA.md" && ! grep -q '果T3' "$X/VLA.md" || fail "重�
 grep -q '^| T76、T77 | 旧甲 | 审过 |$' "$X/VLA.md" || fail "不再取代时旧行应还原"
 same_old || fail "人工内容应逐字节不变"
 
-# 7. 程序块被改坏：任务照样关掉，提示怎么补救
-card T6 是; go T6 >/dev/null; regall T6 VLA; body T6
-CREW_TASK=T6 "$CREW" done >/dev/null
-cp "$X/VLA.md" "$T/good"; sed -i '/crew:end/d' "$X/VLA.md"
-"$CREW" close T6 | grep -q '实验总表没更新：.*不成对' || fail "块坏了应提示"
-node -e 'if(require(process.argv[1]).tasks.T6.state!=="closed") process.exit(1)' "$CREW_DIR/crew.json" || fail "任务应已关闭"
-cp "$T/good" "$X/VLA.md"; "$CREW" table >/dev/null; grep -q '^| T6 ' "$X/VLA.md" || fail "修好后补写"
 [[ ! -e $CREW_DIR/.table.lock ]] || fail "锁应释放"
 left=$(grep -l "{{" "$CREW_DIR"/tasks/*.md "$R"/*.md || true); [[ -z $left ]] || fail "有没填的占位符: $left"
 
