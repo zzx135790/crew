@@ -10,7 +10,7 @@ CREW="$(cd "$(dirname "$0")/.." && pwd)/bin/crew"
 source "$(dirname "${BASH_SOURCE[0]}")/tmux-isolate.sh"
 T=$(mktemp -d "${TMPDIR:-/tmp}/crew-mech.XXXXXX")
 S="crew-mech-$$"
-cleanup() { for s in "$S" "$S-b"; do tmux kill-session -t "=$s" 2>/dev/null || true; done; rm -rf "$T" "$TMUX_TMPDIR"; }
+cleanup() { for s in "$S" "$S-b"; do tmux kill-session -t "=$s" 2>/dev/null || true; done; rm -rf "$T" "$TMUX_TMPDIR" "$TEST_HOME"; }
 trap cleanup EXIT
 fail() { echo "FAIL: $*"; exit 1; }
 export CREW_TEST_CLI=1

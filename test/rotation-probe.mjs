@@ -13,7 +13,11 @@ const bin = fileURLToPath(new URL('../bin/crew', import.meta.url));
 const tmp = fs.mkdtempSync('/tmp/crew-handoff-');
 const dir = path.join(tmp, 'data');
 const repo = path.join(tmp, 'repo');
-const env = { ...process.env, TMUX_TMPDIR: tmp, CREW_TEST_CLI: '1' };
+const home = path.join(tmp, 'home');
+fs.mkdirSync(path.join(home, '.config'), { recursive: true });
+fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
+fs.mkdirSync(path.join(home, '.codex'), { recursive: true });
+const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: path.join(home, '.config'), CLAUDE_CONFIG_DIR: path.join(home, '.claude'), CODEX_HOME: path.join(home, '.codex'), TMUX_TMPDIR: tmp, CREW_TEST_CLI: '1' };
 for (const k of ['TMUX', 'TMUX_PANE', 'CREW_TASK', 'CREW_DIR', 'CREW_INSTANCE', 'CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID', 'ANTIGRAVITY_CONVERSATION_ID']) delete env[k];
 const run = (cmd, args, vars = {}) => execFileSync(cmd, args, {
   cwd: tmp, env: { ...env, ...vars }, encoding: 'utf8', timeout: 20000, stdio: 'pipe',
