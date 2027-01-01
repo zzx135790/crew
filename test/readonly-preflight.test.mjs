@@ -107,3 +107,42 @@ test('普通只读说明中的讨论卡规则不会被识别为字面输出路�
   assert.match(warning, /自己发起.*卡号以 T6-D 开头并接数字的讨论卡/);
   assert.doesNotMatch(warning, /tasks\/T6-D/);
 });
+
+const S1 = '新文字能不能再被理解成……；有没有和同一输出里的其他句子、`SKILL.md`、`references/coord-rotate.md`、接班消息互相矛盾。';
+const S2 = '讨论组的 Codex 成员没写型号或档位时补成 gpt-6.3-astra/max，实际传给平台的和记录的一致';
+
+test('名词用法的“输出”不算写入动作', () => {
+  for (const text of [
+    S1,
+    '核对上一条输出中的提示和 `SKILL.md` 是否一致',
+    '确认它和命令的输出、`references/coord-rotate.md` 不矛盾',
+  ]) assert.deepEqual(readonlyOutputConflicts({ '只做': text }, policy()), [], text);
+});
+
+test('“没写”的条件和型号/档位不算写入路径', () => {
+  for (const text of [
+    S2,
+    '没写档位的成员补成 claude-opus-5-6/high',
+    '生成的成员表里型号用 opus/xhigh',
+    '没有写说明时沿用 `SKILL.md` 里的默认',
+  ]) assert.deepEqual(readonlyOutputConflicts({ '只做': text }, policy()), [], text);
+});
+
+test('同形但确实要求写别处文件的仍提示', () => {
+  for (const [text, expected] of [
+    ['把同一输出里的句子写到 `docs/a.md`', ['docs/a.md']],
+    ['把结果输出到 `docs/b.md`', ['docs/b.md']],
+    ['输出中文说明到 `docs/c.md`', ['docs/c.md']],
+    ['在本次提交里更新 `lib/x.mjs`', ['lib/x.mjs']],
+    ['需要输出内容清单 `docs/d.md`', ['docs/d.md']],
+    ['没写过的章节写到 `docs/e.md`', ['docs/e.md']],
+    ['补齐没写的 `docs/f.md`', ['docs/f.md']],
+    ['还没创建 `docs/g.md` 时补上', ['docs/g.md']],
+    ['没写说明时补上 `docs/h.md`', ['docs/h.md']],
+    ['没写说明时补上 docs/i.md', ['docs/i.md']],
+    ['输出里程碑清单 `docs/j.md`', ['docs/j.md']],
+    ['更新 gpt/notes.md', ['gpt/notes.md']],
+    ['结果写到 opus/summary', ['opus/summary']],
+    ['结果写到 docs/max', ['docs/max']],
+  ]) assert.deepEqual(readonlyOutputConflicts({ '只做': text }, policy()), expected, text);
+});
