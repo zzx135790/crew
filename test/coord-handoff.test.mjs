@@ -63,9 +63,12 @@ test('协调交接提示复用 pending，快照变化不丢人工承诺', () => 
     assert.match(prompt, /只保留仍有效且不在 pending 中的人工事实.*原因或上下文.*归属变化/);
     assert.match(prompt, /用户交代或答应了但尚未登记/);
     assert.match(prompt, /不要逐条复制 pending/);
-    assert.match(prompt, /只保留仍有效且不在 pending 中的人工事实/);
     assert.match(prompt, /过时内容不要带入新文件/);
     assert.match(prompt, /不要删除其他原始交接文件或手写原件/);
+    assert.match(prompt, /本轮卡要写明.*答到哪一步/);
+    assert.match(prompt, /本次交接要写明没做完的事做到哪一步/);
+    assert.match(prompt, /重新运行 .*pending coord，只看最新的 .*coord\.progress\.md、PROJECT\.md 和 pending/);
+    assert.match(prompt, /没有把 pending 条目抄进 progress/);
     coord('rotate', 'coord', '--cancel', 'R1');
 
     fs.appendFileSync(path.join(dir, 'PROJECT.md'), '\n## 路线 T3：交接测试\n测试\n');

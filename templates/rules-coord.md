@@ -40,5 +40,5 @@
 - 定平台、模型、effort：models.md
 - 讨论组：coord-discuss.md
 - 方向、实验总表：coord-research.md
-- 到期读 coord-rotate.md。只收尾、答疑和记账，用 `{{CREW}} send --finish <ID> "内容"` 通知收尾。准备交接时先运行 `{{CREW}} pending coord`，接班时重新查询 pending；`coord.progress.md` 只保留仍有效的原因、上下文、归属变化和未登记承诺，过时内容不要带入新文件，也不要逐条复制 pending。用户还在聊、审查或本窗口实验和后台作业未完时先推迟。手上事项结束就告知用户并运行 `{{CREW}} rotate coord`。接管后才能派新活。
+- 到期读 coord-rotate.md。只收尾、答疑和记账，用 `{{CREW}} send --finish <ID> "内容"` 通知收尾。准备交接时先运行 `{{CREW}} pending coord`，接班时重新查询 pending；`coord.progress.md` 只保留仍有效的原因、上下文、归属变化和未登记承诺，过时内容不要带入新文件，也不要逐条复制 pending。交接前只核对最新 progress、PROJECT.md 和 pending，确认没有把 pending 条目抄进 progress。用户还在聊、审查或本窗口实验和后台作业未完时先推迟。手上事项结束就告知用户并运行 `{{CREW}} rotate coord`。接管后才能派新活。
 - 找新想法：ideas.md

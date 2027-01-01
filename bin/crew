@@ -1763,14 +1763,15 @@ function rotateCoord(op, key, extra) {
     if (!made) { const r = st.coord.rotation || readState(dir).coord.rotation; console.log(`${r.key} ${coordPhases[r.phase]}，未重复发起`); return; }
     log(dir, { type: 'rotation', id: 'coord', by: 'coord', key: made, action: 'request' });
     const handoff = st.coord.rotationDue?.kind === 'rethink'
-      ? '独立重评的原始证据位置、已排除方案和未决问题，不要把旧会话倾向写成接班结论'
-      : '没做完的事做到哪一步';
+      ? '本次交接要列出独立重评的原始证据位置、已排除方案和未决问题，不要把旧会话倾向写成接班结论'
+      : '本次交接要写明没做完的事做到哪一步';
     const r = st.coord.round;
-    const card = r ? `本轮卡（${roundLine(r)}${r.answer ? `｜答案：${r.answer}` : ''}）答到哪一步；` : '';
+    const card = r ? `本轮卡要写明${roundLine(r)}${r.answer ? `｜答案：${r.answer}` : ''}答到哪一步` : '';
+    const stage = [card, handoff].filter(Boolean).join('；');
     console.log(`${made} 已登记。新会话只看得到文件，所以依次做完：
 1. 用户说过、还没记账的决定，用 decide 逐字补记。项目页、任务卡、你带的方向页里过时的现状改对。
-2. 先运行 ${crew} pending coord。接班时重新查询 pending，按最新状态核对已登记 A/Q/J、待审交付、待批讨论和方向。覆盖写 ${file}（1–${COORD_LINES} 行），只保留仍有效且不在 pending 中的人工事实，例如每个在跑的任务在等什么、已登记事项的原因或上下文、最近的归属变化、用户最近纠正过什么并附 U 编号、用户交代或答应了但尚未登记的事项；过时内容不要带入新文件。不要逐条复制 pending，避免另存第二本台账；不要删除其他原始交接文件或手写原件。${card}${handoff}。只写事实，不写下一轮该做什么：接手的会先看主线（crew mainline），自己选问题。你的建议另写进 ${coordSuggest(dir)}，没有就不写；它选完才会看到。
-3. 自己核对：只看这份文件和项目页，能不能接着干。没有后台作业，用户也没有谈到一半的事，就跟用户说一声要换新会话，运行 ${crew} rotate coord --ready ${made}，然后马上结束本轮。
+2. 先运行 ${crew} pending coord。接班时重新查询 pending，按最新状态核对已登记 A/Q/J、待审交付、待批讨论和方向。覆盖写 ${file}（1–${COORD_LINES} 行），只保留仍有效且不在 pending 中的人工事实，例如每个在跑的任务在等什么、已登记事项的原因或上下文、最近的归属变化、用户最近纠正过什么并附 U 编号、用户交代或答应了但尚未登记的事项；过时内容不要带入新文件。${stage}。不要逐条复制 pending，避免另存第二本台账；不要删除其他原始交接文件或手写原件。只写事实，不写下一轮该做什么：接手的会先看主线（crew mainline），自己选问题。你的建议另写进 ${coordSuggest(dir)}，没有就不写；它选完才会看到。
+3. 自己核对：重新运行 ${crew} pending coord，只看最新的 ${file}、PROJECT.md 和 pending，确认 progress 只保留仍有效的人工事实，没有把 pending 条目抄进 progress。能接着干且没有后台作业或谈到一半的用户事项时，就跟用户说一声要换新会话，运行 ${crew} rotate coord --ready ${made}，然后马上结束本轮。
 先不换了：${crew} rotate coord --cancel ${made}`);
     return;
   }
