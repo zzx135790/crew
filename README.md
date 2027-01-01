@@ -129,6 +129,9 @@ flowchart TD
 ```
 
 - **断点接续与角色升降**：`crew close` 只收掉任务 pane（同窗其他 pane 不受影响）并记录恢复命令；之后再次 `crew spawn <ID>` 会沿用原 worktree 和报告接着做。讨论成熟的任务可用 `crew lead <ID>` 原地升为路线负责人（`--off` 撤销，下级转回协调会话）。
+- **前后依赖**：`crew new T2 … --needs T1`，T1 没有记为已完成之前派不出 T2。T1 中止了也不会自动放行，要接续它，或写明理由去掉这条前置。依赖绕成一圈会被拒绝。
+- **每次启动分得开**：同一个任务接续后编号不变、实例编号换新；上一次的会话还开着，它发来的命令会被拒绝。
+- **取代关系**：`crew relate T9 add supersedes T3 --scope "…"` 只记关系，T3 的报告和证据原样留着，两头都查得到。
 - **依据变更提醒**：开工后若 `PROJECT.md` 相关小节或任务卡被修改，交付通知和 `crew status` 会醒目标注。
 
 ### 2. 多模型盲评讨论组
@@ -168,6 +171,16 @@ crew discuss D1 --members codex:gpt-6.3-astra/max,claude:opus/high,agy:gemini-4-
 
 - 各轮发言保存在 `<协作目录>/discussions/D1/`；想追问某个观点可直接切去对应成员窗口。
 - 讨论组只出建议、不替你拍板，总结中单独列出“需要用户决定的问题”。
+
+### 3. 断了以后怎么接上
+
+不需要常驻进程。每条 crew 命令开头先看上一条有没有写完，没写完就补齐。
+
+- **状态、事件、通知一起写。** 一次操作改的任务状态、日志、账本和待发通知算一次提交。进程在中间任何一步被杀，要么全没发生，要么下一条命令补完，不会只成一半。
+- **启动到一半**：下一条命令去找那个窗口，开了就认回来，没开就撤掉占位，不会重开一个。
+- **消息打到一半**：终端里的输入没法做到“确认收到才算数”。断在打字那一下的消息记为“不知道送到没有”，不自动重发；去窗口看过以后用 `crew send --resolve` 写明看到什么，再决定销掉还是重打。
+- **有人手工改过账本**：`crew status` 会报，`crew decide --check` 列出两边各写了什么；对不上的那条在弄清之前不能当授权用。
+- **`crew status` 的“要处置”** 把上面这些异常和怎么处置列在一起；程序可以读 `crew status --json` 的 `alerts`。
 
 ---
 
@@ -233,17 +246,20 @@ crew discuss D1 --members codex:gpt-6.3-astra/max,claude:opus/high,agy:gemini-4-
 | 命令 | 作用 |
 |---|---|
 | `crew init <协作目录> [--pane %编号] [--repo 仓库] [--base 分支] [--ledger 文件,…]` | 在当前 tmux 窗口登记协调会话；`--ledger` 登记外部决定记录供 `done` 核对原话 |
-| `crew new <ID> <标题> [--discuss]` * | 按模板新建任务卡（`--discuss` 为讨论组议题卡） |
+| `crew new <ID> <标题> [--needs T1,…] [--discuss]` * | 按模板新建任务卡并登记；`--needs` 写前置任务，没完成不让派；`--discuss` 为讨论组议题卡 |
+| `crew relate <ID> add\|remove needs\|supersedes <另一个ID> [--scope "取代哪部分"] [--reason "…"]` * | 增减前置，或记下谁取代了谁 |
 | `crew spawn <ID> <claude\|codex\|agy> --kind 类型 [--why 理由] [--of 被审任务] [--readonly \| --dir 目录] [--gpu 0,1] [--allow U3,…] [--model 模型] [--effort 级别] [--lead \| --judge]` * | 校验任务卡、准备 worktree 并在新窗口启动子会话；`--kind` 新派必写，没写的型号和档位按类型补，和默认不同要写 `--why`，审查用 `--of` 指明审谁（`T5-rev` 这样的编号会自动认）；`--allow` 指定携带的账本授权（未写时自动带 `decide --card` 绑定的条目，负责人给下级分 GPU 必写）；`--lead` 设为负责人；`--judge`（仅协调者配合 `--readonly`）设为守门者 |
 | `crew mainline` | 看主线：目标、待答问题、用户最近的原话、前几轮各推进了什么 |
 | `crew round "问题" --done "怎样算答完" --for 问1 --then "答完后会怎样"` / `--answered "答案" --moved "推进了什么"` / `--check U3 没变\|变了\|重评` | 写、答完、对照本轮卡；不带参数只看 |
-| `crew decide --self "批了什么" --scope "量、时长、位置；推进哪个问题"` | 主会话自己批资源并记账，标明不是用户原话 |
+| `crew decide --self "批了什么" --scope "量、时长、位置；推进哪个问题" [--under U3]` | 主会话自己批资源并记账，标明不是用户原话；`--under` 写依据用户哪条委托，连同范围一起发给执行者，委托收回后一起失效 |
+| `crew decide --check [--json]` / `--reindex U3 --from ledger\|state --expect 摘要` | 账本和 `crew.json` 逐条核对；看清哪边对以后补另一边（补只有协调会话能用） |
+| `crew method [<技能目录>\|内置 --by U3]` | 看或换研究方法由谁提供，默认是内置的方向规则（约定见 `references/method.md`） |
 | `crew lead <ID> [--off]` | 将任务升为路线负责人，或撤销（下级与待批申请转回协调会话） |
 | `crew rotate coord [--due phase\|rethink]` / `crew rotate <ID>` * | 协调会话自轮换，或保留任务在原 pane 轮换子会话（含 `--ready / --switch / --sleep / --accept / --cancel`） |
 | `crew rebrief <ID>` * | 按最新规则重写运行中任务的开工包，并通知其重读 |
 | `crew name <ID> [短名]` * | 改窗口名里的短名（窗口叫“任务号-短名”，2 到 6 个汉字，说它在做什么）；不写短名就按任务卡的“窗口名”或标题重取。任务自己也能改自己的，讨论组编号则全体成员一起改 |
 | `crew reopen <ID> <原因>` * | 打回交付，保存旧报告并将原因发回原窗口 |
-| `crew close <ID> [--keep-window] [--archive]` * | 关闭任务 pane、记录恢复命令、归档结论到 `results/INDEX.md`；`--archive` 将已结束路线从 `PROJECT.md` 移入 `history/routes.md` |
+| `crew close <ID> [--result completed\|aborted] [--reason "…"] [--keep-window] [--archive]` * | 关闭任务 pane、记录恢复命令、归档结论到 `results/INDEX.md`；交付过的记为已完成，没交付的记为已中止；`--result` 也用来补记旧版关的任务；`--archive` 将已结束路线从 `PROJECT.md` 移入 `history/routes.md` |
 | `crew discuss <ID> --members 平台[:模型[/effort]],… [--rounds 2]` | 启动多模型讨论组；Codex 成员没写的型号和档位按分工表补 |
 | `crew discuss <ID> --approve \| --reject <原因> \| --escalate <原因>` * | 批准、驳回下级的讨论组申请，或上报给协调会话 |
 | `crew discuss <ID> --more <本轮要求>` | 给讨论加一轮（上限 5 轮，完结后重写总结）；“先定问法”讨论首次调用用于下发定好的问法并继续走 2 轮 |
@@ -264,13 +280,15 @@ crew discuss D1 --members codex:gpt-6.3-astra/max,claude:opus/high,agy:gemini-4-
 
 | 命令 | 作用 |
 |---|---|
-| `crew status [<ID> \| --all]` | 全局总览：待用户决定的问题（置顶）、项目页与总表提醒、方向、没关闭的任务（带窗口短名）与讨论组、窗口状态、积压消息、轮换建议。`--all` 连已关闭的一起列；给编号只看那一个（讨论连成员一起），已关闭的带恢复命令 |
+| `crew status [<ID> \| --all]` | 全局总览：待用户决定的问题（置顶）、项目页与总表提醒、方向、没关闭的任务（带窗口短名）与讨论组、窗口状态、积压消息、轮换建议；“要处置”和“下一步”各一行。`--all` 连已关闭的一起列；`--json` 给程序读（`references/interface.md`）；给编号只看那一个（讨论连成员一起），已关闭的带恢复命令 |
+| `crew log [<ID>] [--type …] [--after 编号] [--json \| --export 新文件]` / `--check` | 历史事件：看、筛、分批取、导出；`--check` 查断号和坏行 |
 | `crew pending [ID]` | 查看当前身份或指定任务未处理的提问 `A`、用户问题 `Q`、交付、讨论审批、裁决 `J` 与方向 |
 | `crew ask --user <问题> [--consent <同意句>]` | 登记需用户拍板的问题 `Q1…`（`crew status` 置顶），可附写全范围的同意句 |
-| `crew decide <用户原话> --scope <范围> [--for Q1,…] [--no] [--card <ID>] [--case "F1 退回：内容"] [--round 没变\|变了\|重评]` | 将用户原话逐字记入 `DECISIONS.md`（`U1…`）；`--for` 答复问题并通知提问者；`--no` 记不同意/暂缓；`--card` 将未启动任务卡中的 `U?` 填为该编号；`--case` 将用户评价记入方向页或 `cases.md`；`--round` 是主会话对照本轮卡的结果，有卡时必填 |
+| `crew decide <用户原话> --scope <范围> [--for Q1,…] [--no] [--card <ID>] [--case "F1 退回：内容"] [--replaces U1,…] [--round 没变\|变了\|重评]` | 将用户原话逐字记入 `DECISIONS.md`（`U1…`）；`--for` 答复问题并通知提问者；`--no` 记不同意/暂缓；`--replaces` 写被这句话取代的旧决定，旧的和依据它的代批不能再当授权用；`--card` 将未启动任务卡中的 `U?` 填为该编号；`--case` 将用户评价记入方向页或 `cases.md`；`--round` 是主会话对照本轮卡的结果，有卡时必填 |
 | `crew decide --for Q1,… --as U3` | 将问题补挂到已有的 `U3` 决定上，不重复记账（仅协调会话可用） |
 | `crew reply A1 "答复"` / `--resend` | 答复普通提问并销项；通知中断时加 `--resend` 重送 |
 | `crew send <coord\|up\|ID> <消息>` | 向目标窗口发送一行消息（`up` 为直属上级；讨论组 ID 则广播给全体成员） |
+| `crew send --resolve M12 [sent\|retry --attempt 1 --evidence "看到了什么"]` | 处置“不知道送到没有”的消息；只写编号是看详情 |
 | `crew send --finish <ID> <消息>` | 主会话到期或交接准备期间，通知在途任务收尾或答疑 |
 | `crew judge "问题｜原件路径"` / `crew judge J1` | 登记裁决请求 `J1…` 或查看详情（守门者用 `--reply` 答复，请求方用 `--again` 复议） |
 | `crew direction` / `crew direction F1 --compare 猜2` | 查看方向单行总表，或核对相近的已排除猜测与用户判例 |
@@ -284,7 +302,7 @@ crew discuss D1 --members codex:gpt-6.3-astra/max,claude:opus/high,agy:gemini-4-
 
 ```text
 <协作目录>/
-├── crew.json            运行状态（tmux 会话、窗口映射、层级归属、讨论组、待决问题）
+├── crew.json            运行状态（任务和前后依赖、窗口映射、层级归属、讨论组、待决问题、待发消息）
 ├── PROJECT.md           项目现状页：公共各节 + 每条路线一节（各自 ≤30 行）
 ├── DECISIONS.md         用户决定账本（U1, U2…）
 ├── tasks/               T1.md 任务卡 + T1.brief.md 生成的开工包
@@ -296,7 +314,8 @@ crew discuss D1 --members codex:gpt-6.3-astra/max,claude:opus/high,agy:gemini-4-
 ├── history/             已归档路线的项目页小节（routes.md）与历史快照
 ├── outbox/ & messages/  排队待投递消息与超长消息正文
 ├── rules/               各会话规则卡投递进度
-└── log.jsonl            全量消息与事件日志
+├── conflicts/           文件被别人同时改过、没写进去的那份内容（平时没有）
+└── log.jsonl            全量消息与事件日志，用 crew log 看
 ```
 
 ---
@@ -313,10 +332,10 @@ crew discuss D1 --members codex:gpt-6.3-astra/max,claude:opus/high,agy:gemini-4-
 
 - **文档**：
   - `SKILL.md`：给 agent 读的主规则（协调会话与子会话职责）。
-  - `references/`：按需加载的操作手册——模型匹配表（`models.md`）、讨论组（`coord-discuss.md` / `discuss.md`）、方向与实验总表（`coord-research.md`）、找新想法（`ideas.md`）、原位轮换（`coord-rotate.md`）。
+  - `references/`：按需加载的操作手册——模型匹配表（`models.md`）、讨论组（`coord-discuss.md` / `discuss.md`）、方向与实验总表（`coord-research.md`）、找新想法（`ideas.md`）、原位轮换（`coord-rotate.md`）；另有给程序读的接口（`interface.md`）和换研究方法的约定（`method.md`）。
   - `templates/`：项目页、任务卡、开工包、规则卡、交付报告、讨论总结模板。
   - `DESIGN.md`：设计取舍、踩坑记录与真实端到端实测归档。
-- **测试**：自测都在各自临时的 tmux 服务里跑，不碰你正在用的窗口。运行 `npm test` 先跑单元测试（`test/*.test.mjs`），再由 `test/run.sh` 并行跑命令行自测（`test/mechanics.sh` 分段模拟全部机制，`test/rotation-probe.mjs` 测轮换和唤醒，`test/coord-handoff.mjs` 测协调会话交接，`test/table.sh` 与 `test/table-faults.sh` 测实验总表及故障注入，另有派工类型和 HOME 隔离两项）。修改代码后可用 `test/same-without-table.sh <旧提交>` 验证未启用实验总表的项目行为逐字兼容。
+- **测试**：自测都在各自临时的 tmux 服务里跑，不碰你正在用的窗口。运行 `npm test` 先跑单元测试（`test/*.test.mjs`），再由 `test/run.sh` 并行跑命令行自测（`test/mechanics.sh` 分段模拟全部机制，`test/rotation-probe.mjs` 测轮换和唤醒，`test/coord-handoff.mjs` 测协调会话交接，`test/table.sh` 与 `test/table-faults.sh` 测实验总表及故障注入，`test/crash.mjs` 在提交的每一步之前杀掉进程再看结果，`test/phases.mjs`、`test/mail.mjs`、`test/ledger-cli.mjs`、`test/machine.mjs`、`test/method.mjs` 分别测任务状态、消息、账本、机器接口和换研究方法，另有派工类型和 HOME 隔离两项）。`test/compare-store.mjs` 是文件和 SQLite 两种存法的对照，不在 `npm test` 里，要 Node 22.5 以上。修改代码后可用 `test/same-without-table.sh <旧提交>` 验证未启用实验总表的项目行为逐字兼容。
 
 ## 许可
 
