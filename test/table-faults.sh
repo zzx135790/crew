@@ -40,13 +40,12 @@ row T3 | grep -q 改过的结果 && grep -q '^| T4 ' "$X/新组.md" || fail "重
 # 2. 没交付就关闭，关到一半被中断：别的进程重建表时也要标明未交付
 part2() {
 exp T20; regall T20 VLA T7
-rm -f "$R/INDEX.md"; mkfifo "$R/INDEX.md"                                  # 关闭会停在追加结论索引这一步
-"$CREW" close T20 >/dev/null 2>&1 & p=$!
-until_ok is_closed T20
-"$CREW" table >/dev/null
-row T20 | grep -q '未交付就关闭' || fail "关闭还没走完时重建，丢了未交付标记: $(row T20)"
-kill -9 "$p"; wait "$p" 2>/dev/null || true; rm "$R/INDEX.md"
-"$CREW" table >/dev/null; row T20 | grep -q '未交付就关闭' || fail "中断后重建，丢了未交付标记"
+rm -f "$R/INDEX.md"                                                          # 关闭已经写进状态、正要写结论索引时被杀
+echo 'const fs=require("fs"),p=require("path"); for (const k of ["appendFileSync","renameSync"]) { const f=fs[k]; fs[k]=(...a)=>{ if (a.slice(0,2).some(x=>/INDEX\.md$/.test(String(x)))) process.kill(process.pid,"SIGKILL"); return f(...a); }; }' > "$T/kill.cjs"
+NODE_OPTIONS="--require $T/kill.cjs" "$CREW" close T20 >/dev/null 2>&1 && fail "应在写索引时被杀"
+is_closed T20 && [[ ! -e $R/INDEX.md ]] || fail "应停在已关闭、索引没写的那一步"
+"$CREW" table >/dev/null; row T20 | grep -q '未交付就关闭' || fail "中断后重建，丢了未交付标记: $(row T20)"
+[[ $(grep -c '\*\*T20\*\*' "$R/INDEX.md") == 1 ]] || fail "没写完的结论索引应由下一条命令补上，只补一次"
 }
 
 # 3. 表没写齐：status 一直提醒，写齐才停

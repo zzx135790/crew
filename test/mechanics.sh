@@ -162,7 +162,7 @@ draw(kind === 'stale' ? '❯ 旧消息 花屏' : screen()); fs.writeFileSync(`${
 EOS
 tty_of() { tmux display -p -t "$S:fake-$1" '#{pane_tty}'; }
 want() { tmux display -p -t "$S:fake-$1" '#{pane_height} #{pane_width}'; }
-waiting() { ls "$T/crew-$1/outbox/coord/" | grep -q .; }
+waiting() { [[ $(node -p "Object.keys(require('$T/crew-$1/crew.json').mail || {}).length") != 0 ]]; }
 kinds='empty one two blank stale'
 for k in $kinds; do
   tmux new-window -d -t "$S:" -n "fake-$k" "node '$T/fake.mjs' '$T/got-$k' $k"
@@ -176,7 +176,7 @@ done
 for _ in $(seq 40); do waiting empty || break; sleep 0.5; done
 grep -q '消息-empty' "$T/got-empty" || fail "重画后输入框是空的，应送达"
 grep -q '"redraw"' "$T/crew-stale/log.jsonl" && fail "没排够时间不应重画"
-B=$T/crew-stale/outbox/coord; f=$(ls "$B"); mv "$B/$f" "$B/$(( ${f%%-*} - 200000 ))-${f#*-}"
+node -e 'const fs=require("fs"),p=process.argv[1],s=JSON.parse(fs.readFileSync(p)); for (const m of Object.values(s.mail)) m.at=new Date(Date.parse(m.at)-200000).toISOString(); fs.writeFileSync(p,JSON.stringify(s))' "$T/crew-stale/crew.json"
 for _ in $(seq 40); do waiting stale || break; sleep 0.5; done
 grep -q '消息-stale' "$T/got-stale" || fail "花屏排久了应重画后送达"
 for k in $kinds; do
@@ -226,7 +226,7 @@ eater() { # 名字 吞几个回车 [用户接着打的字]
 }
 say() { CREW_DIR=$T/crew-$1 CREW_TASK=X "$CREW" send coord "$2"; }
 count() { grep -c "\"type\":\"$2\"" "$T/crew-$1/log.jsonl" || true; }
-empty() { ! ls "$T/crew-$1/outbox/coord/" | grep -q .; }
+empty() { [[ $(node -p "Object.keys(require('$T/crew-$1/crew.json').mail || {}).length") == 0 ]]; }
 stop() { kill "$(cat "$T/crew-$1/outbox/coord.flusher" 2>/dev/null)" 2>/dev/null || true; }
 for k in 'none 0' 'once 1' 'stuck 99' 'user 99 我还没说完'; do eater $k; done; eater hang 0 '' 7000
 for k in none once stuck user hang; do say $k "$long" > "$T/out-$k" & done; wait
@@ -247,7 +247,7 @@ touch "$T/eat-stuck.open"; kill -USR1 "$(tmux display -p -t "$S:eat-user" '#{pan
 for k in stuck user; do
   for _ in $(seq 40); do empty $k && break; sleep 0.5; done
   empty $k && [[ $(count $k delivered) == 1 && $(count $k unsent) == 1 ]] || fail "$k 之后应送达"
-  [[ ! -e $T/crew-$k/outbox/coord.typed ]] || fail "$k 送达后应清掉记号"
+  grep -q '"typed"' "$T/crew-$k/crew.json" && fail "$k 送达后应清掉记号"
 done
 [[ $(wc -l < "$T/eat-stuck") == 1 ]] || fail "补按成功后应只有一条，不能重复打字"
 
@@ -901,7 +901,10 @@ cp "$T/p1" "$PJ"; cp "$T/h1" "$H"
 W51=$(dec "tasks.T5.window" | tr -d '"'); P51=$(dec "tasks.T5.pane" | tr -d '"')
 node -e 'const fs=require("fs"),p=process.argv[1],s=JSON.parse(fs.readFileSync(p)); Object.assign(s.tasks.T51,{window:process.argv[2],pane:process.argv[3]}); fs.writeFileSync(p,JSON.stringify(s))' "$CREW_DIR/crew.json" "$W51" "$P51"
 hook 'fs.appendFileSync = (p, ...r) => { if (String(p).endsWith("/log.jsonl")) throw new Error("ENOSPC 模拟"); return add(p, ...r); };'
-hooked close T51 --archive | grep -q '已经移好，只是.*ENOSPC 模拟' || fail "已关闭的也能归档；换上之后出错只提醒"
+arch() { grep -c '"type":"archive","id":"T51"' "$CREW_DIR/log.jsonl" || true; }; n=$(arch)
+hooked close T51 --archive > "$T/o" 2>&1 && grep -q '已原样移到' "$T/o" && grep -q '还有几样没写齐.*ENOSPC 模拟' "$T/o" || fail "已关闭的也能归档；换上之后出错只提醒: $(cat "$T/o")"
+[[ $(arch) == "$n" ]] || fail "日志应写不进去"; "$CREW" status >/dev/null
+[[ $(arch) == $((n + 1)) && -z $(ls -A "$CREW_DIR" | grep '^\.txn') ]] || fail "没写进日志的事件应由下一条命令补上"
 tmux display -p -t "$P51" '#{pane_id}' | grep -q "$P51" || fail "补归档不应关窗口"
 grep -q '^## 路线 T5：另一条$' "$PJ" && grep -q '^## 页尾$' "$PJ" || fail "别的节应留着"
 [[ $(grep -c '^## 路线' "$H") -eq 2 && $(grep -c '^# 已结束的路线' "$H") -eq 1 ]] || fail "归档文件应只追加"

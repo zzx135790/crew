@@ -147,7 +147,7 @@ await withProject(async (coord) => {
       env: { ...env, CREW_TASK: 'T3-1', CREW_DIR: dir },
     });
     await waitFor(() => mux('capture-pane', '-p', '-t', pane).includes('切换前完整一条'), '文字已输入');
-    assert.ok(fs.existsSync(path.join(dir, 'outbox/T3.lock')), '输入中仍持有收件锁');
+    assert.ok(fs.lstatSync(path.join(dir, 'outbox/T3.lock'), { throwIfNoEntry: false }), '输入中仍持有收件锁');
     crew('T3', 'rotate', 'T3', '--ready', 'R1');
     await between;
     const log = events();
