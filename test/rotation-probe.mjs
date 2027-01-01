@@ -1,40 +1,15 @@
-// 手动复现换班前的状态，验证本机 tmux 原位重启的可行性。仅使用临时仓库和 cat。
-// node test/rotation-probe.mjs          观察现有行为
-// node test/rotation-probe.mjs --check-ask   断言普通未答提问可从 status 找回
+// 原位轮换、待办和守门者的自测，用 cat 代替 agent。
+// 用法：node test/rotation-probe.mjs ask|gate|wake|judge|repair|switch
 import assert from 'node:assert/strict';
 import { promisify } from 'node:util';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
+import { as, bin, CARD, crew, dir, env, events, fill, info, mux, REPORT, run, state, text, tmp, withProject } from './fixture.mjs';
 
-const bin = fileURLToPath(new URL('../bin/crew', import.meta.url));
-const tmp = fs.mkdtempSync('/tmp/crew-handoff-');
-const dir = path.join(tmp, 'data');
-const repo = path.join(tmp, 'repo');
-const home = path.join(tmp, 'home');
-fs.mkdirSync(path.join(home, '.config'), { recursive: true });
-fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
-fs.mkdirSync(path.join(home, '.codex'), { recursive: true });
-const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: path.join(home, '.config'), CLAUDE_CONFIG_DIR: path.join(home, '.claude'), CODEX_HOME: path.join(home, '.codex'), TMUX_TMPDIR: tmp, CREW_TEST_CLI: '1' };
-for (const k of ['TMUX', 'TMUX_PANE', 'CREW_TASK', 'CREW_DIR', 'CREW_INSTANCE', 'CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID', 'ANTIGRAVITY_CONVERSATION_ID']) delete env[k];
-const run = (cmd, args, vars = {}) => execFileSync(cmd, args, {
-  cwd: tmp, env: { ...env, ...vars }, encoding: 'utf8', timeout: 20000, stdio: 'pipe',
-}).trim();
-const mux = (...args) => run('tmux', args);
-const crew = (task, ...args) => run(bin, args, {
-  CREW_DIR: dir, ...(task ? { CREW_TASK: task } : {}),
-});
-const state = () => JSON.parse(fs.readFileSync(path.join(dir, 'crew.json'), 'utf8'));
-const info = (pane, format) => mux('display-message', '-p', '-t', pane, format);
-const alive = pane => mux('list-panes', '-a', '-F', '#{pane_id}').split('\n').includes(pane);
-function fill(file, keys) {
-  const f = path.join(dir, file);
-  const txt = fs.readFileSync(f, 'utf8');
-  fs.writeFileSync(f, txt.replace(/^## (.+)$/gm, (line, heading) =>
-    keys.includes(heading) ? line + '\n' + (heading === '方向' ? '不涉及' : '测试') : line));
-}
+const check = process.argv[2];
+if (!['ask', 'gate', 'wake', 'judge', 'repair', 'switch'].includes(check)) { console.error('要写检查哪一项：ask、gate、wake、judge、repair、switch'); process.exit(2); }
 async function waitFor(predicate, name) {
   for (let i = 0; i < 200; i++) {
     if (predicate()) return;
@@ -42,23 +17,12 @@ async function waitFor(predicate, name) {
   }
   assert.fail('等待超时 ' + name);
 }
-function report(label, values) {
-  console.log(label, JSON.stringify(values));
-}
 
-let isolated = false;
-async function probe() {
-  run('git', ['init', '-q', repo]);
-  const coord = mux('-f', '/dev/null', 'new-session', '-d', '-s', 'probe', '-P', '-F', '#{pane_id}', 'cat');
-  assert.ok(info(coord, '#{socket_path}').startsWith(tmp + '/'), '只允许操作本次创建的独立 tmux');
-  isolated = true;
-  crew(null, 'init', dir, '--repo', repo, '--base', 'main', '--pane', coord, '--agent', 'other');
-  fill('PROJECT.md', ['用户硬约束与已否定方案', '已作废，不要作为依据']);
-  fs.appendFileSync(path.join(dir, 'PROJECT.md'), '\n## 路线 T3：交接测试\n测试\n');
+await withProject(async (coord) => {
   for (const id of ['T3', 'T3-1', 'T3-2', 'T3-3']) {
     const parent = id === 'T3' ? null : 'T3';
     crew(parent, 'new', id, '交接测试');
-    fill('tasks/' + id + '.md', ['目标', '方向', '主线对应', '只做', '不做', '完成标准', '停下来问']);
+    fill('tasks/' + id + '.md', CARD);
     crew(parent, 'spawn', id, 'claude', '--kind', 'edit', '--readonly', ...(parent ? [] : ['--lead']));
   }
   crew(null, 'name', 'T3', '换过的名');
@@ -67,33 +31,26 @@ async function probe() {
   const ask = '普通提问样例';
   crew('T3-1', 'ask', ask);
   crew('T3', 'ask', '--user', '用户提问样例');
-  fill('results/T3-2.md', ['结论', '覆盖与未覆盖', '改动位置', '证据', '决定归属', '自查']);
+  fill('results/T3-2.md', REPORT);
   crew('T3-2', 'done');
   crew('T3-3', 'new', 'T3-3-D1', '待批样例', '--discuss');
   fill('tasks/T3-3-D1.md', ['议题', '主线对应', '要产出']);
   crew('T3-3', 'discuss', 'T3-3-D1', '--members', 'codex,claude');
 
   const status = crew(null, 'status');
-  const delivered = fs.readFileSync(path.join(dir, 'log.jsonl'), 'utf8').trim().split('\n')
-    .map(line => JSON.parse(line)).some(e => e.type === 'delivered' && e.to === 'T3' && e.text.includes(ask));
-  assert.ok(delivered);
+  assert.ok(events().some(e => e.type === 'delivered' && e.to === 'T3' && e.text.includes(ask)));
   assert.ok(status.includes('用户提问样例'));
   assert.equal(state().tasks['T3-2'].state, 'done');
   assert.equal(state().discussions['T3-3-D1'].approver, 'T3');
   assert.equal(state().directions.F1.owner, 'T3');
-  report('换班前', {
-    普通提问已投递: delivered, 普通提问在状态页: status.includes(ask),
-    用户问题在状态页: status.includes('用户提问样例'), 下级交付: state().tasks['T3-2'].state,
-    方向负责人: state().directions.F1.owner, 待批讨论由谁审批: state().discussions['T3-3-D1'].approver,
-  });
-  if (process.argv.includes('--check-judge') || process.argv.includes('--check-wake')) {
+  if (check === 'judge' || check === 'wake') {
     assert.throws(() => crew('T3', 'judge', '未配置'), /未配置/);
     crew(null, 'new', 'Ideas', '裁决');
-    fill('tasks/Ideas.md', ['目标', '方向', '主线对应', '只做', '不做', '完成标准', '停下来问']);
+    fill('tasks/Ideas.md', CARD);
     assert.throws(() => crew('T3', 'spawn', 'T3-judge', 'codex', '--judge', '--readonly'), /协调会话/);
     crew(null, 'spawn', 'Ideas', 'codex', '--judge', '--readonly');
     assert.equal(state().judge, 'Ideas');
-    const judge = (...args) => run(bin, args, { CREW_DIR: dir, CREW_TASK: 'Ideas', CREW_INSTANCE: state().tasks.Ideas.instance });
+    const judge = (...args) => as('Ideas', ...args);
     const rotate = key => {
       crew(null, 'rotate', 'Ideas');
       fs.writeFileSync(state().tasks.Ideas.progress, '核对未决 J 编号和原件');
@@ -102,9 +59,9 @@ async function probe() {
     assert.throws(() => crew('T3', 'rotate', 'Ideas'), /直属负责人/);
     assert.throws(() => crew('T3', 'close', 'Ideas'), /只能关闭/);
     assert.throws(() => crew(null, 'lead', 'Ideas'), /独立/);
-    if (process.argv.includes('--check-wake')) {
+    if (check === 'wake') {
       crew(null, 'new', 'T4', '另一负责人');
-      fill('tasks/T4.md', ['目标', '方向', '主线对应', '只做', '不做', '完成标准', '停下来问']);
+      fill('tasks/T4.md', CARD);
       crew(null, 'spawn', 'T4', 'codex', '--kind', 'debug', '--lead', '--readonly');
       const sleep = key => crew(null, 'rotate', 'Ideas', '--sleep', key);
       const orig = state().tasks.Ideas;
@@ -134,14 +91,12 @@ async function probe() {
       assert.equal(j.rotation.phase, 'waiting');
       assert.equal(j.pane, orig.pane);
       assert.equal(info(j.pane, '#{window_name}'), 'Ideas-守门');
-      const events = fs.readFileSync(path.join(dir, 'log.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
-      assert.equal(events.filter(e => e.action === 'switch' && e.key === 'R3').length, 1);
+      assert.equal(events().filter(e => e.action === 'switch' && e.key === 'R3').length, 1);
       assert.match(judge('pending'), /J2[\s\S]*J3/);
       judge('rotate', 'Ideas', '--accept', 'R3');
       const screen = mux('capture-pane', '-p', '-t', orig.pane);
       for (const who of ['T3', 'T4']) assert.ok(screen.includes(who + '的请求'));
       assert.equal(state().tasks.Ideas.starts, orig.starts);
-      report('休眠后并发唤醒，失败恢复及用户问题归属', { pane: j.pane, J: state().seq.J });
       return;
     }
     crew('T3', 'judge', '议题1｜directions/F1.md');
@@ -162,11 +117,10 @@ async function probe() {
     judge('rotate', 'Ideas', '--accept', 'R1');
     judge('judge', '--reply', 'J2', '重新核对');
     assert.equal(state().seq.U, undefined);
-    assert.ok(!fs.readFileSync(path.join(dir, 'DECISIONS.md'), 'utf8').includes('旧AI意见'));
-    report('同议题复议、跨议题新会话', { J1: state().judgments.J1.turns.length, J2: state().judgments.J2.state });
+    assert.ok(!text('DECISIONS.md').includes('旧AI意见'));
     return;
   }
-  if (process.argv.includes('--check-gate')) {
+  if (check === 'gate') {
     const health = () => state().tasks.T3.health;
     const base = health();
     assert.equal(base.received, 3);
@@ -196,9 +150,9 @@ async function probe() {
     assert.ok(fs.existsSync(path.join(dir, 'outbox/T3.lock')), '输入中仍持有收件锁');
     crew('T3', 'rotate', 'T3', '--ready', 'R1');
     await between;
-    const events = fs.readFileSync(path.join(dir, 'log.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
-    const delivered = events.findIndex(e => e.type === 'delivered' && e.text.includes('切换前完整一条'));
-    assert.ok(delivered > 0 && delivered < events.findIndex(e => e.action === '--ready'));
+    const log = events();
+    const delivered = log.findIndex(e => e.type === 'delivered' && e.text.includes('切换前完整一条'));
+    assert.ok(delivered > 0 && delivered < log.findIndex(e => e.action === '--ready'));
     const received = health().received;
     const sent = state().tasks['T3-1'].health.sent;
     assert.match(crew('T3-1', 'send', 'up', '拦住测试'), /交接中/);
@@ -212,12 +166,12 @@ async function probe() {
     assert.equal(state().tasks['T3-1'].health.sent, sent + 1);
     return;
   }
-  if (process.argv.includes('--check-ask')) {
+  if (check === 'ask') {
     assert.ok(status.includes(ask), '普通未答提问在送达后仍应出现在 status 中');
     assert.equal(state().asks.A1.to, 'T3');
     assert.equal(state().questions.Q1.state, 'open');
     const prior = state().tasks.T3.instance;
-    assert.ok(fs.readFileSync(path.join(dir, 'tasks/T3.brief.md'), 'utf8').includes('CREW_INSTANCE=' + prior));
+    assert.ok(text('tasks/T3.brief.md').includes('CREW_INSTANCE=' + prior));
     const stale = { CREW_TASK: 'T3', CREW_INSTANCE: 'old', CREW_DIR: dir };
     for (const args of [['send', 'up', '迟到'], ['close', 'T3-1'], ['done'], ['decide', '迟到', '--scope', '测试'],
       ['spawn', 'T3-4', 'claude'], ['discuss', 'T3-3-D1', '--approve']]) {
@@ -253,7 +207,7 @@ async function probe() {
     return;
   }
 
-  // 对原窗格直接做 tmux 可行性试验，不声称已经有 crew rotate。
+  // 旁边多开一格，比对轮换前后：窗口、名字、布局、邻格和焦点都不该变
   const sibling = mux('split-window', '-h', '-t', pane, '-P', '-F', '#{pane_id}', 'cat');
   const snapshot = () => ({
     window: info(pane, '#{window_id}'), pane: info(pane, '#{pane_id}'),
@@ -265,7 +219,7 @@ async function probe() {
   assert.equal(before.window, window);
   assert.equal(before.name, 'T3-换过的名');
   const pids = [info(pane, '#{pane_pid}')];
-  if (process.argv.includes('--check-repair')) {
+  if (check === 'repair') {
     crew(null, 'rotate', 'T3');
     fs.writeFileSync(state().tasks.T3.progress, '已交接');
     crew('T3', 'rotate', 'T3', '--ready', 'R1');
@@ -294,10 +248,9 @@ async function probe() {
     assert.ok(mux('capture-pane', '-p', '-t', updated).includes('换协调者时积压'));
     crew(null, 'close', 'T3');
     assert.equal(info(sibling, '#{pane_id} #{pane_pid}'), before.neighbor);
-    report('原 pane 消失后同窗补建，协调者重绑恢复投递', { window, pane, next: t.pane });
     return;
   }
-  if (process.argv.includes('--check-switch')) {
+  if (check === 'switch') {
     const prev = state().tasks.T3;
     const as = (instance, ...args) => run(bin, args, { CREW_DIR: dir, CREW_TASK: 'T3', CREW_INSTANCE: instance });
     const call = (...args) => as(state().tasks.T3.instance, ...args);
@@ -386,64 +339,6 @@ async function probe() {
     idle.tasks['T3-1'].health.sent++;
     for (const id of ['T3-1', 'T3-2', 'T3-3']) assert.deepEqual(state().tasks[id], idle.tasks[id]);
     for (const key of ['parent', 'role', 'allow', 'branch', 'mode', 'workdir', 'starts', 'rounds', 'state', 'agent', 'model', 'effort']) assert.equal(next[key], prev[key]);
-    report('crew rotate 原位重试及接班成功', { ...before, pids, briefLength: brief.length });
-    return;
   }
-  for (const [marker, program] of [
-    ['NEW_AGENT', 'cat'], ['START_FAILED', 'bash --noprofile --norc -i'], ['RETRY_AGENT', 'cat'],
-  ]) {
-    const fail = marker === 'START_FAILED';
-    const shell = fail ? '(exit 42) || printf "START_FAILED %s\\n" "$?"' : 'printf "' + marker + '\\n"';
-    mux('respawn-pane', '-k', '-t', pane, '-c', repo, shell + '; exec ' + program);
-    await waitFor(() => mux('capture-pane', '-p', '-t', pane).includes(fail ? 'START_FAILED 42' : marker)
-      && info(pane, '#{pane_current_command}') === program.split(' ')[0], marker);
-    assert.deepEqual(snapshot(), before);
-    assert.equal(info(pane, '#{pane_current_path}'), repo);
-    pids.push(info(pane, '#{pane_pid}'));
-    if (fail) {
-      const msg = crew('T3-1', 'send', 'up', '重试期间的消息');
-      assert.match(msg, /只有 shell/);
-      assert.ok(!mux('capture-pane', '-p', '-t', pane).includes('重试期间的消息'));
-    }
-  }
-  assert.equal(new Set(pids).size, 4);
-  await waitFor(() => mux('capture-pane', '-p', '-t', pane).includes('重试期间的消息'), '队列恢复投递');
-  await waitFor(() => !fs.existsSync(path.join(dir, 'outbox/T3.flusher')), '投递完成');
-  report('tmux 原位重启、模拟失败和重试', {
-    ...before, pids, 邻格与布局及焦点保持: true, 消息未打入失败后的空壳且重试后收到: true,
-  });
-
-  // 旧的关闭再启动路径作为对照。这里所有窗口都属于本次创建的临时服务器。
-  crew(null, 'close', 'T3');
-  crew(null, 'spawn', 'T3', 'claude', '--readonly');
-  const after = state();
-  report('close 再 spawn', {
-    window: after.tasks.T3.window, pane: after.tasks.T3.pane, 邻格仍在: alive(sibling),
-    方向负责人: after.directions.F1.owner, 待批讨论由谁审批: after.discussions['T3-3-D1'].approver,
-    下级所属: after.tasks['T3-1'].parent, 下级交付: after.tasks['T3-2'].state,
-  });
-
-  // 只在本次新建的临时窗口中模拟原 pane 消失。备用方式只能保证同窗，不能保证原布局。
-  const old = after.tasks.T3;
-  const kept = mux('split-window', '-h', '-t', old.pane, '-P', '-F', '#{pane_id}', 'cat');
-  const keptPid = info(kept, '#{pane_pid}');
-  const focus = info('probe:', '#{window_id}');
-  mux('kill-pane', '-t', old.pane);
-  assert.ok(!alive(old.pane));
-  assert.equal(info(kept, '#{window_id}'), old.window);
-  const next = mux('split-window', '-d', '-h', '-t', kept, '-c', repo, '-P', '-F', '#{pane_id}', 'cat');
-  assert.notEqual(next, old.pane);
-  assert.equal(info(next, '#{window_id}'), old.window);
-  assert.equal(info(kept, '#{pane_pid}'), keptPid);
-  assert.equal(info(old.window, '#{pane_id}'), kept);
-  assert.equal(info('probe:', '#{window_id}'), focus);
-  report('原 pane 缺失后同窗重建', {
-    window: old.window, oldPane: old.pane, newPane: next, 保留邻格进程和焦点: true,
-  });
-}
-try {
-  await probe();
-} finally {
-  if (isolated) mux('kill-session', '-t', 'probe');
-  fs.rmSync(tmp, { recursive: true, force: true });
-}
+});
+console.log(`rotation-probe ${check}: 全部通过`);

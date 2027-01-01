@@ -1,0 +1,54 @@
+// 被 rotation-probe.mjs 和 coord-handoff.mjs 引用，不单独运行：临时项目、私有 HOME 和独立的 tmux 服务，窗口里用 cat 代替 agent。
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export const bin = fileURLToPath(new URL('../bin/crew', import.meta.url));
+export const tmp = fs.mkdtempSync('/tmp/crew-node-'); // 固定放 /tmp：tmux 的 socket 路径不能太长
+process.on('exit', () => fs.rmSync(tmp, { recursive: true, force: true }));
+export const dir = path.join(tmp, 'data');
+const repo = path.join(tmp, 'repo');
+const home = path.join(tmp, 'home');
+export const env = {
+  ...process.env, HOME: home, XDG_CONFIG_HOME: path.join(home, '.config'), CLAUDE_CONFIG_DIR: path.join(home, '.claude'),
+  CODEX_HOME: path.join(home, '.codex'), TMUX_TMPDIR: tmp, CREW_TEST_CLI: '1',
+};
+for (const k of ['XDG_CONFIG_HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME']) fs.mkdirSync(env[k], { recursive: true });
+for (const k of ['TMUX', 'TMUX_PANE', 'CREW_TASK', 'CREW_DIR', 'CREW_INSTANCE', 'CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID', 'ANTIGRAVITY_CONVERSATION_ID']) delete env[k];
+
+export const run = (cmd, args, vars = {}) => execFileSync(cmd, args, {
+  cwd: tmp, env: { ...env, ...vars }, encoding: 'utf8', timeout: 20000, stdio: 'pipe',
+}).trim();
+export const mux = (...args) => run('tmux', args);
+export const info = (pane, format) => mux('display-message', '-p', '-t', pane, format);
+export const text = (file) => fs.readFileSync(path.join(dir, file), 'utf8');
+export const state = () => JSON.parse(text('crew.json'));
+export const events = () => text('log.jsonl').trim().split('\n').map((l) => JSON.parse(l));
+// 以谁的身份运行：crew(null, …) 是协调会话，crew('T3', …) 不带实例编号，as('T3', …) 带当前实例编号
+export const crew = (task, ...args) => run(bin, args, { CREW_DIR: dir, ...(task ? { CREW_TASK: task } : {}) });
+export const as = (id, ...args) => run(bin, args, { CREW_DIR: dir, CREW_TASK: id, CREW_INSTANCE: state().tasks[id].instance });
+
+// 模板里的必填小节
+export const CARD = ['目标', '方向', '主线对应', '只做', '不做', '完成标准', '停下来问'];
+export const REPORT = ['结论', '覆盖与未覆盖', '改动位置', '证据', '决定归属', '自查'];
+export const fill = (file, keys) => fs.writeFileSync(path.join(dir, file), text(file).replace(/^## (.+)$/gm,
+  (line, heading) => (keys.includes(heading) ? `${line}\n${heading === '方向' ? '不涉及' : '测试'}` : line)));
+
+// 建好项目和协调窗口，跑 fn(协调窗格)；最后只关自己建的会话
+export async function withProject(fn) {
+  let isolated = false;
+  try {
+    run('git', ['init', '-q', repo]);
+    const coord = mux('-f', '/dev/null', 'new-session', '-d', '-s', 'probe', '-P', '-F', '#{pane_id}', 'cat');
+    assert.ok(info(coord, '#{socket_path}').startsWith(tmp + '/'), '只允许操作本次创建的独立 tmux');
+    isolated = true;
+    crew(null, 'init', dir, '--repo', repo, '--base', 'main', '--pane', coord, '--agent', 'other');
+    fill('PROJECT.md', ['用户硬约束与已否定方案', '已作废，不要作为依据']);
+    fs.appendFileSync(path.join(dir, 'PROJECT.md'), '\n## 路线 T3：交接测试\n测试\n');
+    await fn(coord);
+  } finally {
+    if (isolated) mux('kill-session', '-t', 'probe');
+  }
+}

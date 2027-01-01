@@ -13,12 +13,8 @@ for p in $parts; do start "mechanics-$p" "$D/mechanics.sh" "$p"; done
 start table "$D/table.sh"
 start kinds "$D/kinds.sh"
 start home-isolate "$D/home-isolate.sh"
-start wake node "$D/rotation-probe.mjs" --check-wake
-start judge node "$D/rotation-probe.mjs" --check-judge
-start repair node "$D/rotation-probe.mjs" --check-repair
-start switch node "$D/rotation-probe.mjs" --check-switch
-start gate node "$D/rotation-probe.mjs" --check-gate
-start pending node "$D/rotation-probe.mjs" --check-ask
+start coord-handoff node "$D/coord-handoff.mjs"
+for p in ask gate wake judge repair switch; do start "rotation-$p" node "$D/rotation-probe.mjs" "$p"; done
 for i in 1 2 3 4 5 6; do start "table-faults-$i" "$D/table-faults.sh" "$i"; done
 bad=0
 for i in "${!pids[@]}"; do
