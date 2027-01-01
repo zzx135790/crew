@@ -1841,7 +1841,8 @@ PYT6DISCUSS
   printf '%s\n' "$out" | grep -Fq '只读派工预检' || fail "普通只读任务写其他任务卡时应提示"
   printf '%s\n' "$out" | grep -Fq 'tasks/T8-D1.md' || fail "普通只读任务应提示其他任务讨论卡"
   printf '%s\n' "$out" | grep -Fq 'tasks/T9-D1.md' && fail "普通只读任务自己的讨论卡应放行"
-  grep -Fq "自己发起的讨论卡 $CREW_DIR/tasks/T9-D<n>.md" "$CREW_DIR/tasks/T9.brief.md" || fail "普通只读任务的讨论卡例外应保留在开工包"
+  grep -Fq '自己发起、卡号以 T9-D 开头并接数字的讨论卡' "$CREW_DIR/tasks/T9.brief.md" || fail "普通只读任务的讨论卡例外应保留在开工包"
+  grep -Fq "$CREW_DIR/tasks/T9-D<n>.md" "$CREW_DIR/tasks/T9.brief.md" && fail "占位写法不应作为字面路径写进开工包"
   echo "通过：提示 T2 类产物冲突；TL 下级卡和讨论卡可用；普通只读任务仅可写自己的讨论卡"
 fi
 echo "mechanics${ONLY:+ $ONLY}: 全部通过"

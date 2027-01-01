@@ -18,7 +18,7 @@ test('T2 类明确额外产物在只读任务派出前提示，且提示保留�
   assert.match(warning, /任务报告或进度/);
   assert.match(warning, /上级代为归档/);
   assert.match(warning, /不授予权限，也不阻止派工/);
-  assert.equal(allowed.text, '不修改代码仓库 /repository 里的任何文件；只写 /cooperation/results/T6.md 和 /cooperation/results/T6.progress.md，以及自己发起的讨论卡 /cooperation/tasks/T6-D<n>.md');
+  assert.equal(allowed.text, '不修改代码仓库 /repository 里的任何文件；只写 /cooperation/results/T6.md 和 /cooperation/results/T6.progress.md，以及自己发起、卡号以 T6-D 开头并接数字的讨论卡');
 });
 
 test('本任务报告和进度可以写，引用输入及不做里的禁止路径不误报', () => {
@@ -93,7 +93,17 @@ test('普通只读任务只可写自己的讨论卡，不可写下级或其他�
   assert.equal(ordinary.allows('tasks/T6-D1.md'), true);
   assert.equal(ordinary.allows('tasks/T6-1.md'), false);
   assert.equal(ordinary.allows('tasks/T7-D1.md'), false);
+  assert.equal(ordinary.allows('tasks/T6-D1-extra.md'), false);
   assert.deepEqual(readonlyOutputConflicts(card, ordinary), ['tasks/T6-1.md', 'tasks/T7-D1.md']);
-  assert.match(ordinary.scope, /自己发起的讨论卡/);
-  assert.match(ordinary.text, /自己发起的讨论卡 \/cooperation\/tasks\/T6-D<n>\.md/);
+  assert.match(ordinary.scope, /自己发起.*卡号以 T6-D 开头并接数字的讨论卡/);
+  assert.match(ordinary.text, /自己发起.*卡号以 T6-D 开头并接数字的讨论卡/);
+});
+
+test('普通只读说明中的讨论卡规则不会被识别为字面输出路径', () => {
+  const ordinary = policy();
+  assert.deepEqual(readonlyOutputConflicts({ '只做': ordinary.text }, ordinary), []);
+  assert.match(ordinary.text, /自己发起.*卡号以 T6-D 开头并接数字的讨论卡/);
+  const warning = readonlyOutputWarning({ '只做': '写 `tasks/T6-1.md`。' }, ordinary);
+  assert.match(warning, /自己发起.*卡号以 T6-D 开头并接数字的讨论卡/);
+  assert.doesNotMatch(warning, /tasks\/T6-D/);
 });

@@ -960,7 +960,7 @@ function defaultForbid({ id, mode, workdir, dir, gpu, lead, st }) {
       : [mode === 'readonly'
         ? policy.text
         : `只修改工作目录 ${workdir} 里的文件，以及 ${own}`,
-      `不修改 PROJECT.md、任务卡和其他任务的文件（自己发起的讨论议题卡 ${path.join(dir, 'tasks', `${id}-D<n>.md`)} 除外）`]),
+      `不修改 PROJECT.md、任务卡和其他任务的文件（自己发起、卡号以 ${id}-D 开头并接数字的讨论议题卡除外）`]),
     lead
       ? `crew spawn / reopen / close / rebrief 只用于你的下级（编号 ${id}-…）；不用别的方式启动 agent 会话`
       : '不运行 crew spawn / reopen，也不用别的方式启动 agent 会话；crew discuss / close 只按开工包“讨论组”一节用于你自己发起的讨论',
