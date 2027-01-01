@@ -174,3 +174,53 @@ test('刚打进去的消息还在不在输入框里', () => {
   assert.equal(draftState(`${bar}\n> ${msg}\n${bar}\n底栏`, msg, 'agy'), 'held');
   assert.equal(draftState(`${bar}\n> ${E}[38;5;109mAuto mode: edits${E}[39m\n${bar}\n底栏`, msg, 'agy'), 'gone');
 });
+
+// Codex ultra 档的提示符是 »。屏幕文字都是编的
+const E2 = '\x1b', rule = '─'.repeat(40);
+const ultra = (body) => `${E2}[1m${E2}[38;5;141m»${E2}[0m${E2}[39m${E2}[49m ${body}`;
+const ultraIdle = ultra(`${E2}[2mAsk Codex to do anything${E2}[0m${E2}[39m${E2}[49m`);
+const sentMsg = '[crew 打回] 示例消息：把苹果数清楚，再写进示例报告。';
+const above = (input) => `› ${sentMsg}\n\n• 收到\n${rule}\n${input}\n${rule}\n  底栏`;
+
+test('» 空框：上方的同一条消息算已发出', () => {
+  assert.equal(draftState(above(ultraIdle), sentMsg, 'codex'), 'gone');
+  assert.equal(inputText(above(ultraIdle)), '');
+  assert.ok(boxEmpty(above(ultraIdle), 'codex'));
+});
+
+test('» 框里真卡着消息：held；后面多了字：mixed', () => {
+  assert.equal(draftState(above(ultra(sentMsg)), sentMsg, 'codex'), 'held');
+  assert.equal(draftState(above(ultra(`${sentMsg} 等一下`)), sentMsg, 'codex'), 'mixed');
+});
+
+test('» 框里是用户草稿', () => {
+  const s = above(ultra('香蕉 » 梨'));
+  assert.equal(inputText(s), '香蕉 » 梨');
+  assert.equal(draftState(s, sentMsg, 'codex'), 'gone');
+  assert.ok(!boxEmpty(s, 'codex'));
+});
+
+test('» 不画横线时照样认得；pickOption 认 » 选中项', () => {
+  const s = (input) => `› ${sentMsg}\n\n• 收到\n\n${input}\n\n  底栏`;
+  assert.equal(draftState(s(ultraIdle), sentMsg, 'codex'), 'gone');
+  assert.equal(draftState(s(ultra(sentMsg)), sentMsg, 'codex'), 'held');
+  assert.equal(inputText(s(ultra('香蕉'))), '香蕉');
+  assert.equal(pickOption('» 1. 甲\n  2. 乙', [/乙/]), 1);
+});
+
+test('两条横线间的提示符认不出：null，不拿上方历史当输入框', () => {
+  for (const input of [`§ ${sentMsg}`, '§ 香蕉', '§ ']) {
+    assert.equal(draftState(above(input), sentMsg, 'codex'), null, input);
+    assert.equal(draftState(above(input), sentMsg, 'agy'), null, input);
+  }
+  // 横线都在历史里、下面是不画横线的 Codex 输入框：照旧
+  assert.equal(draftState(`${rule}\n正文\n${rule}\n\n› ${sentMsg}\n\n  底栏`, sentMsg, 'codex'), 'held');
+});
+
+test('认 » 不改变 Claude 和 agy 的判断', () => {
+  const draftLine = box('❯ \n  » 引文'); // 续行以 » 开头，不是提示符
+  assert.equal(inputText(draftLine), '');
+  assert.ok(!boxEmpty(draftLine));
+  assert.equal(draftState(box('❯ 甲 » 乙'), '甲 » 乙', 'claude'), 'held');
+  assert.equal(draftState(`${rule}\n> 甲 » 乙 › 丙\n${rule}\n底栏`, '甲 » 乙 › 丙', 'agy'), 'held');
+});
