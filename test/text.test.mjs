@@ -224,3 +224,23 @@ test('认 » 不改变 Claude 和 agy 的判断', () => {
   assert.equal(draftState(box('❯ 甲 » 乙'), '甲 » 乙', 'claude'), 'held');
   assert.equal(draftState(`${rule}\n> 甲 » 乙 › 丙\n${rule}\n底栏`, '甲 » 乙 › 丙', 'agy'), 'held');
 });
+
+test('两条横线都在历史里、下方是不画横线的 Codex 输入框：以下方为准', () => {
+  const idle = `${E2}[2mAsk Codex to do anything${E2}[0m`;
+  for (const old of ['»', '›', '❯']) {
+    const s = (quote, input) => [rule, `${old} ${quote}`, rule, '', input, '', '  底栏'].join('\n');
+    for (const p of ['›', '»']) {
+      const why = `${old} ${p}`;
+      assert.equal(draftState(s('引文', `${p} 甲`), '甲', 'codex'), 'held', why);
+      assert.equal(draftState(s('引文', `${p} 甲 乙`), '甲', 'codex'), 'mixed', why);
+      assert.equal(draftState(s('甲', `${p} 草稿`), '甲', 'codex'), 'gone', why);
+      assert.equal(inputText(s('甲', `${p} 草稿`)), '草稿', why);
+      assert.ok(!boxEmpty(s('引文', `${p} 甲`), 'codex'), why);
+      // 历史框是空的，也不能拿它说下方有字的输入框是空的
+      assert.ok(!boxEmpty(s(idle, `${p} 甲`), 'codex'), why);
+      assert.equal(inputText(s('引文', `${p} ${idle}`)), '', why);
+    }
+  }
+  // 有横线的输入框下面缩进的 > 或 ❯ 是底栏，不顶掉输入框
+  for (const foot of ['  > 底栏', '  ❯ 底栏']) assert.equal(draftState(`${rule}\n❯ 甲\n${rule}\n${foot}`, '甲', 'claude'), 'held', foot);
+});
