@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # crew 机制自测：用 cat 代替真实 agent（CREW_TEST_CLI=1），不消耗任何模型额度。
 # 覆盖：spawn / done / 依据变更提醒 / reopen 保留上一轮报告 / close / 接续 spawn / GPU 重叠提醒 / 讨论组（协调会话发起、执行会话发起）/ 路线负责人层级 / 决定账本与原话核对 / 结论索引。
-# 用法：test/mechanics.sh [basic|discuss|question|subdiscuss|levels|numbers|grants|archive|direction|direction2|direction3|direction4|rules|roles|coord|coordgate|names]；不带参数按顺序全跑。各段互不依赖，npm test 用 test/run.sh 并行跑。
+# 用法：test/mechanics.sh [basic|discuss|question|subdiscuss|levels|numbers|grants|archive|direction|direction2|direction3|direction4|rules|roles|coord|coordgate|names|send]；不带参数按顺序全跑。各段互不依赖，npm test 用 test/run.sh 并行跑。
 set -euo pipefail
 ONLY=${1:-}
-case $ONLY in ''|basic|discuss|question|subdiscuss|levels|numbers|grants|archive|direction|direction2|direction3|direction4|rules|roles|coord|coordgate|names) ;; *) echo "没有这一段: $ONLY"; exit 2;; esac
+case $ONLY in ''|basic|discuss|question|subdiscuss|levels|numbers|grants|archive|direction|direction2|direction3|direction4|rules|roles|coord|coordgate|names|send) ;; *) echo "没有这一段: $ONLY"; exit 2;; esac
 part() { [[ -z $ONLY || $ONLY == "$1" ]]; }
 CREW="$(cd "$(dirname "$0")/.." && pwd)/bin/crew"
 source "$(dirname "${BASH_SOURCE[0]}")/tmux-isolate.sh"
@@ -192,6 +192,87 @@ for k in $kinds; do
   kill "$(cat "$T/crew-$k/outbox/coord.flusher" 2>/dev/null)" 2>/dev/null || true
 done
 
+fi
+if part send; then
+# 回车被吞：字留在输入框里没发出去时，补按回车；确认发出去了才算送达，也不重复打字（2027-01-01 T241 停了近 11 小时）
+# 假界面：前 eat 个回车只当换行；extra 是用户接着打的字；有 open 文件后回车才管用
+cat > "$T/eat.mjs" <<'EOS'
+import fs from 'node:fs';
+const [got, eat, extra = '', hang = 0] = process.argv.slice(2);
+const bar = '─'.repeat(40); let box = ''; let left = Number(eat);
+const draw = () => process.stdout.write(`\x1b[2J\x1b[H正文\r\n${bar}\r\n❯ ${box}\r\n${bar}\r\n底栏`);
+process.stdin.setRawMode(true);
+let held = '';
+process.stdin.on('data', (d) => {
+  if (!+hang) return read(d.toString());
+  // 卡住：先不显示，到时间再一起处理，混在文字里的回车不算
+  if (!held) setTimeout(() => { box += held.replace(/\r/g, ''); held = ''; draw(); process.stdin.removeAllListeners('data'); process.stdin.on('data', (x) => read(x.toString())); }, +hang);
+  held += d;
+});
+const read = (d) => {
+  for (const c of d) {
+    if (c !== '\r') { box += c; continue; }
+    fs.appendFileSync(`${got}.keys`, 'E');
+    if (left > 0 && !fs.existsSync(`${got}.open`)) { left--; if (extra && !box.endsWith(extra)) box += extra; continue; }
+    if (box) fs.appendFileSync(got, `${box}\n`);
+    box = '';
+  }
+  draw();
+};
+process.on('SIGUSR1', () => { box = ''; draw(); });
+draw(); fs.writeFileSync(`${got}.up`, '');
+EOS
+long="$(printf '第%s项要写明计分单位和分母。' $(seq 12))"
+eater() { # 名字 吞几个回车 [用户接着打的字]
+  tmux new-window -d -t "$S:" -n "eat-$1" "exec node '$T/eat.mjs' '$T/eat-$1' $2 '${3:-}' ${4:-0}"
+  for _ in $(seq 100); do [[ -e $T/eat-$1.up ]] && break; sleep 0.1; done
+  "$CREW" init "$T/crew-$1" --pane "$(tmux display -p -t "$S:eat-$1" '#{pane_id}')" --agent codex >/dev/null
+}
+say() { CREW_DIR=$T/crew-$1 CREW_TASK=X "$CREW" send coord "$2"; }
+count() { grep -c "\"type\":\"$2\"" "$T/crew-$1/log.jsonl" || true; }
+empty() { ! ls "$T/crew-$1/outbox/coord/" | grep -q .; }
+stop() { kill "$(cat "$T/crew-$1/outbox/coord.flusher" 2>/dev/null)" 2>/dev/null || true; }
+for k in 'none 0' 'once 1' 'stuck 99' 'user 99 我还没说完'; do eater $k; done; eater hang 0 '' 7000
+for k in none once stuck user hang; do say $k "$long" > "$T/out-$k" & done; wait
+for k in none once hang; do # hang：界面卡得比等显示的时间还久，空框不能当成已发出
+  grep -q '已送达' "$T/out-$k" || fail "$k 应送达: $(cat "$T/out-$k")"
+  [[ $(wc -l < "$T/eat-$k") == 1 ]] || fail "$k 应只收到一条: $(cat "$T/eat-$k")"
+  [[ $(count $k unsent) == 0 && $(count $k delivered) == 1 ]] || fail "$k 日志"
+done
+[[ $(cat "$T/eat-none.keys") == E ]] || fail "正常发出时不应多按回车"
+[[ $(cat "$T/eat-once.keys") == EE ]] || fail "吞了一次应只补一次: $(cat "$T/eat-once.keys")"
+for k in stuck user; do
+  grep -q '还没发出去' "$T/out-$k" || fail "$k 不应报已送达: $(cat "$T/out-$k")"
+  [[ $(count $k unsent) == 1 && $(count $k delivered) == 0 ]] && ! empty $k || fail "$k 没发出去不应记已送达"
+  CREW_DIR=$T/crew-$k "$CREW" status | grep -q '在输入框里没发出去' || fail "$k 状态页应写明"
+done
+[[ $(cat "$T/eat-user.keys") == E ]] || fail "框里有用户接着打的字时不应替他按回车"
+touch "$T/eat-stuck.open"; kill -USR1 "$(tmux display -p -t "$S:eat-user" '#{pane_pid}')" # 用户自己处理掉了
+for k in stuck user; do
+  for _ in $(seq 40); do empty $k && break; sleep 0.5; done
+  empty $k && [[ $(count $k delivered) == 1 && $(count $k unsent) == 1 ]] || fail "$k 之后应送达"
+  [[ ! -e $T/crew-$k/outbox/coord.typed ]] || fail "$k 送达后应清掉记号"
+done
+[[ $(wc -l < "$T/eat-stuck") == 1 ]] || fail "补按成功后应只有一条，不能重复打字"
+
+# 框里留着没发出去的字时窗格换了进程：字没了，要重打
+eater swap 99; say swap "$long" >/dev/null; stop swap
+tmux respawn-pane -k -t "$S:eat-swap" "exec node '$T/eat.mjs' '$T/eat-swap2' 0"
+for _ in $(seq 100); do [[ -e $T/eat-swap2.up ]] && break; sleep 0.1; done
+CREW_DIR=$T/crew-swap CREW_TASK=X "$CREW" send coord 第二条 >/dev/null
+[[ $(wc -l < "$T/eat-swap2") == 2 ]] || fail "换了进程应重打: $(cat "$T/eat-swap2")"
+
+# 下级一直没收到：告诉上级，只说一次
+card T1; "$CREW" spawn T1 codex --readonly >/dev/null
+TP=$(dec tasks.T1.pane | tr -d '"')
+node -e 'const f=process.argv[1],fs=require("fs"),s=JSON.parse(fs.readFileSync(f));delete s.tasks.T1.binding;s.tasks.T1.strictInstance=false;fs.writeFileSync(f,JSON.stringify(s))' "$CREW_DIR/crew.json"
+tmux respawn-pane -k -t "$TP" "exec node '$T/eat.mjs' '$T/eat-T1' 99"
+for _ in $(seq 100); do [[ -e $T/eat-T1.up ]] && break; sleep 0.1; done
+CREW_TEST_UNSENT_MS=1000 TMUX_PANE=$P "$CREW" send T1 "$long" | grep -q '还没发出去' || fail "T1 应报没发出去"
+told() { grep -c '"type":"queued","to":"coord".*T1 没收到消息' "$CREW_DIR/log.jsonl" || true; }
+for _ in $(seq 40); do [[ $(told) -ge 1 ]] && break; sleep 0.5; done
+sleep 7; [[ $(told) == 1 ]] || fail "应告诉上级一次: $(told)"
+kill "$(cat "$CREW_DIR/outbox/T1.flusher" 2>/dev/null)" 2>/dev/null || true
 fi
 if part discuss; then
 # 8. 讨论组：独立第 1 轮 → 自动开第 2 轮 → 成员关闭也能推进 → 协调会话派子 agent 写总结

@@ -8,7 +8,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import {
-  stripAnsi, inputText, boxEmpty, hasDialog, codexCurrentWorktree, dialogClosableByEsc, isBusy, pickOption,
+  stripAnsi, inputText, boxEmpty, draftState, hasDialog, codexCurrentWorktree, dialogClosableByEsc, isBusy, pickOption,
   sections, findSection, firstLine, cutSection,
 } from '../lib/text.mjs';
 import { CLEAR, coordPhases, coordReminder, requireRotation, workChange, buildCli, healthFor, healthLine, guardActor, instanceTag, guardTransition, prepareRotation, phases, rotationAt } from '../lib/lifecycle.mjs';
@@ -570,12 +570,40 @@ function blocked(pane, agent, sure = false) {
 function typeLine(pane, agent, text) {
   tmux('send-keys', '-t', pane, '-l', text);
   sleep(1000); // Codex 把紧跟在文字后的回车当作粘贴里的换行
+  let seen = draft(pane, agent, text) !== 'gone';
+  for (let i = 0; i < 20 && !seen; i++) { sleep(200); seen = draft(pane, agent, text) !== 'gone'; } // 字还没显示出来，先等它
   // 忙时也按回车：Codex 会插入当前这一轮（Tab 则要等整轮结束）；Claude 会排队
   tmux('send-keys', '-t', pane, 'Enter');
   if (agent === 'agy') {
     // agy 忙时回车只是排队到整轮结束；alt+m 让它在当前工具调用结束后就处理
     sleep(800);
     if (/alt\+m to send immediately/.test(stripAnsi(capture(pane)))) tmux('send-keys', '-t', pane, 'M-m');
+  }
+  return seen;
+}
+
+// 打字、按回车，再确认字离开了输入框。Codex 来不及处理长消息时，会把隔了 1 秒的回车也当成粘贴里的换行，字就一直留在框里
+// （2027-01-01 T241 因此停了近 11 小时）。看不出来的（不认得的程序、弹了对话框）照旧当作已发出。返回 false 表示没发出去
+const draft = (pane, agent, text) => draftState(capture(pane, true), text, agent);
+function sendLine(pane, agent, text) {
+  const seen = typeLine(pane, agent, text);
+  return confirmSent(pane, agent, text, 3, seen);
+}
+// seen 为 false：按回车前一直没看到字，这时框是空的可能是界面还卡着，多等一会儿再算发出
+function confirmSent(pane, agent, text, presses, seen = true) {
+  for (;;) {
+    let now;
+    // 电脑卡时，界面要过一会儿才变；两秒还没变才补按
+    for (let i = 0; i < (seen ? 10 : 40); i++) {
+      sleep(200);
+      now = draft(pane, agent, text);
+      if ((now === 'gone' && seen) || (now === null && i)) return true;
+      if (now === 'held' || now === 'mixed') seen = true;
+    }
+    if (now === 'gone') return true;
+    // 后面多了别的字，多半是用户在打：替他按回车会把没写完的一起发出去
+    if (now !== 'held' || !presses--) return now === null;
+    tmux('send-keys', '-t', pane, 'Enter');
   }
 }
 
@@ -618,6 +646,7 @@ function countEvent(s, id, event) {
 }
 
 const outbox = (dir, to) => path.join(dir, 'outbox', to);
+const UNSENT_MS = Number(process.env.CREW_TEST_UNSENT_MS) || 3 * 60 * 1000; // 消息在输入框里这么久还没发出去，就告诉上级
 const REDRAW_MS = 3 * 60 * 1000; // 因为输入框有字排了这么久，就让对方重画一次；重画过还送不出去，隔这么久再画
 
 // 只有收件锁可嵌套状态锁，反向会让交接与发消息互等。
@@ -628,6 +657,13 @@ function flush(dir, to) {
     const files = fs.existsSync(box) ? fs.readdirSync(box).filter((f) => f.endsWith('.txt')).sort() : [];
     // 重画过的队列，看清整个输入框是空的才投，直到送完：刚画好的屏幕可能露出用户写了几行的草稿，也可能还没画全
     const mark = `${box}.redraw`;
+    // 已经打进输入框、但没发出去的那条：不能再打一遍，只补按回车。窗格里换了进程，框里的字就没了，要重打
+    const typedFile = `${box}.typed`;
+    const typedNow = (f, pane) => {
+      try { const x = JSON.parse(read(typedFile)); if (x.f === f && x.proc === paneKey(pane)) return x; } catch {}
+      return null;
+    };
+    const paneKey = (pane) => tmux('display', '-p', '-t', pane, '#{pane_id} #{pane_pid}');
     let sent = 0;
     for (const f of files) {
       const now = new Date();
@@ -655,6 +691,8 @@ function flush(dir, to) {
         if (off) why = 'size'; // 屏幕不可信，马上改
         else if (off === null) why = blocked(pane, agent, true); // 不知道可不可信，看清是空的才投
       }
+      const typed = why === 'dead' || why === 'shell' ? null : typedNow(f, pane);
+      if (typed && why === 'typing') why = null; // 框里的字是 crew 自己打的
       if (why) {
         fs.writeFileSync(`${box}.status`, `${why} ${nowIso()}\n`);
         const now = Date.now();
@@ -670,12 +708,23 @@ function flush(dir, to) {
       const notice = to === 'coord' && !st.coord.rotationDue?.delivered && coordReminder(st.coord);
       const attach = notice && text.length + notice.length + 1 <= (INLINE_LIMIT[agent] || INLINE_DEFAULT);
       if (attach) text += ' ' + notice;
-      typeLine(pane, agent, text);
+      const withNotice = typed ? typed.attach : !!attach;
+      if (typed) text = typed.text;
+      const sentOk = typed ? confirmSent(pane, agent, text, 1) : sendLine(pane, agent, text);
+      if (!sentOk) {
+        if (!typed) {
+          fs.writeFileSync(typedFile, JSON.stringify({ f, proc: paneKey(pane), at: Date.now(), text, attach: withNotice }));
+          log(dir, { type: 'unsent', to, text });
+        }
+        fs.writeFileSync(`${box}.status`, `unsent ${nowIso()}\n`);
+        return { sent, left: files.length - sent, why: 'unsent', since: typed?.at };
+      }
+      fs.rmSync(typedFile, { force: true });
       fs.unlinkSync(path.join(box, f));
       log(dir, { type: 'delivered', to, text });
       updateState(dir, s => {
         countEvent(s, to, 'received');
-        if (attach && s.coord.rotationDue?.kind === st.coord.rotationDue.kind) s.coord.rotationDue.delivered = true;
+        if (withNotice && s.coord.rotationDue && s.coord.rotationDue.kind === st.coord.rotationDue?.kind) s.coord.rotationDue.delivered = true;
       });
       sent++;
       if (sent < files.length) sleep(1500);
@@ -710,6 +759,7 @@ const WHY = {
   dead: '目标窗口已不存在，消息留在 outbox 里（crew status 可见）',
   dialog: '对方窗口正显示对话框，已排队，后台每几秒重试',
   typing: '对方输入框里有没发出的文字（可能是用户在打字），已排队，后台每几秒重试；超过 3 分钟会让对方重画屏幕再看',
+  unsent: '消息已打进对方输入框，但补按了几次回车还没发出去；后台继续补按。框里多了别的字时不按，免得把用户没写完的一起发出去',
   size: '对方屏幕没画对（终端尺寸和窗格对不上），看不清输入框，已让它重画；已排队，后台每几秒重试',
   shell: '对方窗口里只有 shell、没有在跑 agent（打进去会被当成命令执行），已排队；在那个窗口启动 claude/codex/agy 后自动送达',
 };
@@ -1862,8 +1912,9 @@ function cmdRotateDaemon([key]) {
       return true;
     });
     if (!mine) return;
-    typeLine(pane, agent, first);
-    log(dir, { type: 'rotation', id: 'coord', key, action: 'brief' });
+    const sentOk = sendLine(pane, agent, first);
+    log(dir, { type: 'rotation', id: 'coord', key, action: 'brief', ...(sentOk ? {} : { unsent: true }) });
+    if (!sentOk) updateState(dir, (s) => { if (s.coord.rotation?.key === key) s.coord.rotation.error = '接班说明在协调窗口的输入框里，没发出去，请在那里按回车'; });
   });
 }
 
@@ -3199,7 +3250,7 @@ function cmdStatus() {
     if (!n) return '';
     let why = '';
     try { why = read(`${box}.status`).split(' ')[0]; } catch {}
-    return `${n} 条待送${why ? `（${{ rotation: '交接中', identity: '窗格归属不符', dead: '窗口已不存在', dialog: '对话框挡着', typing: '输入框有字', size: '屏幕没画对', shell: '窗口里没有 agent' }[why] || why}）` : ''}`;
+    return `${n} 条待送${why ? `（${{ rotation: '交接中', identity: '窗格归属不符', dead: '窗口已不存在', dialog: '对话框挡着', typing: '输入框有字', size: '屏幕没画对', unsent: '在输入框里没发出去', shell: '窗口里没有 agent' }[why] || why}）` : ''}`;
   };
   const open = Object.entries(st.questions || {}).filter(([, x]) => x.state === 'open');
   if (open.length) {
@@ -3296,12 +3347,17 @@ function cmdFlushDaemon(argv) {
   const dir = crewDir();
   const pidFile = `${outbox(dir, to)}.flusher`;
   const deadline = Date.now() + 6 * 3600 * 1000;
-  let dialogSince = 0;
+  let dialogSince = 0; let told = false;
   try {
     while (Date.now() < deadline) {
       sleep(4000);
       const r = flush(dir, to);
       if (r.left === 0 || ['dead', 'identity', 'rotation'].includes(r.why)) break;
+      // 一直发不出去，对方不会有回音，上级却以为送到了：说一声
+      if (r.why === 'unsent' && !told && to !== 'coord' && r.since && Date.now() - r.since > UNSENT_MS) {
+        told = true;
+        post(dir, parentOf(readState(dir), to), `[crew ${to} 没收到消息]`, `消息已打进它的输入框，超过 ${UNSENT_MS / 60000} 分钟没发出去。去那个窗口看看：只有 crew 的消息就按回车，有用户没写完的字就问用户`);
+      }
       if (r.why === 'dialog') {
         dialogSince ||= Date.now();
         const { pane } = target(readState(dir), to);
