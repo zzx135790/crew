@@ -14,7 +14,6 @@ import {
 import { endRound, guardMainline, isSelf, mainlineBrief, mainlineText, mainQuestions, movedText, rewritten, SELF_TAG } from '../lib/mainline.mjs';
 import { CLEAR, coordPhases, coordReminder, requireRotation, ROUND, ROUND_USE, ANSWER_USE, roundLine, roundNow, checkUse, guardRound, unseenWay, seeWay, buildCli, healthFor, healthLine, guardActor, instanceTag, guardTransition, prepareRotation, phases, rotationAt } from '../lib/lifecycle.mjs';
 import { listSkills } from '../lib/skills.mjs';
-import { readonlyOutputWarning, readonlyWritePolicy } from '../lib/readonly-preflight.mjs';
 import { SECTIONS as HARD_SECTIONS, pickConstraints, sectionsFor, roleOf, isReview, leftNote } from '../lib/constraints.mjs';
 import { parseModels, modelProblem, shownModel, shownNote } from '../lib/agymodel.mjs';
 import { KINDS, CODEX, kindOf, choose, label, defaultText, altText, nameHere, reviewedBy } from '../lib/kinds.mjs';
@@ -948,28 +947,29 @@ function checkChildId(lead, id) {
 // 2026-12-31 事故：子会话只设 TMUX_TMPDIR 就跑 kill-server，关掉了用户的全部 tmux 会话
 const NO_KILL_SERVER = '不运行 `tmux kill-server`，不关不是自己建的 tmux 会话和窗口。要测 tmux，先 `unset TMUX TMUX_PANE`，再设 `TMUX_TMPDIR` 或用 `tmux -L <自己起的名字>`，收尾只 `kill-session` 自己建的；'
   + '不 unset 的话 `TMUX_TMPDIR` 不起作用，命令会打到用户正在用的 tmux';
-function defaultForbid({ id, mode, workdir, dir, gpu, lead, st }) {
+// 执行会话和讨论成员都要守的
+const NO_PUSH = '不 push，不改远端仓库，不发布任何东西';
+const NO_DOWNLOAD = '不下载数据集、模型或权重，不安装软件包，不修改运行环境';
+const NO_GLOBAL_CONFIG = '不修改全局配置（~/.claude、~/.codex、~/.gemini、~/.agents、shell 配置等）';
+function defaultForbid({ id, mode, workdir, dir, gpu, lead }) {
   const own = `${path.join(dir, 'results', `${id}.md`)} 和 ${path.join(dir, 'results', `${id}.progress.md`)}`;
-  const policy = readonlyWritePolicy({
-    id, dir, workdir, lead,
-    ownedDirections: Object.entries(st?.directions || {}).filter(([, d]) => d.owner === id).map(([direction]) => direction),
-  });
+  const readonly = mode === 'readonly';
+  const scope = lead
+    ? `${readonly ? `不直接修改代码仓库 ${workdir}` : `代码只改自己的工作目录 ${workdir}`}。另外只写这些：${own}；`
+      + `项目页 ${path.join(dir, 'PROJECT.md')} 里“路线 ${id}”一节；${path.join(dir, 'directions')}/ 里自己负责的方向页；下级和自己讨论的卡 ${path.join(dir, 'tasks', `${id}-*.md`)}；`
+      + `不改下级分支、报告或其他任务的文件。小错也交原执行者修正并回报`
+    : readonly ? `不修改代码仓库 ${workdir} 里的任何文件；只写 ${own}，以及自己发起、卡号以 ${id}-D 开头并接数字的讨论卡`
+      : `只修改工作目录 ${workdir} 里的文件，以及 ${own}`;
   return [
-    '不 push，不改远端仓库，不发布任何东西',
-    '不下载数据集、模型或权重，不安装软件包，不修改运行环境',
+    NO_PUSH,
+    NO_DOWNLOAD,
     `不训练模型，不启动长时间或大量占用资源的任务${gpu ? '' : '，不使用 GPU'}`,
-    ...(lead
-      ? [mode === 'readonly' ? policy.text : `代码只改自己的工作目录 ${workdir}。另外只写这些：${own}；`
-        + `项目页 ${path.join(dir, 'PROJECT.md')} 里“路线 ${id}”一节；${path.join(dir, 'directions')}/ 里自己负责的方向页；下级和自己讨论的卡 ${path.join(dir, 'tasks', `${id}-*.md`)}；`
-        + `不改下级分支、报告或其他任务的文件。小错也交原执行者修正并回报`]
-      : [mode === 'readonly'
-        ? policy.text
-        : `只修改工作目录 ${workdir} 里的文件，以及 ${own}`,
-      `不修改 PROJECT.md、任务卡和其他任务的文件（自己发起、卡号以 ${id}-D 开头并接数字的讨论议题卡除外）`]),
+    `${scope}${readonly ? '。任务卡要求写到这个范围以外、又没有特许的，写进自己的报告并注明原定文件名，由上级归档' : ''}`,
+    ...(lead ? [] : [`不修改 PROJECT.md、任务卡和其他任务的文件（自己发起、卡号以 ${id}-D 开头并接数字的讨论议题卡除外）`]),
     lead
       ? `crew spawn / reopen / close / rebrief 只用于你的下级（编号 ${id}-…）；不用别的方式启动 agent 会话`
       : '不运行 crew spawn / reopen，也不用别的方式启动 agent 会话；crew discuss / close 只按开工包“讨论组”一节用于你自己发起的讨论',
-    '不修改全局配置（~/.claude、~/.codex、~/.gemini、~/.agents、shell 配置等）',
+    NO_GLOBAL_CONFIG,
     NO_KILL_SERVER,
   ];
 }
@@ -1290,15 +1290,6 @@ function cmdSpawn(argv) {
     }).join('\n') + '\n换平台，或改任务卡的“技能”节（crew skills 查看各平台技能）');
   }
 
-  if (mode === 'readonly') {
-    const policy = readonlyWritePolicy({
-      id, dir, workdir, lead: role === 'lead',
-      ownedDirections: Object.entries(st.directions || {}).filter(([, d]) => d.owner === id).map(([direction]) => direction),
-    });
-    const warning = readonlyOutputWarning(card, policy);
-    if (warning) console.log(`提醒：${warning}`);
-  }
-
   // 3. 开工包
   const report = path.join(dir, 'results', `${id}.md`);
   const progress = path.join(dir, 'results', `${id}.progress.md`);
@@ -1391,7 +1382,7 @@ function writeBrief(dir, st, id, info, tx) {
   const kind = roleOf({ judge: st.judge === id, role, way: wayOf(info) });
   const picked = pickConstraints(hard, sectionsFor({ who: kind, gpu, allow, review: isReview(id, read(info.card).split('\n')[0]) }));
   info.left = picked.left;
-  const forbid = defaultForbid({ id, mode, workdir, dir, gpu, lead, st });
+  const forbid = defaultForbid({ id, mode, workdir, dir, gpu, lead });
   const cardForbid = (findSection(card, '禁止') || '').split('\n').map((l) => l.replace(/^[-*\s]+/, '').trim()).filter(Boolean);
   const forbidText = [...forbid, ...cardForbid].map((l) => `- ${l}`).join('\n')
     + (allow ? `\n\n本任务特许（优先于上面的默认禁止；只限原话和范围所说的。标“协调会话代批”的是代批，不是用户原话；其余是用户的决定）：${allowText(st, allow)}` : '')
@@ -2570,13 +2561,13 @@ function cmdDiscuss(argv) {
       const brief = path.join(dir, 'tasks', `${id}.brief.md`);
       const own = `${ddir}/r<轮次>-${letters[i]}.md`;
       const forbid = [
-        '不 push，不改远端仓库，不发布任何东西',
-        '不下载数据集、模型或权重，不安装软件包，不修改运行环境',
+        NO_PUSH,
+        NO_DOWNLOAD,
         '不训练模型，不运行实验或长时间任务，不使用 GPU',
         `不修改代码仓库或其他任何文件；只写自己的发言文件 ${own}`,
         '不修改 PROJECT.md、议题卡和其他成员的文件',
         '不启动其他 agent 会话，不运行 crew spawn / discuss / reopen / close',
-        '不修改全局配置（~/.claude、~/.codex、~/.gemini、~/.agents、shell 配置等）',
+        NO_GLOBAL_CONFIG,
         NO_KILL_SERVER,
       ];
       fs.writeFileSync(brief, tpl('discuss-brief.md', {

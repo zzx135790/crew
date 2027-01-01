@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # crew 机制自测：用 cat 代替真实 agent（CREW_TEST_CLI=1），不消耗任何模型额度。
 # 覆盖：spawn / done / 依据变更提醒 / reopen 保留上一轮报告 / close / 接续 spawn / GPU 重叠提醒 / 讨论组（协调会话发起、执行会话发起）/ 路线负责人层级 / 决定账本与原话核对 / 结论索引。
-# 用法：test/mechanics.sh [basic|discuss|question|subdiscuss|levels|numbers|grants|archive|direction|direction2|direction3|direction4|rules|roles|coord|coordgate|names|send|preflight]；不带参数按顺序全跑。各段互不依赖，npm test 用 test/run.sh 并行跑。
+# 用法：test/mechanics.sh [basic|discuss|question|subdiscuss|levels|numbers|grants|archive|direction|direction2|direction3|direction4|rules|roles|coord|coordgate|names|send|readonly]；不带参数按顺序全跑。各段互不依赖，npm test 用 test/run.sh 并行跑。
 set -euo pipefail
 ONLY=${1:-}
-case $ONLY in ''|basic|discuss|question|subdiscuss|levels|numbers|grants|archive|direction|direction2|direction3|direction4|rules|roles|coord|coordgate|names|send|preflight) ;; *) echo "没有这一段: $ONLY"; exit 2;; esac
+case $ONLY in ''|basic|discuss|question|subdiscuss|levels|numbers|grants|archive|direction|direction2|direction3|direction4|rules|roles|coord|coordgate|names|send|readonly) ;; *) echo "没有这一段: $ONLY"; exit 2;; esac
 part() { [[ -z $ONLY || $ONLY == "$1" ]]; }
 CREW="$(cd "$(dirname "$0")" && pwd)/with-kind.sh"   # spawn 没写类型时补一个，其余原样交给 bin/crew
 source "$(dirname "${BASH_SOURCE[0]}")/tmux-isolate.sh"
@@ -1783,77 +1783,20 @@ named N1-D2 比两种问法; "$CREW" discuss N1-D2 --approve >/dev/null; CREW_TA
 node -e 'const f=process.argv[1],fs=require("fs"),s=JSON.parse(fs.readFileSync(f));for(const k of ["short","cardShort"])delete s.tasks["ND-A"][k];fs.writeFileSync(f,JSON.stringify(s))' "$CREW_DIR/crew.json"; row ND-A 用哪种头
 fi
 
-if part preflight; then
-  card T6
-  python3 - "$CREW_DIR/tasks/T6.md" <<'PYT6CARD'
-import sys
-p = sys.argv[1]
-s = open(p, encoding='utf-8').read()
-start = s.index('## 只做')
-end = s.index('\n## 不做', start)
-s = s[:start] + '## 只做\n在协作目录建立 `research_T6/research_plan.md`。\n\n## 不做' + s[end + len('\n## 不做'):]
-open(p, 'w', encoding='utf-8').write(s)
-PYT6CARD
-  out=$("$CREW" spawn T6 codex --readonly)
-  printf '%s\n' "$out" | grep -Fq '只读派工预检' || fail "派工前应提示任务卡额外产物"
-  grep -Fq "只写 $CREW_DIR/results/T6.md 和 $CREW_DIR/results/T6.progress.md" "$CREW_DIR/tasks/T6.brief.md" || fail "提示不得扩大开工包写入范围"
-  printf '%s\n' "$out" | grep -Fq 'research_T6/research_plan.md' || fail "提示应点明具体冲突产物"
-  card T8
-  python3 - "$CREW_DIR/tasks/T8.md" <<'PYT6REPORT'
-import sys
-p = sys.argv[1]
-s = open(p, encoding='utf-8').read()
-start = s.index('## 只做')
-end = s.index('\n## 不做', start)
-s = s[:start] + '## 只做\n将结论写入 `results/T8.md`，核对输入 `source.md`。\n\n## 不做' + s[end + len('\n## 不做'):]
-open(p, 'w', encoding='utf-8').write(s)
-PYT6REPORT
-  out=$("$CREW" spawn T8 codex --readonly)
-  printf '%s\n' "$out" | grep -Fq '只读派工预检' && fail "正常报告产物不应提示"
-  card T7
-  python3 - "$CREW_DIR/tasks/T7.md" <<'PYT6WRITABLE'
-import sys
-p = sys.argv[1]
-s = open(p, encoding='utf-8').read()
-start = s.index('## 只做')
-end = s.index('\n## 不做', start)
-s = s[:start] + '## 只做\n在工作目录生成 `research_T7/plan.md`。\n\n## 不做' + s[end + len('\n## 不做'):]
-open(p, 'w', encoding='utf-8').write(s)
-PYT6WRITABLE
-  out=$("$CREW" spawn T7 codex)
-  printf '%s\n' "$out" | grep -Fq '只读派工预检' && fail "普通可写任务不应触发只读提示"
-  card TL
-  python3 - "$CREW_DIR/tasks/TL.md" <<'PYT6LEAD'
-import sys
-p = sys.argv[1]
-s = open(p, encoding='utf-8').read()
-start = s.index('## 只做')
-end = s.index('\n## 不做', start)
-s = s[:start] + '## 只做\n更新 `PROJECT.md` 中路线 TL，建立 `tasks/TL-1.md` 和 `tasks/TL-D1.md`，写入 `research_TL/private.md`。\n\n## 不做' + s[end + len('\n## 不做'):]
-open(p, 'w', encoding='utf-8').write(s)
-PYT6LEAD
-  out=$("$CREW" spawn TL codex --readonly --lead)
-  printf '%s\n' "$out" | grep -Fq 'research_TL/private.md' || fail "只读 leader 的越界文件应继续提示"
-  printf '%s\n' "$out" | grep -Fq 'tasks/TL-1.md' && fail "只读 leader 的下级任务卡应按既有白名单放行"
-  printf '%s\n' "$out" | grep -Fq 'tasks/TL-D1.md' && fail "只读 leader 的讨论卡应按既有白名单放行"
-  grep -Fq "项目页 $CREW_DIR/PROJECT.md 里“路线 TL”一节" "$CREW_DIR/tasks/TL.brief.md" || fail "只读 leader 的路线节权限应保留"
-  grep -Fq "$CREW_DIR/tasks/TL-*.md" "$CREW_DIR/tasks/TL.brief.md" || fail "只读 leader 的讨论卡权限应保留"
-  card T9
-  python3 - "$CREW_DIR/tasks/T9.md" <<'PYT6DISCUSS'
-import sys
-p = sys.argv[1]
-s = open(p, encoding='utf-8').read()
-start = s.index('## 只做')
-end = s.index('\n## 不做', start)
-s = s[:start] + '## 只做\n写 `tasks/T9-D1.md` 并建立 `tasks/T8-D1.md`。\n\n## 不做' + s[end + len('\n## 不做'):]
-open(p, 'w', encoding='utf-8').write(s)
-PYT6DISCUSS
-  out=$("$CREW" spawn T9 codex --readonly)
-  printf '%s\n' "$out" | grep -Fq '只读派工预检' || fail "普通只读任务写其他任务卡时应提示"
-  printf '%s\n' "$out" | grep -Fq 'tasks/T8-D1.md' || fail "普通只读任务应提示其他任务讨论卡"
-  printf '%s\n' "$out" | grep -Fq 'tasks/T9-D1.md' && fail "普通只读任务自己的讨论卡应放行"
-  grep -Fq '自己发起、卡号以 T9-D 开头并接数字的讨论卡' "$CREW_DIR/tasks/T9.brief.md" || fail "普通只读任务的讨论卡例外应保留在开工包"
-  grep -Fq "$CREW_DIR/tasks/T9-D<n>.md" "$CREW_DIR/tasks/T9.brief.md" && fail "占位写法不应作为字面路径写进开工包"
-  echo "通过：提示 T2 类产物冲突；TL 下级卡和讨论卡可用；普通只读任务仅可写自己的讨论卡"
+if part readonly; then
+# 只读任务的开工包写清能写哪些文件；任务卡要求写到范围以外时照范围办，内容进自己的报告
+B=$CREW_DIR/tasks
+outside='任务卡要求写到这个范围以外、又没有特许的，写进自己的报告并注明原定文件名，由上级归档'
+card T6; "$CREW" spawn T6 codex --readonly >/dev/null
+grep -Fq "只写 $CREW_DIR/results/T6.md 和 $CREW_DIR/results/T6.progress.md" "$B/T6.brief.md" || fail "只读任务只能写自己的报告和进度"
+grep -Fq '自己发起、卡号以 T6-D 开头并接数字的讨论卡' "$B/T6.brief.md" || fail "只读任务能写自己的讨论卡"
+grep -Fq "$B/T6-D<n>.md" "$B/T6.brief.md" && fail "占位写法不应作为字面路径写进开工包"
+grep -Fq "$outside" "$B/T6.brief.md" || fail "只读任务的开工包应说明任务卡要求写到范围外时怎么办"
+card TL; "$CREW" spawn TL codex --readonly --lead >/dev/null
+grep -Fq "项目页 $CREW_DIR/PROJECT.md 里“路线 TL”一节" "$B/TL.brief.md" || fail "只读负责人能写自己那节路线"
+grep -Fq "$B/TL-*.md" "$B/TL.brief.md" || fail "只读负责人能写下级和自己讨论的卡"
+grep -Fq "$outside" "$B/TL.brief.md" || fail "只读负责人的开工包也要有这句"
+card T7; "$CREW" spawn T7 codex >/dev/null
+grep -Fq "$outside" "$B/T7.brief.md" && fail "能改代码的任务不加这句"
 fi
 echo "mechanics${ONLY:+ $ONLY}: 全部通过"
