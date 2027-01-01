@@ -1827,6 +1827,21 @@ PYT6LEAD
   printf '%s\n' "$out" | grep -Fq 'tasks/TL-D1.md' && fail "只读 leader 的讨论卡应按既有白名单放行"
   grep -Fq "项目页 $CREW_DIR/PROJECT.md 里“路线 TL”一节" "$CREW_DIR/tasks/TL.brief.md" || fail "只读 leader 的路线节权限应保留"
   grep -Fq "$CREW_DIR/tasks/TL-*.md" "$CREW_DIR/tasks/TL.brief.md" || fail "只读 leader 的讨论卡权限应保留"
-  echo "通过：派工前提示 T2 类产物冲突；TL 下级卡和讨论卡可用，其他路径仍提示"
+  card T9
+  python3 - "$CREW_DIR/tasks/T9.md" <<'PYT6DISCUSS'
+import sys
+p = sys.argv[1]
+s = open(p, encoding='utf-8').read()
+start = s.index('## 只做')
+end = s.index('\n## 不做', start)
+s = s[:start] + '## 只做\n写 `tasks/T9-D1.md` 并建立 `tasks/T8-D1.md`。\n\n## 不做' + s[end + len('\n## 不做'):]
+open(p, 'w', encoding='utf-8').write(s)
+PYT6DISCUSS
+  out=$("$CREW" spawn T9 codex --readonly)
+  printf '%s\n' "$out" | grep -Fq '只读派工预检' || fail "普通只读任务写其他任务卡时应提示"
+  printf '%s\n' "$out" | grep -Fq 'tasks/T8-D1.md' || fail "普通只读任务应提示其他任务讨论卡"
+  printf '%s\n' "$out" | grep -Fq 'tasks/T9-D1.md' && fail "普通只读任务自己的讨论卡应放行"
+  grep -Fq "自己发起的讨论卡 $CREW_DIR/tasks/T9-D<n>.md" "$CREW_DIR/tasks/T9.brief.md" || fail "普通只读任务的讨论卡例外应保留在开工包"
+  echo "通过：提示 T2 类产物冲突；TL 下级卡和讨论卡可用；普通只读任务仅可写自己的讨论卡"
 fi
 echo "mechanics${ONLY:+ $ONLY}: 全部通过"

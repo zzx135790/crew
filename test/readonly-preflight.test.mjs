@@ -18,7 +18,7 @@ test('T2 类明确额外产物在只读任务派出前提示，且提示保留�
   assert.match(warning, /任务报告或进度/);
   assert.match(warning, /上级代为归档/);
   assert.match(warning, /不授予权限，也不阻止派工/);
-  assert.equal(allowed.text, '不修改代码仓库 /repository 里的任何文件；只写 /cooperation/results/T6.md 和 /cooperation/results/T6.progress.md');
+  assert.equal(allowed.text, '不修改代码仓库 /repository 里的任何文件；只写 /cooperation/results/T6.md 和 /cooperation/results/T6.progress.md，以及自己发起的讨论卡 /cooperation/tasks/T6-D<n>.md');
 });
 
 test('本任务报告和进度可以写，引用输入及不做里的禁止路径不误报', () => {
@@ -75,4 +75,25 @@ test('目标、只做和完成标准中的明确禁止写入不误报，正向�
     '完成标准': '输出到 `results/final.md`。',
   };
   assert.deepEqual(readonlyOutputConflicts(positive, policy()), ['docs/new.md', 'lib/crew.mjs', 'results/final.md']);
+});
+
+test('不加写入动作不提示', () => {
+  const negative = { '目标': '不修改 `bin/crew`。' };
+  assert.deepEqual(readonlyOutputConflicts(negative, policy()), []);
+});
+
+test('不能复现后写入仍提示', () => {
+  const positive = { '只做': '把不能复现的情况写入 `research_T6/open.md`。' };
+  assert.deepEqual(readonlyOutputConflicts(positive, policy()), ['research_T6/open.md']);
+});
+
+test('普通只读任务只可写自己的讨论卡，不可写下级或其他任务卡', () => {
+  const ordinary = policy();
+  const card = { '只做': '写 `tasks/T6-D1.md`、`tasks/T6-1.md` 和 `tasks/T7-D1.md`。' };
+  assert.equal(ordinary.allows('tasks/T6-D1.md'), true);
+  assert.equal(ordinary.allows('tasks/T6-1.md'), false);
+  assert.equal(ordinary.allows('tasks/T7-D1.md'), false);
+  assert.deepEqual(readonlyOutputConflicts(card, ordinary), ['tasks/T6-1.md', 'tasks/T7-D1.md']);
+  assert.match(ordinary.scope, /自己发起的讨论卡/);
+  assert.match(ordinary.text, /自己发起的讨论卡 \/cooperation\/tasks\/T6-D<n>\.md/);
 });
