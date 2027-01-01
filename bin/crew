@@ -141,7 +141,8 @@ const USAGE = `用法: crew <命令>
   judge --reply J编号 "意见"      由守门者独立答复，不产生授权
   pending [ID]                    查看当前身份或指定任务的交接待办
   rules                           当前身份的规则卡。会话压缩过上下文后，crew 会在它下一条命令后面自动附上
-  status                          待用户决定的问题、任务（编号后面是窗口的短名）、窗口、积压消息和本次会话轮换建议
+  status [<ID> | --all]           待用户决定的问题、没关闭的任务（编号后面是窗口的短名）、窗口、积压消息和本次会话轮换建议。
+                                  --all 连已关闭的一起列；给编号只看那一个，已关闭的带恢复命令
   table                           从已关闭实验的交付报告重新生成实验总表里的程序块（协作目录里有 EXPERIMENTS.md 才有用；
                                   crew close 会自动做，改了报告的“实验登记”之后手动跑一次）
   skills [claude|codex|agy] [--grep 关键词]
@@ -3414,17 +3415,17 @@ function observedState(dir) {
   });
 }
 
-function cmdStatus() {
-  const dir = crewDir();
-  const st = observedState(dir);
-  const pending = (to) => {
-    const box = outbox(dir, to);
-    const n = fs.existsSync(box) ? fs.readdirSync(box).filter((f) => f.endsWith('.txt')).length : 0;
-    if (!n) return '';
-    let why = '';
-    try { why = read(`${box}.status`).split(' ')[0]; } catch {}
-    return `${n} 条待送${why ? `（${{ rotation: '交接中', identity: '窗格归属不符', dead: '窗口已不存在', dialog: '对话框挡着', typing: '输入框有字', size: '屏幕没画对', unsent: '在输入框里没发出去', shell: '窗口里没有 agent' }[why] || why}）` : ''}`;
-  };
+function backlog(dir, to) {
+  const box = outbox(dir, to);
+  const n = fs.existsSync(box) ? fs.readdirSync(box).filter((f) => f.endsWith('.txt')).length : 0;
+  if (!n) return '';
+  let why = '';
+  try { why = read(`${box}.status`).split(' ')[0]; } catch {}
+  return `${n} 条待送${why ? `（${{ rotation: '交接中', identity: '窗格归属不符', dead: '窗口已不存在', dialog: '对话框挡着', typing: '输入框有字', size: '屏幕没画对', unsent: '在输入框里没发出去', shell: '窗口里没有 agent' }[why] || why}）` : ''}`;
+}
+
+// 任务以外的：要用户定的、提醒、协调窗口、讨论
+function projectStatus(dir, st) {
   const open = Object.entries(st.questions || {}).filter(([, x]) => x.state === 'open');
   if (open.length) {
     console.log(`待用户决定（${open.length}）：`);
@@ -3451,7 +3452,7 @@ function cmdStatus() {
   const wrong = wrongJudge(dir, st);
   for (const w of [...projectWarnings(dir), ...(wrong ? [wrongJudgeText(st, wrong)] : [])]) console.log(`提醒：${w}`);
   if (hasTable(dir)) for (const w of tableWarnings(dir)) console.log(`提醒：${w}`);
-  console.log(`协作目录 ${dir}\ntmux 会话 ${st.session}\n协调窗口 ${st.coord.pane}（${st.coord.agent}）${paneAlive(st.coord.pane) ? '' : ' 已不存在！请在新的协调窗口里重新 crew init'} ${pending('coord')}`);
+  console.log(`协作目录 ${dir}\ntmux 会话 ${st.session}\n协调窗口 ${st.coord.pane}（${st.coord.agent}）${paneAlive(st.coord.pane) ? '' : ' 已不存在！请在新的协调窗口里重新 crew init'} ${backlog(dir, 'coord')}`);
   const turn = st.coord.rotation;
   if (turn) console.log(`  coord · ${turn.key} ${coordPhases[turn.phase]}${turn.error ? '｜' + turn.error : ''}`);
   else if (st.coord.health) console.log(`  ${healthLine(st.coord.health, process.stdout.isTTY, false)}`);
@@ -3465,8 +3466,19 @@ function cmdStatus() {
       requested: `等${approver === 'coord' ? '你' : ` ${approver} `}批准（crew discuss ${g} --approve 或 --reject "原因"）`, approved: `已批准，等 ${d.initiator} 启动` }[d.phase];
     console.log(`讨论 ${g}${d.initiator && d.initiator !== 'coord' ? `（${d.initiator} 发起）` : ''}：${where}｜${d.ddir || d.card}`);
   }
-  const ids = Object.keys(st.tasks);
-  if (!ids.length) { console.log('还没有任务'); return; }
+}
+
+// 默认只列没关闭的任务：关闭的只增不减，几百个时每次都要读一遍
+function cmdStatus(argv) {
+  const { pos, opt } = parseKnown(argv, ['all'], []);
+  if (pos.length > 1 || (pos.length && opt.all) || pos[0]?.startsWith('-')) die('用法: crew status [<ID> | --all]');
+  const one = pos.length ? checkId(pos[0]) : null;
+  const dir = crewDir();
+  const st = observedState(dir);
+  if (one) task(st, one); else projectStatus(dir, st);
+  const all = Object.keys(st.tasks);
+  if (!all.length) { console.log('还没有任务'); return; }
+  const ids = one ? [one] : opt.all ? all : all.filter((id) => st.tasks[id].state !== 'closed');
   let windows = null; // 列不出来（比如 tmux 没在跑）就只写记下的短名
   try { windows = listWindows(); } catch {}
   // 窗口开着就照它现在的名字写，用户在 tmux 里手工改过的也对得上
@@ -3488,10 +3500,11 @@ function cmdStatus() {
       console.log(`  ${id} · ${r.key} ${note}${r.error ? '｜' + r.error : ''}`);
     }
     const rank = t.role === 'lead' ? '负责人 ' : t.parent && t.parent !== 'coord' && !t.group ? `↳${t.parent} ` : '';
-    console.log(`${id.padEnd(8)} ${pad(shown(w, t, id), 12)} ${t.agent.padEnd(6)} ${mdl.padEnd(17)} ${pad(t.pick ? `${t.pick.kind}${t.pick.off ? '（偏离）' : ''}` : '', 14)} ${t.state.padEnd(7)} ${win.padEnd(6)} ${rank}${changed.length ? `${changed.join('、')}开工后改过 ` : ''}${pending(id)}${t.state === 'closed' ? ` 恢复：${t.resume}` : ''}`);
+    console.log(`${id.padEnd(8)} ${pad(shown(w, t, id), 12)} ${t.agent.padEnd(6)} ${mdl.padEnd(17)} ${pad(t.pick ? `${t.pick.kind}${t.pick.off ? '（偏离）' : ''}` : '', 14)} ${t.state.padEnd(7)} ${win.padEnd(6)} ${rank}${changed.length ? `${changed.join('、')}开工后改过 ` : ''}${backlog(dir, id)}${t.state === 'closed' ? ` 恢复：${t.resume}` : ''}`);
     if (t.state !== 'closed' && t.health) console.log(`  ${t.lastRotation ? t.lastRotation + ' 已接管｜' : ''}${healthLine(t.health, process.stdout.isTTY)}`);
     if (t.state !== 'closed' && t.pick?.off) console.log(`  ${offText(t.pick)}`);
   }
+  if (!one && ids.length < all.length) console.log(`另有 ${all.length - ids.length} 个已关闭：看全部用 crew status --all，看一个用 crew status <ID>`);
 }
 
 function cmdSkills(argv) {

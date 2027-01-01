@@ -107,6 +107,19 @@ grep -q '独立审查任务只读原件.*不再派审' "$CREW_DIR/tasks/T1-rev.b
 fill_report T1-rev "必须先改无，小错一处"
 CREW_TASK=T1-rev "$CREW" done >/dev/null
 "$CREW" close T1-rev >/dev/null
+# status 默认只列没关闭的，关了的报个数；--all 全列，给编号只看那一个（关了的也能看）
+"$CREW" status > "$T/st"
+grep -q '^T1 ' "$T/st" && ! grep -q '^T1-rev ' "$T/st" || fail "默认不应列已关闭的任务: $(cat "$T/st")"
+grep -q '另有 1 个已关闭.*crew status --all' "$T/st" || fail "应说明还有几个已关闭、怎么看: $(cat "$T/st")"
+"$CREW" status --all > "$T/st"
+grep -q '^T1 ' "$T/st" && grep -q '^T1-rev .* closed .*恢复：cd ' "$T/st" && ! grep -q '个已关闭' "$T/st" || fail "--all 应全列: $(cat "$T/st")"
+"$CREW" status T1-rev > "$T/st"
+[[ $(grep -c . "$T/st") == 1 ]] && grep -q '^T1-rev .* closed .*恢复：cd ' "$T/st" || fail "给编号应只写那一个: $(cat "$T/st")"
+"$CREW" status T1 > "$T/st"
+grep -q '^T1 .* done ' "$T/st" && ! grep -q '^T2 ' "$T/st" && ! grep -q 协作目录 "$T/st" || fail "没关闭的也能单看: $(cat "$T/st")"
+out=$("$CREW" status 没有这个 2>&1) && fail "编号不合规应报错"
+out=$("$CREW" status T404 2>&1) && fail "没有的任务应报错"; grep -q '没有任务 T404' <<<"$out" || fail "提示: $out"
+out=$("$CREW" status --al 2>&1) && fail "认不出的选项应报错"; grep -q '用法: crew status' <<<"$out" || fail "提示: $out"
 "$CREW" send T1 "修正一处小错，无需再 done" >/dev/null
 echo c > "$WT/f.txt"
 git -C "$WT" -c user.name=t -c user.email=t@t commit -qam small
@@ -1729,7 +1742,7 @@ if part names; then
 B=$CREW_DIR/tasks
 wname() { tmux -u display -p -t "$(dec "tasks['$1'].pane" | tr -d '"')" '#{window_name}'; }
 is() { [[ $(wname "$1") == "$2" ]] || fail "$1 的窗口应叫 $2，实际 $(wname "$1")"; }
-row() { "$CREW" status > "$T/st"; grep -q "^$1  *$2 " "$T/st" || fail "status 里 $1 应写 $2: $(grep "^$1 " "$T/st")"; }
+row() { "$CREW" status "$1" > "$T/st"; grep -q "^$1  *$2 " "$T/st" || fail "status 里 $1 应写 $2: $(grep "^$1 " "$T/st")"; }
 named() { sed -i "s/^## 窗口名（可选）\$/&\n$2/" "$B/$1.md"; }
 # 1. 卡里写了用卡里的，会让 tmux 认错的字符去掉；没写取标题；不写平台
 card N1; named N1 '“审: 读出.代码”'; "$CREW" spawn N1 codex --readonly > "$T/o"; is N1 N1-审读出代码; row N1 审读出代码
