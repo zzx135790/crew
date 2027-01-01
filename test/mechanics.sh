@@ -1598,6 +1598,14 @@ until_() { local i; for i in $(seq 120); do "$@" && return 0; sleep 0.2; done; r
 is() { [[ $(phase) == "$1" ]]; }
 seen() { tmux capture-pane -p -J -t "$P" | grep -q -- "$1"; }
 fresh() { tmux send-keys -t "$P" C-u; sleep 0.2; tmux send-keys -t "$P" -R; tmux clear-history -t "$P"; } # 先清掉没回车的字，不然 cat 过后又回显
+# 接管输出：用户交代的事照做但不顶替主线；只有等用户的任务在跑不能停；反例是主线全等用户时停下
+accept_tip() {
+  local w
+  for w in '用户交代过.*这一轮就做，不用等用户再催' '不算本轮要回答的主线问题，除非它本身能回答那个问题' '本轮问题要选不等用户说话也能答的' \
+    '接管后先别停：停下来等消息之前，要已经派出至少一个不靠用户就能往前走的主线任务' '只有等用户开口的任务在跑，不算' '主线剩下的事都要用户定时，说清在等什么再停下' '不硬造任务' '只有要改主线才问用户'; do
+    grep -q -- "$w" "$T/o" || fail "接管输出缺 $w: $(cat "$T/o")"
+  done
+}
 co old round 选哪个方案 --done 方案定稿 "${MAIN[@]}"; card T1; co old spawn T1 codex || fail "$(cat "$T/o")"
 if CLAUDE_CODE_SESSION_ID=x TMUX_PANE=%99999 "$CREW" rotate coord > "$T/o" 2>&1; then fail "别的窗口不能替协调会话换"; fi
 if CREW_TASK=T1 "$CREW" rotate coord > "$T/o" 2>&1; then fail "子会话不能换协调会话"; fi
@@ -1628,7 +1636,8 @@ for w in '- 问1：哪种读出能用' '现在知道：第一种能跑' '「定�
 co new rotate coord --accept R1 || fail "$(cat "$T/o")"; is 无 || fail 没结束
 grep -q '问2：换个物体还行不行' "$T/o" && grep -q '写好本轮卡后会告诉你' "$T/o" && ! grep -q coord.suggest "$T/o" || fail "接管时应给主线、压住建议: $(cat "$T/o")"
 [[ $(dec 'coord.trail[0].user') == '"U1"' ]] || fail "用户改的一轮应记下编号"
-grep -q '上一轮已结束.*本轮卡' "$T/o" && grep -q 不用等用户再催 "$T/o" || fail "接管后应说明接着做: $(cat "$T/o")"
+grep -q '上一轮已结束.*本轮卡' "$T/o" || fail "接管后应说明写本轮卡: $(cat "$T/o")"
+accept_tip
 until_ seen 交接时的问题 || fail "接管后应送出排队的消息"
 co new rotate coord --accept R1; grep -q 未重复 "$T/o" || fail 重复接管
 if co new new T9 x; then fail "到期换来的新会话要先写自己的本轮卡"; fi; grep -q '还没有本轮卡' "$T/o" || fail "$(cat "$T/o")"
@@ -1710,6 +1719,7 @@ sleep 0.3; cx after rotate coord || fail "$(cat "$T/o")"
 node -e 'const f=process.argv[1],s=require(f); Object.assign(s.coord.rotation,{phase:"waiting",from:"after"}); require("fs").writeFileSync(f, JSON.stringify(s))' "$CREW_DIR/crew.json"
 CODEX_THREAD_ID=third TMUX_PANE=$CP "$CREW" rotate coord --accept R8 >"$T/o" 2>&1 || fail "$(cat "$T/o")"
 grep -q '本轮卡接着用.*重新判断' "$T/o" && [[ $(dec coord.round.question) == '"重新判断"' ]] || fail "没到期就换，本轮卡应留着: $(cat "$T/o")"
+accept_tip
 echo "协调会话换会话: 通过"
 fi
 
