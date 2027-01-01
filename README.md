@@ -58,7 +58,7 @@ flowchart TD
 
 - **用户决定逐字入账，杜绝假传圣旨**：用户的拍板用 `crew decide` 逐字记入 `DECISIONS.md`（编号 `U1, U2…`）。特权操作须通过 `--allow U3` 或 `decide --card` 显式带入开工包；交付报告中用 `「」` 引用的用户原话，`crew done` 会自动查账核验，对不上拒绝交付。
 - **长会话不丢规则**：`PROJECT.md` 只写现状（公共节 + 各路线节，超 30 行提醒），硬约束可用 `###` 按角色分发（所有人、负责人、执行任务、守门者、叩门人），避免无关变更打扰其他路线。会话上下文压缩后，下一条 `crew` 命令会自动重送该角色的规则卡（也可随时 `crew rules` 查看）。主会话答完本轮问题、问题变了或需要独立重评时轮换。
-- **按技能与模型选平台**：`crew skills` 列出三个平台各自安装的技能，`spawn` 时校验目标平台确实具备任务卡点名的技能；模型与 effort 匹配策略见 `references/models.md`。
+- **按技能与模型选平台**：`crew skills` 列出三个平台各自安装的技能，`spawn` 时校验目标平台确实具备任务卡点名的技能；新派的任务要写类型（`--kind`），平台、模型和档位按 `references/models.md` 的匹配表取默认，和默认不同要写理由（`--why`），都记进日志，`crew status` 标出偏离的。
 
 ---
 
@@ -234,7 +234,7 @@ crew discuss D1 --members codex:gpt-6.3-astra/max,claude:opus/high,agy:gemini-4-
 |---|---|
 | `crew init <协作目录> [--pane %编号] [--repo 仓库] [--base 分支] [--ledger 文件,…]` | 在当前 tmux 窗口登记协调会话；`--ledger` 登记外部决定记录供 `done` 核对原话 |
 | `crew new <ID> <标题> [--discuss]` * | 按模板新建任务卡（`--discuss` 为讨论组议题卡） |
-| `crew spawn <ID> <claude\|codex\|agy> [--readonly \| --dir 目录] [--gpu 0,1] [--allow U3,…] [--model 模型] [--effort 级别] [--lead \| --judge]` * | 校验任务卡、准备 worktree 并在新窗口启动子会话；`--allow` 指定携带的账本授权（未写时自动带 `decide --card` 绑定的条目，负责人给下级分 GPU 必写）；`--lead` 设为负责人；`--judge`（仅协调者配合 `--readonly`）设为守门者 |
+| `crew spawn <ID> <claude\|codex\|agy> --kind 类型 [--why 理由] [--of 被审任务] [--readonly \| --dir 目录] [--gpu 0,1] [--allow U3,…] [--model 模型] [--effort 级别] [--lead \| --judge]` * | 校验任务卡、准备 worktree 并在新窗口启动子会话；`--kind` 新派必写，没写的型号和档位按类型补，和默认不同要写 `--why`，审查用 `--of` 指明审谁（`T5-rev` 这样的编号会自动认）；`--allow` 指定携带的账本授权（未写时自动带 `decide --card` 绑定的条目，负责人给下级分 GPU 必写）；`--lead` 设为负责人；`--judge`（仅协调者配合 `--readonly`）设为守门者 |
 | `crew mainline` | 看主线：目标、待答问题、用户最近的原话、前几轮各推进了什么 |
 | `crew round "问题" --done "怎样算答完" --for 问1 --then "答完后会怎样"` / `--answered "答案" --moved "推进了什么"` / `--check U3 没变\|变了\|重评` | 写、答完、对照本轮卡；不带参数只看 |
 | `crew decide --self "批了什么" --scope "量、时长、位置；推进哪个问题"` | 主会话自己批资源并记账，标明不是用户原话 |

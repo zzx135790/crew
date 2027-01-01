@@ -59,7 +59,7 @@ async function probe() {
     const parent = id === 'T3' ? null : 'T3';
     crew(parent, 'new', id, '交接测试');
     fill('tasks/' + id + '.md', ['目标', '方向', '主线对应', '只做', '不做', '完成标准', '停下来问']);
-    crew(parent, 'spawn', id, 'claude', '--readonly', ...(parent ? [] : ['--lead']));
+    crew(parent, 'spawn', id, 'claude', '--kind', 'edit', '--readonly', ...(parent ? [] : ['--lead']));
   }
   crew(null, 'name', 'T3', '换过的名');
   const { pane, window } = state().tasks.T3;
@@ -105,7 +105,7 @@ async function probe() {
     if (process.argv.includes('--check-wake')) {
       crew(null, 'new', 'T4', '另一负责人');
       fill('tasks/T4.md', ['目标', '方向', '主线对应', '只做', '不做', '完成标准', '停下来问']);
-      crew(null, 'spawn', 'T4', 'codex', '--lead', '--readonly');
+      crew(null, 'spawn', 'T4', 'codex', '--kind', 'debug', '--lead', '--readonly');
       const sleep = key => crew(null, 'rotate', 'Ideas', '--sleep', key);
       const orig = state().tasks.Ideas;
       rotate('R1');

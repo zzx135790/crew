@@ -36,7 +36,7 @@ export CREW_DIR=$T/crew
 sed -i "s/^## 用户硬约束与已否定方案$/&\n无/; s/^## 已作废，不要作为依据$/&\n无/" "$CREW_DIR/PROJECT.md"
 "$PKG/bin/crew" new T9-home test >/dev/null
 sed -i "s/^## \(目标\|主线对应\|只做\|不做\|完成标准\|停下来问\)$/&\n测试/; s/^## 方向$/&\n不涉及/" "$CREW_DIR/tasks/T9-home.md"
-"$PKG/bin/crew" spawn T9-home codex --readonly >/dev/null
+"$PKG/bin/crew" spawn T9-home codex --kind debug --readonly >/dev/null
 started=$(node -e "const s=require(process.argv[1]); process.stdout.write(s.tasks[\"T9-home\"].spawnedAt)" "$CREW_DIR/crew.json")
 day=$(node -e "const d=new Date(process.argv[1]); process.stdout.write([d.getFullYear(), String(d.getMonth()+1).padStart(2,\"0\"), String(d.getDate()).padStart(2,\"0\")].join(\"/\"))" "$started")
 mkdir -p "$OUTER/.codex/sessions/$day"

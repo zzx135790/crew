@@ -27,7 +27,7 @@
 - 收到别的窗口记的决定，用 `{{CREW}} round --check U编号 没变|变了|重评` 对照，对照完才能开新工作。
 - 答完了：`{{CREW}} round --answered "答案" --moved "问1 现在多知道了什么"`，没推进就如实写 `--moved 没有`。连着 2 轮没推进，开下一轮要用 `--stuck` 写清卡在哪、换什么做法；连着 4 轮要带着建议问用户。没有决定可记的转折：`{{CREW}} rotate coord --due phase` 或 `--due rethink`。
 
-**派任务**。`{{CREW}} new` 填卡 → 选技能、平台、模型 → `{{CREW}} spawn`。能归到某条路线的，交给那条路线的负责人派。
+**派任务**。`{{CREW}} new` 填卡 → 选技能、定任务类型 → `{{CREW}} spawn <ID> <平台> --kind <类型>`，和类型的默认不同要写 `--why`。能归到某条路线的，交给那条路线的负责人派。
 
 **审交付**
 - 按项目页约定的审查者审；没约定就派独立只读审查，不自审，审查任务不再派审。
@@ -37,7 +37,7 @@
 **回答子会话的提问**用 `{{CREW}} reply A编号 "…"`，普通 send 不销项。用户想谈某个任务或路线的细节，请用户去那个窗口。
 
 **碰到这些事先读手册**（都在 {{REFS}}/）
-- 定平台、模型、effort：models.md
+- 定任务类型、平台、模型、档位：models.md
 - 讨论组：coord-discuss.md
 - 方向、实验总表：coord-research.md
 - 到期读 coord-rotate.md。只收尾、答疑和记账，用 `{{CREW}} send --finish <ID> "内容"` 通知收尾。准备交接时先运行 `{{CREW}} pending coord`，接班时重新查询 pending；`coord.progress.md` 只保留仍有效的原因、上下文、归属变化和未登记承诺，过时内容不要带入新文件，也不要逐条复制 pending。交接前只核对最新 progress、PROJECT.md 和 pending，确认没有把 pending 条目抄进 progress。用户还在聊、审查或本窗口实验和后台作业未完时先推迟。手上事项结束就告知用户并运行 `{{CREW}} rotate coord`。接管后才能派新活。

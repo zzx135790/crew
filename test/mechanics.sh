@@ -6,7 +6,7 @@ set -euo pipefail
 ONLY=${1:-}
 case $ONLY in ''|basic|discuss|question|subdiscuss|levels|numbers|grants|archive|direction|direction2|direction3|direction4|rules|roles|coord|coordgate|names|send|preflight) ;; *) echo "没有这一段: $ONLY"; exit 2;; esac
 part() { [[ -z $ONLY || $ONLY == "$1" ]]; }
-CREW="$(cd "$(dirname "$0")/.." && pwd)/bin/crew"
+CREW="$(cd "$(dirname "$0")" && pwd)/with-kind.sh"   # spawn 没写类型时补一个，其余原样交给 bin/crew
 source "$(dirname "${BASH_SOURCE[0]}")/tmux-isolate.sh"
 T=$(mktemp -d "${TMPDIR:-/tmp}/crew-mech.XXXXXX")
 S="crew-mech-$$"

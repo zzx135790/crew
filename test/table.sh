@@ -20,7 +20,7 @@ mkdir "$X"
 printf '# 总表\n\n| 层 | VLA |\n|---|---|\n| L1 | T76 |\n' > "$O"
 printf '# VLA\n\n人工说明\n\n| 任务 | 结果 | 能信到哪 |\n|---|---|---|\n| T76、T77 | 旧甲 | 审过 |\n| T7 | 旧乙，见 T76 | 审过 |\n' > "$X/VLA.md"
 cp "$X/VLA.md" "$T/VLA.old"; cp "$O" "$T/O.old"
-"$CREW" spawn T1 claude --dir "$T/work" | grep -q '没有“## 是不是实验”一节' || fail "旧卡应提醒"
+"$CREW" spawn T1 claude --kind edit --dir "$T/work" | grep -q '没有“## 是不是实验”一节' || fail "旧卡应提醒"
 "$CREW" close T1 | grep -q '没写清是不是实验' || fail "旧卡关闭时应提醒"
 card T2
 out=$(go T2 2>&1) && fail "没写是不是实验应拒绝"

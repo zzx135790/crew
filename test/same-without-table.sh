@@ -34,10 +34,10 @@ scenario() {   # scenario <old|new>
   export CREW_DIR=$W/crew
   sed -i 's/^## 用户硬约束与已否定方案$/&\n- 不下载/; s/^## 已作废，不要作为依据$/&\n无/' "$CREW_DIR/PROJECT.md"
   echo '数据清单' > "$CREW_DIR/DATA.md"
-  r coord new T1 改代码; r coord spawn T1 codex            # 卡没填：拒绝
+  r coord new T1 改代码; r coord spawn T1 codex --kind edit --why 自测   # 卡没填：拒绝
   fillcard T1; printf '\n## 必读（可选）\n- %s\n' "$T/extra.md" >> "$CREW_DIR/tasks/T1.md"
-  r coord spawn T1 codex --gpu 0
-  r coord new T2 只读; fillcard T2; r coord spawn T2 claude --readonly
+  r coord spawn T1 codex --kind edit --why 自测 --gpu 0
+  r coord new T2 只读; fillcard T2; r coord spawn T2 claude --kind edit --readonly
   r T1 done; fillrep T1; r T1 done                         # 报告没填：拒绝；填好：通过
   r coord status; r coord reopen T1 补一处; r T1 done
   r T2 ask 范围问题; r T2 ask --user 要不要做 --consent 同意做

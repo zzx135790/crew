@@ -80,7 +80,7 @@ test('协调交接提示复用 pending，快照变化不丢人工承诺', () => 
       }) : coord;
       owner('new', id, '交接样例');
       fill(`tasks/${id}.md`, cardHeadings);
-      owner('spawn', id, 'claude', '--readonly', ...(parent ? [] : ['--lead']));
+      owner('spawn', id, 'claude', '--kind', 'edit', '--readonly', ...(parent ? [] : ['--lead']));
     };
     spawnTask('T3');
     spawnTask('T3-2', 'T3');
