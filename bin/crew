@@ -14,6 +14,7 @@ import {
 import { endRound, guardMainline, isSelf, mainlineBrief, mainlineText, mainQuestions, movedText, rewritten, SELF_TAG } from '../lib/mainline.mjs';
 import { CLEAR, coordPhases, coordReminder, nextId, openRotation, requireRotation, ROUND, ROUND_USE, ANSWER_USE, roundLine, roundNow, checkUse, guardRound, unseenWay, seeWay, buildCli, healthFor, healthLine, guardActor, instanceTag, guardTransition, prepareRotation, phases, rotationAt } from '../lib/lifecycle.mjs';
 import { commit, conflictDir, fileDigest, procAlive, procToken, readState, recover, statePath, touchLock, unfinished, withLock } from '../lib/store.mjs';
+import { compareLedger, grantIssue, grantText, headOf, repairLedger } from '../lib/ledger.mjs';
 import { MAIL, mailFor, queueFor, beginSend, sent as markSent, stuckInBox, unsure, resolveMail } from '../lib/mail.mjs';
 import { PHASES, RESULTS, known, phaseOf, unmet, unmetHelp, needsOf, needsNow, neededBy, staleNeeds, supersedesOf, supersededBy, relationIssue } from '../lib/tasks.mjs';
 import { listSkills } from '../lib/skills.mjs';
@@ -130,6 +131,10 @@ const USAGE = `用法: crew <命令>
          --round 没变|变了|重评     主会话有本轮卡时必填：这句话有没有改掉本轮要回答的问题。变了、重评会登记必须轮换
   decide --self <批了什么> --scope <量、机器、时长、位置；推进哪个问题>
                                   协调会话自己批资源（下载、安装、训练、用卡、磁盘、打开数据），自动标明不是用户原话；不用写 --round
+             [--under U<n>,…]     代批依据哪条用户委托（只认用户自己说的），连同范围一起写给用它的子任务
+  decide … --replaces U<n>,…       用户改了主意：旧的那条和依据它的代批不能再当授权用
+  decide --check [--json]          账本和 crew.json 逐条对，列出不一样的和怎么补
+  decide --reindex U<n> --from ledger|state --expect <摘要>   按指定的一边补另一边（只有协调会话能用）
   decide --for Q<n>,… --as U<n>   问题早已在 U<n> 里答过：补挂上去，不新记一条（只有协调会话能用）
   reply A<n> <答复>               明确答复普通提问。通知中断后可 reply A<n> --resend 重送
   send <coord|up|ID> <消息>       往对方窗口输入一行（up = 自己的上级；对方忙或在打字时排队重试；ID 是讨论组时发给全体成员）
@@ -194,7 +199,7 @@ function parse(argv, bools = [], vals = null) {
 
 // crew decide 的参数记进账本就改不了，看不准就整条拒绝：原话只能是一个带引号的参数，选项不能重复、不能缺值
 function parseDecide(argv) {
-  const vals = ['scope', 'for', 'as', 'card', 'case', 'round', 'rotate']; const known = ['no', 'self', ...vals].map((k) => `--${k}`);
+  const vals = ['scope', 'for', 'as', 'card', 'case', 'round', 'rotate', 'under', 'replaces']; const known = ['no', 'self', ...vals].map((k) => `--${k}`);
   const pos = []; const opt = {};
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -373,14 +378,21 @@ function allowText(st, spec) {
   const ids = idList(spec);
   const bad = ids.filter((u) => !st.decisions?.[u]);
   if (!ids.length || bad.length) die(`--allow 要写决定账本编号（U1,U2…）${bad.length ? `，${bad.join('、')} 不在账本里` : ''}。用户的授权先由听到的会话 crew decide "原话" --scope "…" 记账`);
-  const no = ids.filter((u) => st.decisions[u].no);
-  if (no.length) die(`${no.join('、')} 记的是用户没有同意，不能当授权`);
-  return ids.map((u) => `${u}「${st.decisions[u].quote}」（范围：${st.decisions[u].scope}）`).join('；');
+  return ids.map((u) => grantText(st.decisions, u)).join('；');
 }
+// 当授权用之前：没同意的、被取代的不行；账本和 crew.json 写得不一样的，先弄清哪边对
+function checkGrants(dir, st, ids) {
+  const why = ids.map((u) => grantIssue(st.decisions, u)).filter(Boolean);
+  if (why.length) throw new Error(why.join('；'));
+  const all = new Set(ids.flatMap((u) => [u, ...idList(st.decisions[u].under)]));
+  const off = ledgerIssues(dir, st).filter((x) => all.has(x.id));
+  if (off.length) throw new Error(`${off.map((x) => x.text).join('；')}，先弄清哪边对再当授权用：crew decide --check`);
+}
+const ledgerIssues = (dir, st) => compareLedger(fs.existsSync(ledgerPath(dir)) ? read(ledgerPath(dir)) : '', st.decisions);
 // 这次启动带哪几条授权。写了 --allow 就只用它；没写时，decide --card 为这张卡记的，只有卡里还写着才带；
 // 接续时沿用上次的，但卡改过而卡里没有它、或者它是为别的任务记的（比如上级换了），就不带，只提醒。
 // 卡里提到的其他编号不算授权。可能有效的不止一条、其中有新记的，就停下来问，不猜哪条作废
-function grantsFor(st, { id, prev, spec, parent, cardPath }) {
+function grantsFor(dir, st, { id, prev, spec, parent, cardPath }) {
   const D = st.decisions || {};
   const onCard = cardNumbers(read(cardPath));
   // 旧版启动的任务没记 cardAtSpawn；basis.card 会被 rebrief、reopen 刷新，不能代替，一律当作改过
@@ -402,10 +414,11 @@ function grantsFor(st, { id, prev, spec, parent, cardPath }) {
     if (fresh.length && given.length > 1) die(`${id} 的卡里现在有 ${given.join('、')} 几条授权，说不准是不是都还算：写 --allow 列出这次要带的（都要就 --allow ${given.join(',')}，只要最后记的就 --allow ${given.at(-1)}）`);
     if (given.length) allowText(st, given.join(','));
   }
+  if (given.length) checkGrants(dir, st, given);
   const left = [...new Set([...last, ...pending, ...Object.keys(D).filter((u) => mine(u) && !D[u].no && onCard.has(u))])].filter((u) => !given.includes(u));
   const how = (u) => (spec !== undefined ? '--allow' : fresh.includes(u) ? '为这张卡记的' : '沿用上次');
   const why = (u) => [mine(u) ? '为这张卡记的' : '上次带过', !fits(u) ? `是为 ${D[u].card} 记的` : !onCard.has(u) && '卡里没有它'].filter(Boolean).join('，');
-  const note = given.map((u) => `\n  授权  ${u}（${how(u)}，${D[u].by} 记）：${D[u].scope.replace(/\s+/g, ' ').slice(0, 40)}`).join('')
+  const note = given.map((u) => `\n  授权  ${u}（${how(u)}，${D[u].by} 记${isSelf(D[u]) ? `，代批，${D[u].under ? `依据 ${D[u].under}` : '没写依据哪条用户委托'}` : ''}）：${D[u].scope.replace(/\s+/g, ' ').slice(0, 40)}`).join('')
     + (left.length ? `\n  提醒：没有带上 ${left.map((u) => `${u}（${why(u)}）`).join('、')}${left.some(fits) ? `。${left.filter(fits).join('、')} 还要的话，关掉后用 --allow 列全再启动` : ''}` : '');
   return { allow: given.join(',') || null, note };
 }
@@ -1404,7 +1417,7 @@ function cmdSpawn(argv) {
   // 守门者一律不带特许：以前当普通任务或负责人时带过的也不沿用
   const { allow, note: grants } = opt.judge
     ? { allow: null, note: prev?.allow ? `\n  提醒：守门者不带特许，上次的 ${prev.allow} 没有带上` : '' }
-    : grantsFor(st, { id, prev, spec: opt.allow, parent, cardPath });
+    : grantsFor(dir, st, { id, prev, spec: opt.allow, parent, cardPath });
   projectBasics(dir);
   if (unmetHelp(st, id)) die(unmetHelp(st, id));
   const dispatch = dispatchFor(dir, st, way);
@@ -1764,7 +1777,7 @@ function handoffBrief(dir, s, id, tx) {
   const mentioned = cardNumbers(card);
   const valid = idList(t.allow).filter(u => {
     const d = s.decisions?.[u];
-    return d && !d.no && (!d.card || [id, t.parent].includes(d.card)) &&
+    return !grantIssue(s.decisions, u) && (!d.card || [id, t.parent].includes(d.card)) &&
       (t.cardAtSpawn === fingerprint(t.card) || mentioned.has(u));
   });
   // 不从新卡、cardAllow 或旧式自由文本自动带入授权。
@@ -3150,18 +3163,25 @@ function openQuestions(st, spec) {
   return ids;
 }
 
+const SELF_SAID = '协调会话已批，不是用户说的';
+function checkSelfAnswer(st, qs) {
+  const theirs = qs.filter((k) => Object.values(st.directions || {}).some((d) => d.q === k));
+  if (theirs.length) die(`${theirs.join('、')} 问的是方向卡住以后怎么办，要用户答，没有记账`);
+}
 // 问题早就在别的决定里答过，只是当时没挂上：补挂，不新记一条
 function linkAnswer(dir, st, who, opt) {
   if (who !== 'coord') die('--as 只有协调会话能用');
   if (!st.decisions?.[opt.as]) die(`决定账本里没有 ${opt.as}`);
   const qs = openQuestions(st, opt.for);
+  const self = isSelf(st.decisions[opt.as]);
+  if (self) checkSelfAnswer(st, qs);
   const ok = updateState(dir, (s, tx) => {
     if (qs.some((k) => s.questions[k].state !== 'open')) return false;
     for (const k of qs) Object.assign(s.questions[k], { state: 'answered', answer: opt.as, answeredAt: nowIso(), linked: `补挂：${opt.as} 早已回答，${localTime()} 由 ${who} 挂上` });
     tx.log({ type: 'decide-link', id: opt.as, by: who, for: qs.join(',') });
     for (const k of qs) {
       const from = s.questions[k].from;
-      if (from !== who && s.tasks[from] && s.tasks[from].state !== 'closed') tx.post(from, `[crew ${k} 用户已回答]`, `补挂到 ${opt.as}：「${st.decisions[opt.as].quote}」｜范围：${st.decisions[opt.as].scope}｜照此继续；引用时写 ${opt.as}`);
+      if (from !== who && s.tasks[from] && s.tasks[from].state !== 'closed') tx.post(from, `[crew ${k} ${self ? SELF_SAID : '用户已回答'}]`, `补挂到 ${opt.as}：「${st.decisions[opt.as].quote}」｜范围：${st.decisions[opt.as].scope}｜照此继续；引用时写 ${opt.as}`);
     }
     return true;
   });
@@ -3200,6 +3220,7 @@ function cmdRound(argv) {
         const d = s.decisions?.[u];
         if (!d) throw new Error(`决定账本里没有 ${u}。用户说的话先 crew decide 记账`);
         if (isSelf(d)) throw new Error(`${u} 是协调会话自己批的，不是用户说的话`);
+        if (d.replacedBy) throw new Error(`${u} 已被 ${d.replacedBy} 取代`);
         if (Date.parse(d.iso || 0) < Date.parse(s.coord.trail.at(-1).at)) throw new Error(`${u} 是这几轮之前说的，要有用户新说的`);
       } });
       round.mainText = q.text;
@@ -3244,18 +3265,20 @@ const checkLines = (r, full) => {
 
 // 用户的决定逐字记账。只记自己窗口里亲耳听到的；转述的话不记，让听到的会话记
 function cmdDecide(argv) {
+  if (argv[0] === '--check') return cmdLedgerCheck(argv.slice(1));
+  if (argv[0] === '--reindex') return cmdReindex(argv.slice(1));
   const { quote: said, opt } = parseDecide(argv);
   const dir = crewDir();
   const who = me();
   const st = readState(dir);
-  if (opt.self && (who !== 'coord' || !said || !opt.scope || ['no', 'as', 'case', 'round'].some((k) => opt[k] !== undefined))) die('用法: crew decide --self "批了什么" --scope "量、机器、时长、位置；推进哪个问题"（只有协调会话能用，可以加 --for、--card），没有记账');
+  if (opt.self && (who !== 'coord' || !said || !opt.scope || ['no', 'as', 'case', 'round'].some((k) => opt[k] !== undefined))) die('用法: crew decide --self "批了什么" --scope "量、机器、时长、位置；推进哪个问题" [--under 依据的用户委托 U编号]（只有协调会话能用，可以加 --for、--card、--replaces），没有记账');
   const quote = opt.self && !isSelf({ quote: said }) ? SELF_TAG + said.replace(/\s+/g, ' ') : said;
   const self = isSelf({ quote });
   if (st.tasks[who]?.group) die('讨论组成员不记录用户决定；把用户的话告诉发起讨论的会话');
   if (opt.rotate !== undefined) die('--rotate 已改成 --round 变了 或 --round 重评，没有记账');
   if (opt.round !== undefined && (who !== 'coord' || !ROUND.includes(opt.round))) die(`只有主会话记新决定时写 --round ${ROUND.join('|')}，没有记账`);
   if (opt.as !== undefined) {
-    if (!opt.for || quote || opt.scope || opt.no || opt.card || opt.case || opt.round) die('用法: crew decide --for Q1,Q2 --as U3（只补挂，不带原话和别的选项）');
+    if (!opt.for || quote || opt.scope || opt.no || opt.card || opt.case || opt.round || opt.replaces || opt.under) die('用法: crew decide --for Q1,Q2 --as U3（只补挂，不带原话和别的选项）');
     return linkAnswer(dir, st, who, opt);
   }
   if (!quote) die('用法: crew decide "用户原话（逐字）" --scope "决定或授权了什么" [--for Q<n>,…] [--no] [--card <ID>] [--case "F1 退回：当时交上来的是什么"]');
@@ -3268,8 +3291,25 @@ function cmdDecide(argv) {
     die(`没有记账。先对照本轮卡，再加 --round ${ROUND.join('|')}\n  ${roundLine(st.coord.round)}\n  没变：还在答这个问题。变了：要答的问题、或怎样算答完，换了。重评：问题没换，但要抛开现在的判断重新想`);
   }
   const qs = opt.for === undefined ? [] : openQuestions(st, opt.for);
-  const theirs = self ? qs.filter((k) => Object.values(st.directions || {}).some((d) => d.q === k)) : [];
-  if (theirs.length) die(`${theirs.join('、')} 问的是方向卡住以后怎么办，要用户答，没有记账`);
+  if (self) checkSelfAnswer(st, qs);
+  // 代批写明依据哪条用户委托：只认用户自己说的、还有效的，不能拿代批给代批当依据
+  const under = idList(opt.under);
+  if (opt.under !== undefined) {
+    if (!self || !under.length) die('--under 只给代批用，写它依据的用户委托：crew decide --self "批了什么" --scope "…" --under U3，没有记账');
+    checkGrants(dir, st, under);
+    const own = under.filter((u) => isSelf(st.decisions[u]));
+    if (own.length) die(`${own.join('、')} 也是代批，不能当依据。写用户亲口说的那一条，没有记账`);
+  }
+  // 用户改了主意：旧的那条从此不能再当授权
+  const replaces = idList(opt.replaces);
+  if (opt.replaces !== undefined) {
+    const bad = replaces.filter((u) => !st.decisions?.[u]);
+    if (!replaces.length || bad.length) die(`--replaces 写被取代的决定编号${bad.length ? `，账本里没有 ${bad.join('、')}` : ''}，没有记账`);
+    const gone = replaces.filter((u) => st.decisions[u].replacedBy);
+    if (gone.length) die(`${gone.map((u) => `${u} 已被 ${st.decisions[u].replacedBy} 取代`).join('；')}，没有记账`);
+    const users = replaces.filter((u) => !isSelf(st.decisions[u]));
+    if (self && users.length) die(`${users.join('、')} 是用户的决定，代批不能取代它，没有记账`);
+  }
   if (opt.no && !qs.length && !(opt.scope || '').trim()) die('--no 要写清没同意什么：回答登记过的问题加 --for Q编号；用户直接说的，加 --scope "没同意什么"');
   if (opt.no && opt.card) die('--no 是没有同意，不能当成授权填进任务卡');
   if (opt.card !== undefined) {
@@ -3287,9 +3327,11 @@ function cmdDecide(argv) {
       + unsure.map((k) => `\n  ${k} 的同意句：${st.questions[k].consent}`).join(''));
     scope = qs.map((k) => (st.questions[k].consent ? `回答 ${k}；同意句：${st.questions[k].consent}` : `回答 ${k}：${st.questions[k].text}`)).join('；');
   }
+  if (/^## /m.test(scope)) die('--scope 里有以“## ”开头的行，写进账本会被当成另一条决定，没有记账');
   if (!scope) die('--scope 写这句话决定或授权了什么（回答登记过的问题时用 --for Q编号，范围自动取那个问题）');
   const at = localTime();
   let cardPath = null; let held = false;
+  const heard = sessionOf(process.env, (who === 'coord' ? st.coord : st.tasks[who])?.agent); // 在哪个平台会话里听到的，以后能回那份对话记录核对
   // 占编号、写账本、填卡、关问题一起成或一起不成；锁里重查一遍，免得两个窗口填了同一处 U?
   const uid = updateState(dir, (s, tx) => {
     if (qs.some((k) => s.questions[k].state !== 'open')) throw new Error('刚才有别的会话答了其中的问题，没有记账；看 crew status 再来');
@@ -3297,11 +3339,17 @@ function cmdDecide(argv) {
     const k = nextId(s, 'U');
     const book = ledgerPath(dir);
     // 上次记账写到一半进程没了：账本里有这一条，crew.json 不知道。再用这个号就有两条同号的
-    if (fs.existsSync(book) && new RegExp(`^## ${k} ·`, 'm').test(read(book))) throw new Error(`账本里已经有 ${k}，crew.json 里却没有：上次记账写到一半断了。这次没有记账。先打开 ${book}，记下“## ${k}”那一段的原话再删掉那一段（任务卡、方向页里要是也写进了 ${k}，一起改回），然后把那句话和这句话依次重新记`);
-    (s.decisions ||= {})[k] = { quote, scope, by: who, for: qs.join(',') || null, at, iso: nowIso(), ...(opt.no ? { no: true } : {}), ...(cardPath ? { card: opt.card } : {}) };
+    if (fs.existsSync(book) && new RegExp(`^## ${k} ·`, 'm').test(read(book))) throw new Error(`账本里已经有 ${k}，crew.json 里却没有（旧版记账写到一半断了，或有人直接改过文件）。这次没有记账。运行 crew decide --check 看是哪一段，由协调会话补登记后再记这一句`);
+    (s.decisions ||= {})[k] = { quote, scope, by: who, for: qs.join(',') || null, at, iso: nowIso(), ...(opt.no ? { no: true } : {}), ...(cardPath ? { card: opt.card } : {}),
+      ...(under.length ? { under: under.join(',') } : {}), ...(replaces.length ? { replaces: replaces.join(',') } : {}), ...(heard ? { heard } : {}) };
+    for (const u of under) if (grantIssue(s.decisions, u)) throw new Error(`${grantIssue(s.decisions, u)}，没有记账`);
+    for (const u of replaces) { if (s.decisions[u].replacedBy) throw new Error(`${u} 刚被 ${s.decisions[u].replacedBy} 取代，没有记账`); s.decisions[u].replacedBy = k; }
     for (const x of qs) Object.assign(s.questions[x], { state: 'answered', answer: k, answeredAt: nowIso() });
     if (cardPath) ((s.cardAllow ||= {})[opt.card] ||= []).push(k);
-    tx.append(book, `\n## ${k} · ${at} · 记录：${who}\n${quote.split('\n').map((l) => `> ${l}`).join('\n')}\n- 范围：${scope}\n`
+    tx.append(book, `\n${headOf(k, { at, by: who, quote, scope })}`
+      + (under.length ? `- 依据委托：${under.map((u) => `${u}「${s.decisions[u].quote.replace(/\s+/g, ' ')}」`).join('、')}\n` : '')
+      + (replaces.length ? `- 取代：${replaces.join('、')}\n` : '')
+      + (heard ? `- 会话：${heard.agent} ${heard.id}\n` : '')
       + qs.map((x) => `- 回答：${x}（${s.questions[x].from} 问：${s.questions[x].text}）\n`).join('')
       + (cardPath ? `- 任务卡：${opt.card}\n` : ''), tpl('DECISIONS.md', {}));
     if (cardPath) tx.swap(cardPath, fillBlankU(read(cardPath), k));
@@ -3317,11 +3365,11 @@ function cmdDecide(argv) {
       (s.coord.round.checks ||= {})[k] = { from: who, text: `「${quote}」范围：${scope}${judged ? `｜${judged.dir || ''}${judged.verdict}` : ''}` };
       held = true;
     }
-    tx.log({ type: 'decide', id: k, by: who, for: qs.join(',') || null, ...(cardPath ? { card: opt.card } : {}), ...(verdict ? { round: verdict } : held ? { round: '待对照' } : {}), ...(judged ? { case: judged.verdict, ...(judged.dir ? { direction: judged.dir } : {}) } : {}) });
+    tx.log({ type: 'decide', id: k, by: who, for: qs.join(',') || null, ...(self ? { self } : {}), ...(under.length ? { under: under.join(',') } : {}), ...(replaces.length ? { replaces: replaces.join(',') } : {}), ...(cardPath ? { card: opt.card } : {}), ...(verdict ? { round: verdict } : held ? { round: '待对照' } : {}), ...(judged ? { case: judged.verdict, ...(judged.dir ? { direction: judged.dir } : {}) } : {}) });
     const askers = [...new Set(qs.map((x) => s.questions[x].from))].filter((x) => x !== who);
     const toCheck = held ? `｜看它改没改本轮的问题：${checkUse([k])}` : '';
     for (const to of askers) {
-      tx.post(to, `[crew ${qs.filter((x) => s.questions[x].from === to).join('、')} ${self ? '协调会话已批，不是用户说的' : '用户已回答'}]`, `${k}：「${quote}」｜范围：${scope}｜照此继续；引用时写 ${k}${to === 'coord' ? toCheck : ''}`);
+      tx.post(to, `[crew ${qs.filter((x) => s.questions[x].from === to).join('、')} ${self ? SELF_SAID : '用户已回答'}]`, `${k}：「${quote}」｜范围：${scope}｜照此继续；引用时写 ${k}${to === 'coord' ? toCheck : ''}`);
     }
     // 普通任务记的决定告诉上级一声：编造的“原话”能被及时看到
     const told = !askers.length && who !== 'coord' && !isLead(s, who) ? [parentOf(s, who)] : [];
@@ -3332,7 +3380,66 @@ function cmdDecide(argv) {
   });
   console.log(`已记入 ${ledgerPath(dir)}：${uid}。之后引用这条决定写 ${uid}${opt.no ? '。' : cardPath
     ? `。已填进 ${cardPath}；crew spawn ${opt.card} 会自动带上这条授权（写了 --allow 就只带写的；负责人给下级 GPU 要写 --allow ${uid}）。`
-    : `；派任务时用 --allow ${uid} 放开它授权的事。`}${judged ? `\n也记进了 ${judged.file} 的“${SAID}”。` : ''}`);
+    : `；派任务时用 --allow ${uid} 放开它授权的事。`}${judged ? `\n也记进了 ${judged.file} 的“${SAID}”。` : ''}${self && !under.length ? '\n没写依据哪条用户委托。用户说过这类事由你批的，下次加 --under U编号：子任务和以后核对的人都看得到依据和范围。' : ''}`);
+  if (replaces.length) {
+    const s = readState(dir);
+    const off = Object.entries(s.tasks).filter(([, t]) => t.state !== 'closed' && idList(t.allow).some((u) => grantIssue(s.decisions, u))).map(([id, t]) => `${id}（${idList(t.allow).filter((u) => grantIssue(s.decisions, u)).join('、')}）`);
+    console.log(`${replaces.join('、')} 从此不能再当授权用，依据它的代批也一样。${off.length ? `还在跑、带着它们的任务：${off.join('、')}。程序不会停它们，要停要改发消息说清楚。` : '没有在跑的任务带着它们。'}`);
+  }
+}
+
+// 账本和 crew.json 逐条对。只看，不改
+function cmdLedgerCheck(argv) {
+  const { pos, opt } = parse(argv, ['json'], []);
+  if (pos.length) die('用法: crew decide --check [--json]');
+  const dir = crewDir();
+  const st = readState(dir);
+  const issues = ledgerIssues(dir, st);
+  const refs = danglingRefs(st);
+  if (opt.json) { console.log(JSON.stringify({ schemaVersion: 1, ledger: ledgerPath(dir), decisions: Object.keys(st.decisions || {}).length, ok: !issues.length && !refs.length, issues, dangling: refs }, null, 2)); return; }
+  if (!issues.length && !refs.length) { console.log(`账本和 crew.json 一致，共 ${Object.keys(st.decisions || {}).length} 条。`); return; }
+  const show = (d) => (d ? `「${d.quote}」｜范围：${d.scope}｜${d.at} ${d.by}` : '（没有）');
+  for (const x of issues) {
+    console.log(`${x.text}`);
+    if (['duplicate', 'unreadable'].includes(x.kind)) { console.log(`  打开 ${ledgerPath(dir)} 改好那一段再查一遍`); continue; }
+    console.log(`  账本：${show(x.ledger)}\n  crew.json：${show(st.decisions?.[x.id])}`);
+    if (x.ledger) console.log(`  以账本为准：crew decide --reindex ${x.id} --from ledger --expect ${x.digest}`);
+    if (st.decisions?.[x.id]) console.log(`  以 crew.json 为准：crew decide --reindex ${x.id} --from state --expect ${x.digest}`);
+  }
+  for (const r of refs) console.log(r);
+}
+// 别处引用了、账本里却没有的编号
+function danglingRefs(st) {
+  const D = st.decisions || {};
+  return [
+    ...Object.entries(st.tasks).filter(([, t]) => t.state !== 'closed').flatMap(([id, t]) => idList(t.allow).filter((u) => !D[u]).map((u) => `${id} 带着授权 ${u}，两边都没有这一条`)),
+    ...Object.entries(st.questions || {}).filter(([, x]) => x.answer && !D[x.answer]).map(([k, x]) => `${k} 记着由 ${x.answer} 回答，两边都没有这一条`),
+    ...Object.entries(D).flatMap(([k, d]) => idList(d.under).filter((u) => !D[u]).map((u) => `${k} 依据的 ${u} 两边都没有`)),
+  ];
+}
+function cmdReindex(argv) {
+  const { pos, opt } = parse(argv, [], ['from', 'expect']);
+  const [id] = pos;
+  if (pos.length !== 1 || !/^U\d+$/.test(id) || !['ledger', 'state'].includes(opt.from) || !opt.expect) die('用法: crew decide --reindex U编号 --from ledger|state --expect 摘要（先 crew decide --check，它会给出整条命令）');
+  if (me() !== 'coord') die('只有协调会话能补账本');
+  const dir = crewDir();
+  const open = updateState(dir, (s, tx) => {
+    const book = ledgerPath(dir);
+    const text = fs.existsSync(book) ? read(book) : tpl('DECISIONS.md', {});
+    const now = compareLedger(text, s.decisions).find((x) => x.id === id);
+    if (now && now.digest !== opt.expect) throw new Error(`${id} 和你看过的不一样了，什么都没改。重新 crew decide --check`);
+    const r = repairLedger(text, s.decisions, id, opt.from, localTime());
+    const before = opt.from === 'ledger' ? s.decisions?.[id] || null : now.ledger || null;
+    if (r.record) {
+      const { replaces } = r.record;
+      (s.decisions ||= {})[id] = r.record;
+      for (const u of idList(replaces)) if (s.decisions[u]) s.decisions[u].replacedBy = id;
+      (s.seq ||= {}).U = Math.max(s.seq.U || 0, Number(id.slice(1)));
+    } else tx.swap(book, r.text);
+    tx.log({ type: 'reindex', id, from: opt.from, by: 'coord', before, after: s.decisions[id] }); // 换掉的那一份留在事件里
+    return idList(s.decisions[id].for).filter((q) => s.questions?.[q]?.state === 'open');
+  });
+  console.log(`${id} 已按${opt.from === 'ledger' ? '账本补进 crew.json' : ' crew.json 补进账本'}，换掉的内容记在 log.jsonl。${open.length ? `${open.join('、')} 还开着，确实是它答的：crew decide --for ${open.join(',')} --as ${id}` : ''}`);
 }
 
 // decide --case 的值：“F1 退回：当时交上来的是什么”；没写方向的记进 directions/cases.md
@@ -3958,6 +4065,7 @@ function checkBy(s, x, uid) {
   if (!u) throw new Error(`决定账本里没有 ${uid}。用户说的话先 crew decide 记账`);
   if (u.no) throw new Error(`${uid} 记的是用户没有同意。用户其实是选了放一放、换猜测或换方向的，另记一条：不带 --no，--scope 写明更正 ${uid}`);
   if (isSelf(u)) throw new Error(`${uid} 是代批，不是用户说的话；做哪几个方向、卡住以后怎么办，由用户定`);
+  if (u.replacedBy) throw new Error(`${uid} 已被 ${u.replacedBy} 取代，用那一条`);
   if (q?.state === 'open') throw new Error(`${x.q} 用户还没答。答了先记账：crew decide "原话" --for ${x.q} --scope "…"`);
   // 一句话只管一次：上次改状态、卡住之前说的，都不能再拿来用
   const before = Math.max(x.after || 0, x.stuck?.u || 0);
