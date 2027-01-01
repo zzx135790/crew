@@ -269,6 +269,7 @@ sameText='同文日志样例'
 say same "$sameText" > "$T/same-first.out"
 say same "$sameText" > "$T/same-second.out"
 [[ $(count same queued) == 2 && $(count same unsent) == 1 ]] || fail "同文样例应有两条队列记录和一次未发送"
+[[ $(count same delivered) == 0 ]] || fail "解除阻塞前不应记为已投递"
 touch "$T/eat-same.open"
 for _ in $(seq 60); do empty same && [[ $(count same delivered) == 2 ]] && break; sleep 0.5; done
 empty same && [[ $(count same delivered) == 2 ]] || fail "同文两条都应最终投递"
@@ -290,7 +291,7 @@ assert.deepEqual(groups.sort((a, b) => a.join().localeCompare(b.join())), [
 const legacy = { ts: '2027-01-01T00:00:00.000Z', type: 'queued', to: 'coord', text: 'legacy event without queueId' };
 fs.appendFileSync(file, JSON.stringify(legacy) + '\n');
 const legacyRead = fs.readFileSync(file, 'utf8').trim().split('\n').map(JSON.parse).at(-1);
-assert.deepEqual(legacyRead, legacy, 'legacy event fields remain readable beside queueId events');
+assert.deepEqual(legacyRead, legacy, 'old and new JSONL rows can be parsed together');
 NODE
 
 # 下级一直没收到：告诉上级，只说一次
