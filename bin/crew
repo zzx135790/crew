@@ -12,7 +12,7 @@ import {
   sections, findSection, firstLine, cutSection,
 } from '../lib/text.mjs';
 import { endRound, guardMainline, isSelf, mainlineBrief, mainlineText, mainQuestions, movedText, rewritten, SELF_TAG } from '../lib/mainline.mjs';
-import { CLEAR, coordPhases, coordReminder, requireRotation, ROUND, ROUND_USE, ANSWER_USE, roundLine, roundNow, checkUse, guardRound, unseenWay, seeWay, buildCli, healthFor, healthLine, guardActor, instanceTag, guardTransition, prepareRotation, phases, rotationAt } from '../lib/lifecycle.mjs';
+import { CLEAR, coordPhases, coordReminder, nextId, openRotation, requireRotation, ROUND, ROUND_USE, ANSWER_USE, roundLine, roundNow, checkUse, guardRound, unseenWay, seeWay, buildCli, healthFor, healthLine, guardActor, instanceTag, guardTransition, prepareRotation, phases, rotationAt } from '../lib/lifecycle.mjs';
 import { listSkills } from '../lib/skills.mjs';
 import { SECTIONS as HARD_SECTIONS, pickConstraints, sectionsFor, roleOf, isReview, leftNote } from '../lib/constraints.mjs';
 import { parseModels, modelProblem, shownModel, shownNote } from '../lib/agymodel.mjs';
@@ -174,26 +174,13 @@ function git(cwd, ...args) {
   return r.stdout.trim();
 }
 
-function parse(argv, bools = []) {
+// 不给 vals 就把每个 --xxx 都当选项；给了就只认列出的，其余原样留在正文里（提问和用户原话里本来就可能有 --xxx）
+function parse(argv, bools = [], vals = null) {
   const pos = []; const opt = {};
   for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
-    if (a.startsWith('--') && a.length > 2) {
-      const k = a.slice(2);
-      if (bools.includes(k)) opt[k] = true;
-      else { if (i + 1 >= argv.length) die(`${a} 缺少值`); opt[k] = argv[++i]; }
-    } else pos.push(a);
-  }
-  return { pos, opt };
-}
-
-// 只把列出的选项当选项，其余原样留在正文里（提问和用户原话里本来就可能有 --xxx）
-function parseKnown(argv, bools, vals) {
-  const pos = []; const opt = {};
-  for (let i = 0; i < argv.length; i++) {
-    const k = argv[i].startsWith('--') ? argv[i].slice(2) : null;
+    const k = argv[i].startsWith('--') ? argv[i].slice(2) : '';
     if (k && bools.includes(k)) opt[k] = true;
-    else if (k && vals.includes(k)) { if (i + 1 >= argv.length) die(`${argv[i]} 缺少值`); opt[k] = argv[++i]; }
+    else if (k && (!vals || vals.includes(k))) { if (i + 1 >= argv.length) die(`${argv[i]} 缺少值`); opt[k] = argv[++i]; }
     else pos.push(argv[i]);
   }
   return { pos, opt };
@@ -348,6 +335,7 @@ function basisChanged(dir, st, id) {
   const proj = t.basis.v === 2 ? now.project : fingerprint(path.join(dir, 'PROJECT.md')); // 旧任务记的是整页指纹
   return [proj !== t.basis.project && 'PROJECT.md', t.basis.direction !== undefined && now.direction !== t.basis.direction && '方向页', now.card !== t.basis.card && '任务卡'].filter(Boolean);
 }
+const taskBasis = (dir, st, id) => { const t = st.tasks[id]; return basisOf(dir, routeOf(st, id), t.card, wayOf(t), t.role === 'lead'); };
 // 项目页只写现状：“当前范围”和各路线节超过上限就提醒
 function projectWarnings(dir) {
   const p = path.join(dir, 'PROJECT.md');
@@ -755,9 +743,11 @@ function flush(dir, to) {
 function resumeDelivery(dir, to) {
   if (!fs.existsSync(outbox(dir, to))) return;
   const r = flush(dir, to);
-  if (r.left && !['dead', 'identity', 'rotation'].includes(r.why)) startFlusher(dir, to);
+  if (r.left && canRetry(r.why)) startFlusher(dir, to);
 }
 
+// 窗口没了、归属不符、正在交接：在后台接着补发也没用
+const canRetry = (why) => !['dead', 'identity', 'rotation'].includes(why);
 function startFlusher(dir, to) {
   const pidFile = `${outbox(dir, to)}.flusher`;
   try {
@@ -810,7 +800,7 @@ function post(dir, to, header, body) {
   log(dir, { type: 'queued', to, text, queueId: path.basename(f) });
   const r = flush(dir, to);
   if (r.left === 0) { console.log(`已送达 ${to}`); return; }
-  if (!['dead', 'identity', 'rotation'].includes(r.why)) startFlusher(dir, to);
+  if (canRetry(r.why)) startFlusher(dir, to);
   console.log(`${to}：${WHY[r.why]}`);
 }
 
@@ -1458,11 +1448,10 @@ const rebrief = (dir, id, over = {}) => {
 // 在状态锁里用：s.tasks[id] 已经是要写进开工包的样子
 function briefAgain(dir, s, id, tx) {
   const t = s.tasks[id];
-  const route = t.role === 'lead' ? id : routeOf(s, id);
   // 旧版 spawn --allow 写的是自由文字，没存进状态：从旧开工包里原样搬过来
   const legacyAllow = !t.allow && fs.existsSync(t.brief) ? (read(t.brief).match(/^本任务特许（协调会话已获用户同意.*$/m) || [])[0] : null;
-  writeBrief(dir, s, id, { ...t, parent: t.parent || 'coord', route, resume: '', legacyAllow }, tx);
-  t.basis = basisOf(dir, route, t.card, wayOf(t), t.role === 'lead');
+  writeBrief(dir, s, id, { ...t, parent: t.parent || 'coord', route: routeOf(s, id), resume: '', legacyAllow }, tx);
+  t.basis = taskBasis(dir, s, id);
   if (t.health) {
     t.health.rebrief++;
     observeBasis(t, t.basis);
@@ -1771,11 +1760,10 @@ function acceptRotation(dir, id, key) {
       handoffBrief(dir, s, id, tx);
       return { refresh: true };
     }
-    t.basis = basisOf(dir, routeOf(s, id), t.card, wayOf(t), t.role === 'lead');
+    t.basis = taskBasis(dir, s, id);
     t.health = healthFor(t.basis);
     t.lastRotation = key;
     delete t.judged;
-    t.instanceAt = nowIso();
     delete t.rotation;
     return { to: r.by, withheld: r.withheld };
   });
@@ -1791,17 +1779,15 @@ function acceptRotation(dir, id, key) {
 const coordProgress = (dir) => path.join(dir, 'results', 'coord.progress.md');
 const coordSuggest = (dir) => path.join(dir, 'results', 'coord.suggest.md');
 const COORD_LINES = 40;
+// 交接写了几行，没写或空白算 0
+const handoffLines = (file) => { const text = fs.existsSync(file) ? read(file).trim() : ''; return text && text.split(/\r?\n/).length; };
 const ROTATE_REASONS = { phase: '本轮问题变了', rethink: '需要独立重评' };
 
 function rotateCoord(op, key, extra) {
   if (extra.length || (op === '--due' ? !Object.hasOwn(ROTATE_REASONS, key) : op && (!['--ready', '--cancel', '--accept'].includes(op) || !/^R\d+$/.test(key)))) die('用法: crew rotate coord [--due phase|rethink | --ready R编号 | --cancel R编号 | --accept R编号]');
   const dir = crewDir();
   if (me() !== 'coord') throw new Error('只有协调会话能给自己换新会话');
-  const at = (s) => {
-    const r = s.coord.rotation;
-    if (!r || r.key !== key) throw new Error('轮换编号不符或已结束，请看 crew status');
-    return r;
-  };
+  const at = (s) => rotationAt(s.coord, key);
   if (op === '--cancel') {
     withMailbox(dir, 'coord', () => updateState(dir, (s) => { at(s); delete s.coord.rotation; }));
     log(dir, { type: 'rotation', id: 'coord', key, action: 'cancel' });
@@ -1827,13 +1813,7 @@ function rotateCoord(op, key, extra) {
     return;
   }
   if (!op) {
-    const made = updateState(dir, (s) => {
-      if (s.coord.rotation) return null;
-      s.seq ||= {};
-      const k = 'R' + (s.seq.R = (s.seq.R || 0) + 1);
-      s.coord.rotation = { key: k, by: 'coord', phase: 'preparing', requestedAt: nowIso() };
-      return k;
-    });
+    const made = updateState(dir, (s) => openRotation(s, s.coord, 'coord', nowIso()));
     if (!made) { const r = st.coord.rotation || readState(dir).coord.rotation; console.log(`${r.key} ${coordPhases[r.phase]}，未重复发起`); return; }
     log(dir, { type: 'rotation', id: 'coord', by: 'coord', key: made, action: 'request' });
     const handoff = st.coord.rotationDue?.kind === 'rethink'
@@ -1853,8 +1833,8 @@ function rotateCoord(op, key, extra) {
     withMailbox(dir, 'coord', () => updateState(dir, (s) => {
       const r = at(s);
       if (r.phase !== 'preparing') throw new Error(`${key} ${coordPhases[r.phase]}，不用再交接`);
-      const text = fs.existsSync(file) ? read(file).trim() : '';
-      if (!text || text.split(/\r?\n/).length > COORD_LINES) throw new Error(`请先覆盖写 1–${COORD_LINES} 行交接到 ${file}`);
+      const n = handoffLines(file);
+      if (!n || n > COORD_LINES) throw new Error(`请先覆盖写 1–${COORD_LINES} 行交接到 ${file}`);
       if (fs.statSync(file).mtimeMs < Date.parse(r.requestedAt)) throw new Error(`${file} 是这次轮换之前写的，请按现在的情况重写`);
       Object.assign(r, { phase: 'ready', from: session.id });
     }));
@@ -2029,8 +2009,8 @@ function cmdRotate([name, op, key, ...extra]) {
       const r = rotationAt(t, key, 'preparing', 'draining', 'ready');
       if (r.phase === 'ready') return;
       verifiedPane(t);
-      const snapshot = fs.existsSync(t.progress) ? read(t.progress).trim() : '';
-      if (!snapshot || snapshot.split(/\r?\n/).length > 20) throw new Error(`请先覆盖写 1–20 行交接现状到 ${t.progress}`);
+      const n = handoffLines(t.progress);
+      if (!n || n > 20) throw new Error(`请先覆盖写 1–20 行交接现状到 ${t.progress}`);
       r.phase = 'draining';
       r.basis = handoffBasis(dir, s, id).stamp;
     });
@@ -2170,7 +2150,7 @@ function cmdReopen(argv) {
     const other = way !== x.way;
     x.state = 'running'; delete x.delivered;
     if (other) { x.way = way; briefAgain(dir, s, id, tx); }
-    x.basis = basisOf(dir, routeOf(s, id), x.card, wayOf(x), x.role === 'lead');
+    x.basis = taskBasis(dir, s, id);
     return { moved: other, kept: save || had ? old : '', changed };
   });
   if (reopened.held) throw new Error(`未打回。${wayHeld(reopened.held)}`);
@@ -2836,7 +2816,7 @@ function summaryDone(dir, g, id) {
 // ---------- 命令：执行会话 ----------
 
 function cmdAsk(argv) {
-  const { pos, opt } = parseKnown(argv, ['user'], ['consent']);
+  const { pos, opt } = parse(argv, ['user'], ['consent']);
   const text = pos.join(' ').trim();
   if (!text) die('用法: crew ask <问题>；要用户决定的: crew ask --user <问题> [--consent <同意句>]');
   const dir = crewDir();
@@ -2846,9 +2826,8 @@ function cmdAsk(argv) {
     if (id === 'coord') die('crew ask 是向上级提问，协调会话没有上级（转达消息用 crew send；问用户用 crew ask --user）');
     const { aid, to } = updateState(dir, (s) => {
       if (task(s, id).state === 'closed') throw new Error(`${id} 已关闭`);
-      s.seq ||= {};
+      const aid = nextId(s, 'A');
       if (!s.asks) { s.asks = {}; s.legacyAsks = true; }
-      const aid = 'A' + (s.seq.A = (s.seq.A || 0) + 1);
       const to = parentOf(s, id);
       s.asks[aid] = { from: id, to, text, state: 'open', askedAt: nowIso() };
       return { aid, to };
@@ -2867,10 +2846,8 @@ function askUser(dir, st, id, text, consent, attach) {
   if (st.tasks[id]?.group) die('讨论组成员不直接问用户；用 crew ask 问发起讨论的会话');
   consent = typeof consent === 'string' ? consent.trim() : '';
   const qid = updateState(dir, (s) => {
-    s.seq ||= {}; s.questions ||= {};
-    const k = `Q${(s.seq.Q || 0) + 1}`;
-    s.seq.Q = (s.seq.Q || 0) + 1;
-    s.questions[k] = { from: id, text, consent: consent || null, state: 'open', askedAt: nowIso() };
+    const k = nextId(s, 'Q');
+    (s.questions ||= {})[k] = { from: id, text, consent: consent || null, state: 'open', askedAt: nowIso() };
     attach?.(s, k);
     return k;
   });
@@ -2939,7 +2916,7 @@ function cmdRound(argv) {
     return;
   }
   if (me() !== 'coord') die('本轮卡只由主会话写');
-  const { pos, opt } = parseKnown(argv, [], ['done', 'for', 'then', 'stuck', 'by', 'answered', 'moved', 'check']);
+  const { pos, opt } = parse(argv, [], ['done', 'for', 'then', 'stuck', 'by', 'answered', 'moved', 'check']);
   const text = (v) => (v || '').replace(/\s+/g, ' ').trim();
   const keys = Object.keys(opt).filter((k) => !['stuck', 'by'].includes(k)).sort().join();
   if ((opt.stuck !== undefined || opt.by !== undefined) && keys !== 'done,for,then') die(usage);
@@ -3048,13 +3025,11 @@ function cmdDecide(argv) {
   const uid = updateState(dir, (s, tx) => {
     if (qs.some((k) => s.questions[k].state !== 'open')) throw new Error('刚才有别的会话答了其中的问题，没有记账；看 crew status 再来');
     if (opt.card) cardPath = cardToFill(dir, s, opt.card);
-    s.seq ||= {}; s.decisions ||= {};
-    const k = `U${(s.seq.U || 0) + 1}`;
+    const k = nextId(s, 'U');
     const book = ledgerPath(dir);
     // 上次记账写到一半进程没了：账本里有这一条，crew.json 不知道。再用这个号就有两条同号的
     if (fs.existsSync(book) && new RegExp(`^## ${k} ·`, 'm').test(read(book))) throw new Error(`账本里已经有 ${k}，crew.json 里却没有：上次记账写到一半断了。这次没有记账。先打开 ${book}，记下“## ${k}”那一段的原话再删掉那一段（任务卡、方向页里要是也写进了 ${k}，一起改回），然后把那句话和这句话依次重新记`);
-    s.seq.U = (s.seq.U || 0) + 1;
-    s.decisions[k] = { quote, scope, by: who, for: qs.join(',') || null, at, iso: nowIso(), ...(opt.no ? { no: true } : {}), ...(cardPath ? { card: opt.card } : {}) };
+    (s.decisions ||= {})[k] = { quote, scope, by: who, for: qs.join(',') || null, at, iso: nowIso(), ...(opt.no ? { no: true } : {}), ...(cardPath ? { card: opt.card } : {}) };
     for (const x of qs) Object.assign(s.questions[x], { state: 'answered', answer: k, answeredAt: nowIso() });
     if (cardPath) ((s.cardAllow ||= {})[opt.card] ||= []).push(k);
     const size = fs.existsSync(book) ? fs.statSync(book).size : null;
@@ -3302,8 +3277,7 @@ function cmdJudge([op, ...args]) {
     if (reply ? who !== id : who !== 'coord' && !isLead(s, who)) throw new Error('只有负责人或协调者可以提交，只有守门者可以答复');
     const at = nowIso();
     if (!key) {
-      s.seq ||= {};
-      const k = 'J' + (s.seq.J = (s.seq.J || 0) + 1);
+      const k = nextId(s, 'J');
       (s.judgments ||= {})[k] = { from: who, to: id, text, state: 'open', at, turns: [] };
       return { key: k, to: id, action: '裁决请求' };
     }
@@ -3383,16 +3357,15 @@ function observeBasis(t, next) {
 function observedState(dir) {
   const s = readState(dir);
   const live = t => t.health && !t.rotation && t.state !== 'closed';
-  const basis = (st, id, t) => basisOf(dir, routeOf(st, id), t.card, wayOf(t), t.role === 'lead');
   const changed = Object.keys(s.tasks).filter(id => {
     const t = s.tasks[id];
-    return live(t) && JSON.stringify(t.health.seen) !== JSON.stringify(basis(s, id, t));
+    return live(t) && JSON.stringify(t.health.seen) !== JSON.stringify(taskBasis(dir, s, id));
   });
   if (!changed.length) return s;
   return updateState(dir, state => {
     for (const id of changed) {
       const t = state.tasks[id];
-      if (t && live(t)) observeBasis(t, basis(state, id, t));
+      if (t && live(t)) observeBasis(t, taskBasis(dir, state, id));
     }
     return state;
   });
@@ -3453,7 +3426,7 @@ function projectStatus(dir, st) {
 
 // 默认只列没关闭的任务：关闭的只增不减，几百个时每次都要读一遍
 function cmdStatus(argv) {
-  const { pos, opt } = parseKnown(argv, ['all'], []);
+  const { pos, opt } = parse(argv, ['all'], []);
   if (pos.length > 1 || (pos.length && opt.all) || pos[0]?.startsWith('-')) die('用法: crew status [<ID> | --all]');
   const one = pos.length ? checkId(pos[0]) : null;
   const dir = crewDir();
@@ -3522,7 +3495,7 @@ function cmdFlushDaemon(argv) {
     while (Date.now() < deadline) {
       sleep(4000);
       const r = flush(dir, to);
-      if (r.left === 0 || ['dead', 'identity', 'rotation'].includes(r.why)) break;
+      if (r.left === 0 || !canRetry(r.why)) break;
       // 一直发不出去，对方不会有回音，上级却以为送到了：说一声
       if (r.why === 'unsent' && !told && to !== 'coord' && r.since && Date.now() - r.since > UNSENT_MS) {
         told = true;
@@ -3702,11 +3675,9 @@ function cmdDirection(argv) {
     const title = pos.slice(1).join(' ').trim();
     if (!title || keys.length) die(usage);
     const f = updateState(dir, (s, tx) => {
-      s.seq ||= {}; s.directions ||= {};
-      const k = `F${(s.seq.F || 0) + 1}`;
+      const k = nextId(s, 'F');
       if (fs.existsSync(directionPath(dir, k))) throw new Error(`${directionPath(dir, k)} 已经有了，但没登记过；先挪走再建`);
-      s.seq.F = (s.seq.F || 0) + 1;
-      s.directions[k] = { title, state: 'queued', owner: who, createdAt: nowIso(), tries: [] };
+      (s.directions ||= {})[k] = { title, state: 'queued', owner: who, createdAt: nowIso(), tries: [] };
       swapIn(tx, directionPath(dir, k), tpl('direction.md', { ID: k, TITLE: title }));
       return k;
     });
