@@ -263,6 +263,37 @@ for _ in $(seq 100); do [[ -e $T/eat-swap2.up ]] && break; sleep 0.1; done
 CREW_DIR=$T/crew-swap CREW_TASK=X "$CREW" send coord 第二条 >/dev/null
 [[ $(wc -l < "$T/eat-swap2") == 2 ]] || fail "换了进程应重打: $(cat "$T/eat-swap2")"
 
+# 两条正文相同的通知同时排队，其中第一条先遇到未发送，之后由后台重试
+eater same 99
+sameText='同文日志样例'
+say same "$sameText" > "$T/same-first.out"
+say same "$sameText" > "$T/same-second.out"
+[[ $(count same queued) == 2 && $(count same unsent) == 1 ]] || fail "同文样例应有两条队列记录和一次未发送"
+[[ $(count same delivered) == 0 ]] || fail "解除阻塞前不应记为已投递"
+touch "$T/eat-same.open"
+for _ in $(seq 60); do empty same && [[ $(count same delivered) == 2 ]] && break; sleep 0.5; done
+empty same && [[ $(count same delivered) == 2 ]] || fail "同文两条都应最终投递"
+node --input-type=module - "$T/crew-same/log.jsonl" "$sameText" <<'NODE' || fail "同文消息缺少稳定关联或重试关联错误"
+import fs from 'node:fs';
+import assert from 'node:assert/strict';
+const [file, text] = process.argv.slice(2);
+const lines = fs.readFileSync(file, 'utf8').trim().split('\n').map(JSON.parse);
+const events = lines.filter(e => ['queued', 'unsent', 'delivered'].includes(e.type) && e.to === 'coord' && e.text.includes(text));
+const queued = events.filter(e => e.type === 'queued');
+assert.equal(queued.length, 2);
+assert.ok(queued.every(e => typeof e.queueId === 'string' && e.queueId.length > 0), 'queued needs queueId');
+const ids = queued.map(e => e.queueId);
+assert.equal(new Set(ids).size, 2, 'same text must keep distinct queue IDs');
+const groups = ids.map(id => events.filter(e => e.queueId === id).map(e => e.type).sort());
+assert.deepEqual(groups.sort((a, b) => a.join().localeCompare(b.join())), [
+  ['delivered', 'queued'], ['delivered', 'queued', 'unsent'],
+].sort((a, b) => a.join().localeCompare(b.join())), 'one retry must retain its message ID through delivery');
+const legacy = { ts: '2027-01-01T00:00:00.000Z', type: 'queued', to: 'coord', text: 'legacy event without queueId' };
+fs.appendFileSync(file, JSON.stringify(legacy) + '\n');
+const legacyRead = fs.readFileSync(file, 'utf8').trim().split('\n').map(JSON.parse).at(-1);
+assert.deepEqual(legacyRead, legacy, 'old and new JSONL rows can be parsed together');
+NODE
+
 # 下级一直没收到：告诉上级，只说一次
 card T1; "$CREW" spawn T1 codex --readonly >/dev/null
 TP=$(dec tasks.T1.pane | tr -d '"')

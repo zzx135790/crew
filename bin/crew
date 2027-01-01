@@ -726,14 +726,14 @@ function flush(dir, to) {
       if (!sentOk) {
         if (!typed) {
           fs.writeFileSync(typedFile, JSON.stringify({ f, proc: paneKey(pane), at: Date.now(), text, attach: withNotice }));
-          log(dir, { type: 'unsent', to, text });
+          log(dir, { type: 'unsent', to, text, queueId: f });
         }
         fs.writeFileSync(`${box}.status`, `unsent ${nowIso()}\n`);
         return { sent, left: files.length - sent, why: 'unsent', since: typed?.at };
       }
       fs.rmSync(typedFile, { force: true });
       fs.unlinkSync(path.join(box, f));
-      log(dir, { type: 'delivered', to, text });
+      log(dir, { type: 'delivered', to, text, queueId: f });
       updateState(dir, s => {
         countEvent(s, to, 'received');
         if (withNotice && s.coord.rotationDue && s.coord.rotationDue.kind === st.coord.rotationDue?.kind) s.coord.rotationDue.delivered = true;
@@ -801,7 +801,7 @@ function post(dir, to, header, body) {
       tx.commit.push(publish);
     });
   } finally { fs.rmSync(`${f}.tmp`, { force: true }); }
-  log(dir, { type: 'queued', to, text });
+  log(dir, { type: 'queued', to, text, queueId: path.basename(f) });
   const r = flush(dir, to);
   if (r.left === 0) { console.log(`已送达 ${to}`); return; }
   if (!['dead', 'identity', 'rotation'].includes(r.why)) startFlusher(dir, to);
