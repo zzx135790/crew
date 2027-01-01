@@ -19,7 +19,7 @@ for (const k of ['XDG_CONFIG_HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME']) fs.mkdir
 for (const k of ['TMUX', 'TMUX_PANE', 'CREW_TASK', 'CREW_DIR', 'CREW_INSTANCE', 'CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID', 'ANTIGRAVITY_CONVERSATION_ID']) delete env[k];
 
 export const run = (cmd, args, vars = {}) => execFileSync(cmd, args, {
-  cwd: tmp, env: { ...env, ...vars }, encoding: 'utf8', timeout: 20000, stdio: 'pipe',
+  cwd: tmp, env: { ...env, ...vars }, encoding: 'utf8', timeout: 20000, stdio: 'pipe', maxBuffer: 1 << 26,
 }).trim();
 export const mux = (...args) => run('tmux', args);
 export const info = (pane, format) => mux('display-message', '-p', '-t', pane, format);

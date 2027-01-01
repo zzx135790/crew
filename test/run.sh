@@ -18,6 +18,7 @@ for p in ask gate wake judge repair switch; do start "rotation-$p" node "$D/rota
 start phases node "$D/phases.mjs"
 start mail node "$D/mail.mjs"
 start ledger node "$D/ledger-cli.mjs"
+start machine node "$D/machine.mjs"
 for c in done ask reply decide close new spawn discuss; do start "crash-$c" node "$D/crash.mjs" "$c"; done
 for i in 1 2 3 4 5 6; do start "table-faults-$i" "$D/table-faults.sh" "$i"; done
 bad=0
