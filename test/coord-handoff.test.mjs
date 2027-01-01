@@ -93,7 +93,7 @@ test('协调交接提示复用 pending，快照变化不丢人工承诺', () => 
 
     const before = coord('pending', 'coord');
     const progress = path.join(dir, 'results/coord.progress.md');
-    const manualPromise = '人工承诺：接班后补充未登记的解释。';
+    const manualPromise = '未登记用户承诺：接班后补充解释。';
     fs.writeFileSync(progress, `快照 S0\n${before}\n${manualPromise}\n`);
     assert.match(before, /A1 T3 → coord/);
     assert.match(before, /Q1 待用户决定/);
@@ -114,7 +114,7 @@ test('协调交接提示复用 pending，快照变化不丢人工承诺', () => 
     const saved = fs.readFileSync(progress, 'utf8');
     assert.match(saved, /A1 T3 → coord/);
     assert.match(saved, new RegExp(manualPromise));
-    assert.doesNotMatch(after, /人工承诺：接班后补充未登记的解释/);
+    assert.doesNotMatch(after, /未登记用户承诺：接班后补充解释/);
 
     const beforeItems = before.split('\n').filter(line => /^(A\d+|Q\d+|T3(?:-\d+)?(?:$| ))/.test(line));
     const afterItems = after.split('\n').filter(line => /^(A\d+|Q\d+|T3(?:-\d+)?(?:$| )|F1 )/.test(line));
