@@ -88,11 +88,11 @@ CREW_TASK=T1-rev "$CREW" done >/dev/null
 grep -q '^T1 ' "$T/st" && ! grep -q '^T1-rev ' "$T/st" || fail "默认不应列已关闭的任务: $(cat "$T/st")"
 grep -q '另有 1 个已关闭.*crew status --all' "$T/st" || fail "应说明还有几个已关闭、怎么看: $(cat "$T/st")"
 "$CREW" status --all > "$T/st"
-grep -q '^T1 ' "$T/st" && grep -q '^T1-rev .* closed .*恢复：cd ' "$T/st" && ! grep -q '个已关闭' "$T/st" || fail "--all 应全列: $(cat "$T/st")"
+grep -q '^T1 ' "$T/st" && grep -q '^T1-rev .* 已完成 .*恢复：cd ' "$T/st" && ! grep -q '个已关闭' "$T/st" || fail "--all 应全列: $(cat "$T/st")"
 "$CREW" status T1-rev > "$T/st"
-[[ $(grep -c . "$T/st") == 1 ]] && grep -q '^T1-rev .* closed .*恢复：cd ' "$T/st" || fail "给编号应只写那一个: $(cat "$T/st")"
+[[ $(grep -c . "$T/st") == 1 ]] && grep -q '^T1-rev .* 已完成 .*恢复：cd ' "$T/st" || fail "给编号应只写那一个: $(cat "$T/st")"
 "$CREW" status T1 > "$T/st"
-grep -q '^T1 .* done ' "$T/st" && ! grep -q '^T2 ' "$T/st" && ! grep -q 协作目录 "$T/st" || fail "没关闭的也能单看: $(cat "$T/st")"
+grep -q '^T1 .* 已交付 ' "$T/st" && ! grep -q '^T2 ' "$T/st" && ! grep -q 协作目录 "$T/st" || fail "没关闭的也能单看: $(cat "$T/st")"
 out=$("$CREW" status 没有这个 2>&1) && fail "编号不合规应报错"
 out=$("$CREW" status T404 2>&1) && fail "没有的任务应报错"; grep -q '没有任务 T404' <<<"$out" || fail "提示: $out"
 out=$("$CREW" status --al 2>&1) && fail "认不出的选项应报错"; grep -q '用法: crew status' <<<"$out" || fail "提示: $out"
@@ -749,7 +749,7 @@ grep -q "$U 是为 T40-3 记的" <<<"$out" || fail "应说明是为谁记的: $o
 sed -i '0,/^x$/s//依据 U?/' "$CREW_DIR/tasks/T40.md"
 "$CREW" decide 可以 --scope "这条路线用 GPU 3" --card T40 >/dev/null; L=$(dec "cardAllow.T40[0]" | tr -d '"')
 "$CREW" spawn T40 claude --readonly --lead >/dev/null
-CREW_TASK=T40 "$CREW" spawn T40-4 claude --readonly --gpu 3 --allow "$L" | grep -q "授权  $L" || fail "记给负责人的授权应能分给下级"
+as T40 spawn T40-4 claude --readonly --gpu 3 --allow "$L" | grep -q "授权  $L" || fail "记给负责人的授权应能分给下级"
 # 接续：换了新授权就只带新的；说不清旧的还算不算就停下；卡里删掉的不带
 card T42
 sed -i '0,/^x$/s//依据 U?/' "$CREW_DIR/tasks/T42.md"
@@ -1768,9 +1768,9 @@ tmux kill-session -t "$S-b"
 "$CREW" name ND >/dev/null; is ND-A ND-A-选哪种头
 # 还没批准的讨论没有成员：说清楚去哪儿写短名；写了以后批准启动就用它
 "$CREW" lead N1 >/dev/null; "$CREW" new N1-D2 待批准 --discuss >/dev/null; fill_topic N1-D2
-CREW_TASK=N1 "$CREW" discuss N1-D2 --members codex,claude >/dev/null
+as N1 discuss N1-D2 --members codex,claude >/dev/null
 out=$("$CREW" name N1-D2 新短名 2>&1) && fail "没启动的讨论改名应报错"; grep -q '还没启动.*窗口名' <<< "$out" || fail "没启动的讨论改名应说清去哪儿写: $out"
-named N1-D2 比两种问法; "$CREW" discuss N1-D2 --approve >/dev/null; CREW_TASK=N1 "$CREW" discuss N1-D2 --members codex,claude >/dev/null; is N1-D2-A N1-D2-A-比两种问法
+named N1-D2 比两种问法; "$CREW" discuss N1-D2 --approve >/dev/null; as N1 discuss N1-D2 --members codex,claude >/dev/null; is N1-D2-A N1-D2-A-比两种问法
 # 以前关掉的成员没登记短名：从议题卡标题取，不把讨论编号当名字
 "$CREW" close ND >/dev/null; sed -i '/^选哪种头$/d' "$B/ND.md"
 node -e 'const f=process.argv[1],fs=require("fs"),s=JSON.parse(fs.readFileSync(f));for(const k of ["short","cardShort"])delete s.tasks["ND-A"][k];fs.writeFileSync(f,JSON.stringify(s))' "$CREW_DIR/crew.json"; row ND-A 用哪种头

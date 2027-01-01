@@ -8,7 +8,7 @@ source "$(dirname "$0")/table-setup.sh"
 mkdir "$X"; echo '# 总表' > "$O"
 printf '# VLA\n\n| 任务 | 结果 |\n|---|---|\n| T7 | 旧结论 |\n| T8 | 旧结论 |\n' > "$X/VLA.md"
 exp() { card "$1" 是; go "$1" >/dev/null; body "$1"; }                       # 建好、启动、正文填好，登记还空着
-finish() { CREW_TASK=$1 "$CREW" done >/dev/null && "$CREW" close "$1"; }
+finish() { as $1 done >/dev/null && "$CREW" close "$1"; }
 state() { node -p "require('$CREW_DIR/crew.json').tasks['$1'].state"; }
 until_ok() { for _ in $(seq 400); do if "$@"; then return 0; fi; sleep .02; done; fail "等不到：$*"; }
 is_closed() { [[ $(state "$1") == closed ]]; }
@@ -58,7 +58,7 @@ is_closed T9 || fail "块坏了任务也应关掉"
 warns 不成对 || fail "块还坏着时 status 应提醒"
 cp "$T/good" "$X/VLA.md"; warns T9 || fail "块修好但没重建时 status 应提醒 T9"
 "$CREW" table >/dev/null; quiet && row T9 >/dev/null || fail "修好后应补写，不再提醒"
-exp T10; regall T10 VLA; CREW_TASK=T10 "$CREW" done >/dev/null
+exp T10; regall T10 VLA; as T10 done >/dev/null
 bash -c 'mkfifo "$CREW_DIR/EXPERIMENTS.md.$$.tmp"; exec "$1" close T10' _ "$CREW" >/dev/null 2>&1 & p=$!   # 分页写完、总览写之前停住
 until_ok row T10 >/dev/null
 kill -9 "$p"; wait "$p" 2>/dev/null || true; rm "$O".*.tmp
@@ -73,7 +73,7 @@ part4() {
 exp T21; C=$CREW_DIR/tasks/T21.md; cp "$C" "$T/card"
 for v in '' 看情况; do
   sed "/^## 是不是实验\$/{n;s/.*/$v/}" "$T/card" > "$C"
-  out=$(CREW_TASK=T21 "$CREW" done 2>&1) && fail "卡上“是不是实验”写成“$v”时应拦"
+  out=$(as T21 done 2>&1) && fail "卡上“是不是实验”写成“$v”时应拦"
   grep -q '是不是实验' <<<"$out" || fail "提示: $out"
 done
 "$CREW" close T21 >/dev/null; warns T21 || fail "卡没写清就关闭的，status 应提醒"
@@ -81,7 +81,7 @@ cp "$T/card" "$C"; regall T21 VLA; "$CREW" table >/dev/null; quiet || fail "补�
 row T21 | grep -q '未交付就关闭' || fail "卡后来才写清的，未交付标记也要在"
 exp T22; regall T22 VLA
 for v in '-->' '**' '|'; do
-  reg T22 一句话结果 "$v"; out=$(CREW_TASK=T22 "$CREW" done 2>&1) && fail "结果写成“$v”时应拦"
+  reg T22 一句话结果 "$v"; out=$(as T22 done 2>&1) && fail "结果写成“$v”时应拦"
   grep -q '缺：一句话结果' <<<"$out" || fail "提示: $out"
 done
 regall T22 VLA; finish T22 >/dev/null
@@ -92,17 +92,17 @@ finish T23 | grep -q '没写清是不是实验' || fail "整节都没有的卡�
 # 5. 取代关系：无条件互相取代、编号不存在、同一个写两遍都要拦；有任务但没进表的只提醒
 part5() {
 exp T5; exp T6
-regall T5 VLA T999; out=$(CREW_TASK=T5 "$CREW" done 2>&1) && fail "取代不存在的任务应拦"
+regall T5 VLA T999; out=$(as T5 done 2>&1) && fail "取代不存在的任务应拦"
 grep -q 'T999' <<<"$out" || fail "提示: $out"
-regall T5 VLA 'T7（只看A组）、T7（只看B组）'; out=$(CREW_TASK=T5 "$CREW" done 2>&1) && fail "同一个任务写两遍应拦"
+regall T5 VLA 'T7（只看A组）、T7（只看B组）'; out=$(as T5 done 2>&1) && fail "同一个任务写两遍应拦"
 grep -q 'T7 写了两遍' <<<"$out" || fail "提示: $out"
 regall T5 VLA T6; regall T6 VLA T5
-CREW_TASK=T5 "$CREW" done >/dev/null || fail "被取代的任务存在，应通过"
-out=$(CREW_TASK=T6 "$CREW" done 2>&1) && fail "对方已交付时，无条件互相取代应拦"
+as T5 done >/dev/null || fail "被取代的任务存在，应通过"
+out=$(as T6 done 2>&1) && fail "对方已交付时，无条件互相取代应拦"
 grep -q '互相取代' <<<"$out" || fail "提示: $out"
 "$CREW" close T5 | grep -q 'T6 有这个任务，但还没进总表' || fail "有任务但没进表应说清"
 grep -q '已被取代的旧实验.*T6' "$O" && fail "没进表的不应列成已被取代"
-out=$(CREW_TASK=T6 "$CREW" done 2>&1) && fail "对方已关闭时，无条件互相取代应拦"
+out=$(as T6 done 2>&1) && fail "对方已关闭时，无条件互相取代应拦"
 regall T6 VLA 'T5（只看A组）'; finish T6 >/dev/null || fail "写了范围的应通过"
 row T6 | grep -q 'T6 已被 T5 取代】' && row T5 | grep -q 'T5 已被 T6 取代：只看A组】' || fail "两边都应标出"
 snap > "$T/s1"
@@ -128,16 +128,16 @@ for t in T2 T1; do                                                         # 单
   same "$t 照原样重做完，表不应变"; quiet || fail "$t 正常重做完不应提醒"
 done
 go T2 >/dev/null; go T1 >/dev/null; regall T1 VLA T2                       # 两个都重做，T1 反过来取代 T2
-out=$(CREW_TASK=T1 "$CREW" done 2>&1) && fail "T2 的旧标记还在表里，T1 反过来取代它应拦"
+out=$(as T1 done 2>&1) && fail "T2 的旧标记还在表里，T1 反过来取代它应拦"
 grep -q 'T1 → T2 → T1' <<<"$out" && grep -q 'T2 .*旧标记' <<<"$out" || fail "提示要写明涉及哪些任务: $out"
 "$CREW" close T1 | grep -q '没写进实验总表：T1：.*T1 → T2 → T1' || fail "没交付就关闭也不能写进去"
 same "矛盾时表应保持上次的样子"; warns 'T1 → T2 → T1' || fail "矛盾没解决时 status 应提醒"
 "$CREW" table >/dev/null && fail "矛盾没解决时 crew table 应返回非零"; same "重建也不应变"
-out=$(CREW_TASK=T2 "$CREW" done 2>&1) && fail "T1 已关闭并取代 T2，T2 照原样交付应拦"
+out=$(as T2 done 2>&1) && fail "T1 已关闭并取代 T2，T2 照原样交付应拦"
 regall T2 VLA; finish T2 >/dev/null || fail "T2 不再取代 T1，应通过"
 row T2 | grep -q 'T2 已被 T1 取代】' && ! row T1 | grep -q '【crew' && quiet || fail "只应剩 T1 取代 T2: $(row T1; row T2)"
 go T1 >/dev/null; go T2 >/dev/null; regall T1 VLA; regall T2 VLA T1; snap > "$T/s0"   # 再反过来，这次两边都改好了
-CREW_TASK=T1 "$CREW" done >/dev/null; CREW_TASK=T2 "$CREW" done >/dev/null || fail "T1 已重新交付、不再取代 T2，T2 应通过"
+as T1 done >/dev/null; as T2 done >/dev/null || fail "T1 已重新交付、不再取代 T2，T2 应通过"
 "$CREW" close T2 | grep -q '没写进实验总表：T2' || fail "T1 还没关闭，旧标记还在，T2 先不写"
 same "先关 T2 时表不应变"; warns T2 || fail "先关 T2 时 status 应提醒"
 "$CREW" close T1 >/dev/null

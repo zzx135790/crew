@@ -1,12 +1,13 @@
 // 复现 2026-12-31 事故的环境：$TMUX 指着外层服务。source 过 tmux-isolate.sh 以后，连 kill-server 也不能碰到外层。
 // 外层是这里自己建的临时服务，不碰用户的。
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
-const here = import.meta.dirname;
+const here = fileURLToPath(new URL('.', import.meta.url));
 
 test('在 tmux 里跑自测，不碰外层的 tmux 服务', () => {
   const tmp = fs.mkdtempSync('/tmp/crew-outer.');

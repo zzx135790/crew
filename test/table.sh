@@ -11,7 +11,7 @@ grep -q '实验' "$R/T1.md" && fail "没有总表时报告不应有登记"
 grep -q '总表' "$CREW_DIR/tasks/T1.brief.md" && fail "没有总表时开工包不应提总表"
 out=$("$CREW" table 2>&1) && fail "没有总表时 crew table 应拒绝"
 grep -q '没有实验总表' <<<"$out" || fail "crew table 提示: $out"
-body T1; CREW_TASK=T1 "$CREW" done >/dev/null
+body T1; as T1 done >/dev/null
 "$CREW" close T1 | grep -q '总表' && fail "没有总表时关闭不应提总表"
 [[ ! -e $X && ! -e $O ]] || fail "没有总表时不应建文件"
 
@@ -31,7 +31,7 @@ sed -i 's/^看情况$/不是/' "$CREW_DIR/tasks/T2.md"
 go T2 >/dev/null || fail "非实验任务应能派发"
 grep -q "先查实验总表 $O" "$CREW_DIR/tasks/T2.brief.md" || fail "开工包应有先查总表一行"
 grep -q '实验登记' "$CREW_DIR/tasks/T2.brief.md" "$R/T2.md" && fail "非实验任务不应提登记"
-body T2; CREW_TASK=T2 "$CREW" done >/dev/null || fail "非实验任务交付不受影响"
+body T2; as T2 done >/dev/null || fail "非实验任务交付不受影响"
 "$CREW" close T2 | grep -q '总表' && fail "非实验任务关闭不应提总表"
 
 # 3. 实验任务：缺项不让交付，说清缺哪项
@@ -40,14 +40,14 @@ grep -q '本任务是实验' "$CREW_DIR/tasks/T3.brief.md" || fail "开工包应
 [[ $(grep -n '^## ' "$R/T3.md" | head -1) == *实验登记 ]] || fail "登记应在报告开头"
 grep -q '现有 VLA。' "$R/T3.md" || fail "登记应列出现有问题组"
 body T3
-out=$(CREW_TASK=T3 "$CREW" done 2>&1) && fail "登记没填应拒绝"
+out=$(as T3 done 2>&1) && fail "登记没填应拒绝"
 grep -q '缺：问题组、想回答什么、一句话结果、能信到哪、取代了谁' <<<"$out" || fail "缺项提示: $out"
 regall T3 选位置题 'T76（只 L3 那组）'
 reg T3 对象 '模型=OFT；层=32；L 几=L2；数据=libero；种子数='
-out=$(CREW_TASK=T3 "$CREW" done 2>&1) && fail "对象缺种子数、组不存在应拒绝"
+out=$(as T3 done 2>&1) && fail "对象缺种子数、组不存在应拒绝"
 grep -q '“对象”里缺：种子数' <<<"$out" && grep -q '没有“选位置题”这个问题组。现有：VLA' <<<"$out" || fail "提示: $out"
 regall T3 VLA 'T76（只 L3 那组）'
-CREW_TASK=T3 "$CREW" done >/dev/null || fail "填齐应通过"
+as T3 done >/dev/null || fail "填齐应通过"
 cmp -s "$X/VLA.md" "$T/VLA.old" || fail "交付时不应写总表，关闭才写"
 
 # 4. 关闭写进分页，旧行标出；重复生成逐字节相同，删了程序块也能恢复；人工旧行一行不少
@@ -82,7 +82,7 @@ go T3 >/dev/null; reg T3 一句话结果 ''
 snap > "$T/s4"; "$CREW" table | grep -q 'T3 的报告现在读不出登记' || fail "应说明保留原行"
 snap | cmp - "$T/s4" || fail "重做期间原行和取代标记应保留"
 reg T3 一句话结果 新果; reg T3 取代了谁 无
-CREW_TASK=T3 "$CREW" done >/dev/null; "$CREW" close T3 >/dev/null
+as T3 done >/dev/null; "$CREW" close T3 >/dev/null
 grep -q '| 新果 |' "$X/VLA.md" && ! grep -q '果T3' "$X/VLA.md" || fail "重做后应更新"
 grep -q '^| T76、T77 | 旧甲 | 审过 |$' "$X/VLA.md" || fail "不再取代时旧行应还原"
 same_old || fail "人工内容应逐字节不变"

@@ -1,4 +1,5 @@
 // 状态、事件、文件一次提交：在每一个写入动作上用 SIGKILL 中断，看下一条命令能不能补齐，有没有写两遍、盖掉别人的内容。
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -7,8 +8,8 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { commit, readState, recover, unfinished, withLock, procToken, procAlive, conflictDir } from '../lib/store.mjs';
 
-const KILL = path.join(import.meta.dirname, 'kill-at.cjs');
-const STORE = path.join(import.meta.dirname, '../lib/store.mjs');
+const KILL = fileURLToPath(new URL('kill-at.cjs', import.meta.url));
+const STORE = fileURLToPath(new URL('../lib/store.mjs', import.meta.url));
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-store.'));
 process.on('exit', () => fs.rmSync(root, { recursive: true, force: true }));
 let k = 0;

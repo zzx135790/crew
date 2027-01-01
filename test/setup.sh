@@ -44,4 +44,6 @@ fill_report() { sed -i "s/^## \(结论\|覆盖与未覆盖\|改动位置\|证据
 fill_result() { sed -i "s/^- 看到的是：\$/&${2:-没答案}/; s/^- 那个数：\$/&${3:-没动}/" "$CREW_DIR/results/$1.md"; }
 # fill_page <方向> [猜测]
 fill_page() { sed -i "s/^## \(怪事\|要弄明白什么\|盯的数\|和别的方向不同在哪\)\$/&\n有内容/; s/^## 现在猜的原因\$/&\n${2:-- 猜1：在背}/" "$CREW_DIR/directions/$1.md"; }
+# as <ID> <crew 参数>：像在它的窗口里那样带上任务号和实例编号。重新启动过的任务不带编号会被拒绝
+as() { local id=$1; shift; CREW_INSTANCE=$(node -p "require('$CREW_DIR/crew.json').tasks['$id'].instance") CREW_TASK=$id "$CREW" "$@"; }
 card() { "$CREW" new "$1" 测试 >/dev/null; fill_card "$1"; }

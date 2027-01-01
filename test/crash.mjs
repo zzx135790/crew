@@ -3,13 +3,14 @@
 //   2. 消息最后要么送到一次，要么明写“不知道送到没有”，核实处置后也只有一次；
 //   3. 没算数的命令重跑一遍就好。
 // 用法：node test/crash.mjs <场景>。场景见下面的 CASES。
+import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { bin, dir, env, fill, mux, tmp, withProject, crew, as, state, CARD, REPORT } from './fixture.mjs';
 
-const KILL = path.join(import.meta.dirname, 'kill-at.cjs');
+const KILL = fileURLToPath(new URL('kill-at.cjs', import.meta.url));
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const call = (where, task, args, vars = {}) => new Promise((resolve) => {
   const p = spawn(process.execPath, [...(vars.CREW_KILL_COUNT || vars.CREW_KILL_AT ? ['--require', KILL] : []), bin, ...args], {
@@ -52,11 +53,48 @@ const CASES = {
   },
 };
 
+const windows = (d) => mux('list-panes', '-a', '-F', '#{pane_id} #{pane_start_command}').split('\n').filter((l) => l.includes(`'CREW_DIR=${d}'`));
+Object.assign(CASES, {
+  new: {
+    run: [null, ['new', 'T2', '第二件', '--needs', 'T1']],
+    did: (s, L, d) => [!!s.plans?.T2, !!s.links?.T2, L.some((e) => e.type === 'new' && e.id === 'T2'), fs.existsSync(path.join(d, 'tasks/T2.md'))],
+  },
+  // 派发：窗口开了没登记的要补上登记，没开成的要能重派；无论断在哪，最后只有一个窗口
+  spawn: {
+    prep() { crew(null, 'new', 'T2', '第二件'); fill('tasks/T2.md', CARD); },
+    run: [null, ['spawn', 'T2', 'claude', '--kind', 'long']],
+    did: (s, L) => [s.tasks.T2?.state === 'running', !s.plans?.T2, L.some((e) => e.type === 'spawn' && e.id === 'T2')],
+    after(x, where) {
+      const s = load(x.d); const open = windows(x.d);
+      assert.equal(s.launching, undefined, where);
+      assert.equal(open.length, 1, `${where}：应只有一个窗口 ${open}`);
+      assert.ok(open[0].startsWith(`${s.tasks.T2.pane} `) && open[0].includes(s.tasks.T2.instance), `${where}：登记的应就是开着的那个`);
+      assert.ok(fs.existsSync(path.join(x.d, 'worktrees/T2/f')) && got(s.tasks.T2.brief).includes(s.tasks.T2.instance), where);
+      assert.equal(s.tasks.T2.starts, 1, where);
+    },
+  },
+  discuss: {
+    prep() {
+      crew(null, 'new', 'D1', '用哪种头', '--discuss');
+      fill('tasks/D1.md', ['议题', '主线对应', '要产出']);
+    },
+    run: [null, ['discuss', 'D1', '--members', 'claude,agy']],
+    did: (s, L) => [!!s.discussions?.D1, !!s.tasks['D1-A'], !!s.tasks['D1-B'], L.some((e) => e.type === 'discuss')],
+    after(x, where) {
+      const s = load(x.d); const open = windows(x.d);
+      assert.equal(s.launching, undefined, where);
+      assert.deepEqual(open.map((l) => l.split(' ')[0]).sort(), [s.tasks['D1-A'].pane, s.tasks['D1-B'].pane].sort(), `${where}：应正好两个窗口`);
+    },
+  },
+});
+
 const name = process.argv[2];
 const C = CASES[name];
 if (!C) { console.error(`用法: node test/crash.mjs <${Object.keys(CASES).join('|')}>`); process.exit(2); }
 
 await withProject(async () => {
+  const repo = path.join(tmp, 'repo');
+  fs.writeFileSync(path.join(repo, 'f'), 'x'); mux('run-shell', `cd ${repo} && git checkout -q -B main && git add f && git -c user.name=t -c user.email=t@t commit -qm init`);
   crew(null, 'new', 'T1', '中断测试'); fill('tasks/T1.md', CARD);
   crew(null, 'spawn', 'T1', 'claude', '--kind', 'search', '--readonly');
   C.prep?.();
@@ -66,7 +104,8 @@ await withProject(async () => {
   let k = 0;
   const copy = () => {
     const d = path.join(tmp, `c${++k}`); fs.cpSync(dir, d, { recursive: true, verbatimSymlinks: true });
-    const s = JSON.parse(fs.readFileSync(path.join(d, 'crew.json'), 'utf8').replaceAll(dir + '/', d + '/'));
+    fs.cpSync(path.join(tmp, 'repo'), `${d}-repo`, { recursive: true }); // worktree 和分支也各用各的
+    const s = JSON.parse(fs.readFileSync(path.join(d, 'crew.json'), 'utf8').replaceAll(dir + '/', d + '/').replaceAll(`"${tmp}/repo"`, `"${d}-repo"`));
     const pane = (who) => mux('new-window', '-d', '-t', 'probe:', '-P', '-F', '#{pane_id} #{window_id}', `exec cat >> ${d}/got-${who}`).split(' ');
     const [c] = pane('coord'); const [p, w] = pane('T1');
     s.coord.pane = c; Object.assign(s.tasks.T1, { pane: p, window: w }); delete s.tasks.T1.binding;
@@ -137,12 +176,13 @@ await withProject(async () => {
       await settle(x); did = true;
     }
     await wait(300);
-    assert.deepEqual(fs.readdirSync(x.d, { recursive: true }).filter((f) => /\.tmp$|\.steal-/.test(f)), [], `${where}：不应留下临时文件`);
+    assert.deepEqual(fs.readdirSync(x.d, { recursive: true }).filter((f) => /\.tmp$|\.steal-/.test(f) && !f.startsWith('rules/')), [], `${where}：不应留下临时文件`);
     const L = log(x.d);
     assert.deepEqual(C.did(load(x.d), L, x.d).every(Boolean), true, where);
     if (C.mark) assert.equal(times(got(`${x.d}/got-${box}`), C.mark), 1, `${where}：对方应恰好收到一次\n${got(`${x.d}/got-${box}`)}`);
-    for (const p of Object.values(x.panes)) try { mux('kill-pane', '-t', p); } catch {} // close 自己会关掉一个
-    fs.rmSync(x.d, { recursive: true, force: true });
+    C.after?.(x, where);
+    for (const p of [...Object.values(x.panes), ...windows(x.d).map((l) => l.split(' ')[0])]) try { mux('kill-pane', '-t', p); } catch {} // close 自己会关掉一个
+    for (const f of [x.d, `${x.d}-repo`]) fs.rmSync(f, { recursive: true, force: true });
   };
   const todo = steps.map((_, i) => i + 1);
   await Promise.all(Array.from({ length: 8 }, async () => { while (todo.length) await one(todo.shift()); }));
