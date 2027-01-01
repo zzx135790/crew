@@ -8,7 +8,7 @@ PKG="$(cd "$(dirname "$0")/.." && pwd)"
 source "$(dirname "${BASH_SOURCE[0]}")/tmux-isolate.sh"
 T=$(mktemp -d "${TMPDIR:-/tmp}/crew-same.XXXXXX")
 S="crew-same-$$"
-cleanup() { for v in old new; do tmux kill-session -t "$S-$v" 2>/dev/null || true; done; rm -rf "$TMUX_TMPDIR"; if [[ -z ${KEEP:-} ]]; then rm -rf "$T"; else echo "保留 $T"; fi; }
+cleanup() { for v in old new; do tmux kill-session -t "$S-$v" 2>/dev/null || true; done; rm -rf "$TMUX_TMPDIR" "$TEST_HOME"; if [[ -z ${KEEP:-} ]]; then rm -rf "$T"; else echo "保留 $T"; fi; }
 trap cleanup EXIT
 export CREW_TEST_CLI=1
 unset CREW_TASK CREW_DIR CREW_INSTANCE CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID ANTIGRAVITY_CONVERSATION_ID

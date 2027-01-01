@@ -19,7 +19,7 @@ test('在 tmux 里跑自测，不碰外层的 tmux 服务', () => {
     outer('-f', '/dev/null', 'new-session', '-d', '-s', 'outer', 'cat');
     pid = outer('display', '-p', '-t', 'outer:', '#{pid}');
     const out = execFileSync('bash', ['-c', `set -euo pipefail
-      source "$1/tmux-isolate.sh"; trap 'rm -rf "$TMUX_TMPDIR"' EXIT
+      source "$1/tmux-isolate.sh"; trap 'rm -rf "$TMUX_TMPDIR" "$TEST_HOME"' EXIT
       tmux -f /dev/null new-session -d -s inner cat; own_tmux inner
       tmux list-sessions -F '#S'; tmux kill-server`, '_', here],
     { env: { ...env, TMUX: `${sock},${pid},0`, TMUX_PANE: '%0' }, encoding: 'utf8' });
