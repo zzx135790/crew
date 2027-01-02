@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { sessionOf, countCompactions, due, markFresh, EVERY } from '../lib/rules.mjs';
+import { sessionOf, countCompactions, due, reread, markFresh, EVERY, TIMES } from '../lib/rules.mjs';
 import { pickConstraints, sectionsFor, isReview, leftNote, SECTIONS } from '../lib/constraints.mjs';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-rules-'));
@@ -16,7 +16,7 @@ const files = {
   codex: ['.codex/sessions/2026/12/30/rollout-2026-12-30T10-00-00-s1.jsonl', '{"timestamp":"t","type":"compacted","payload":{}}'],
   agy: ['.gemini/antigravity-cli/brain/s1/.system_generated/logs/transcript.jsonl', '{"step_index":3,"type":"CHECKPOINT"}'],
 };
-const run = (dir, who, session) => { const r = due(dir, who, session); r.commit(); return r.what; };
+const run = (dir, who, session) => { const r = due(dir, who, session); r.commit(); return r.remind; };
 
 test('三个平台各认各的会话编号，人在普通终端里敲的认不出', () => {
   assert.deepEqual(sessionOf({ CODEX_THREAD_ID: 'a', CLAUDE_CODE_SESSION_ID: 'b' }, 'claude'), { agent: 'claude', id: 'b' });
@@ -26,33 +26,38 @@ test('三个平台各认各的会话编号，人在普通终端里敲的认不�
 });
 
 for (const [agent, [rel, mark]] of Object.entries(files)) {
-  test(`${agent}：新会话不送，压缩一次送一次，下一条命令提醒一句`, () => {
+  test(`${agent}：新会话不提醒，压缩过提醒到它看过为止，最多 ${TIMES} 次`, () => {
     const f = path.join(tmp, rel); const dir = path.join(tmp, `crew-${agent}`); const s = { agent, id: 's1' };
     fs.mkdirSync(path.dirname(f), { recursive: true });
     fs.writeFileSync(f, '{"type":"user"}\n');
     markFresh(dir, 'T1');
-    assert.equal(run(dir, 'T1', s), null);
+    assert.equal(run(dir, 'T1', s), false);
     // 正文里提到标记的不算
     fs.appendFileSync(f, JSON.stringify({ type: 'user', text: mark }) + '\n');
-    assert.equal(run(dir, 'T1', s), null);
+    assert.equal(run(dir, 'T1', s), false);
     fs.appendFileSync(f, mark); // 还没写完的一行先不算，写完再算
-    assert.equal(run(dir, 'T1', s), null);
+    assert.equal(run(dir, 'T1', s), false);
     fs.appendFileSync(f, '\n');
-    assert.equal(due(dir, 'T1', s).what, 'card'); // 没写出去（没 commit），下次还送
-    assert.equal(run(dir, 'T1', s), 'card');
-    assert.equal(run(dir, 'T1', s), 'line');
-    assert.equal(run(dir, 'T1', s), null);
-    // 升级前就在跑、没有记录的会话：送一次
-    assert.equal(run(dir, 'T2', s), 'card');
+    assert.equal(due(dir, 'T1', s).remind, true); // 没写出去（没 commit），下次还提醒
+    assert.equal(run(dir, 'T1', s), true); assert.equal(reread(dir, 'T1', s), true);
+    assert.equal(run(dir, 'T1', s), false); assert.equal(reread(dir, 'T1', s), false);
+    fs.appendFileSync(f, `${mark}\n`);
+    assert.deepEqual(Array.from({ length: TIMES + 1 }, () => run(dir, 'T1', s)), [...Array(TIMES).fill(true), false]);
+    fs.appendFileSync(f, `${mark}\n`); reread(dir, 'T1', s); assert.equal(run(dir, 'T1', s), false); // 没等提醒就自己看了
+    // 升级前就在跑、没有记录的会话：提醒
+    assert.equal(run(dir, 'T2', s), true);
+    // 旧版留下的记录照样能接着用
+    fs.writeFileSync(path.join(dir, 'rules', 'T3.json'), JSON.stringify({ sessions: { s1: { cmds: 3, count: 3, offset: fs.statSync(f).size, file: f, follow: true } } }));
+    assert.equal(run(dir, 'T3', s), false);
   });
 }
 
-test('找不到会话记录时按命令条数送', () => {
+test('找不到会话记录时按命令条数提醒', () => {
   const dir = path.join(tmp, 'crew-none'); const s = { agent: 'agy', id: 'missing' };
   markFresh(dir, 'T1');
   const seen = Array.from({ length: EVERY * 2 }, () => run(dir, 'T1', s));
-  assert.equal(seen.filter((x) => x === 'card').length, 2);
-  assert.equal(seen[EVERY - 1], 'card');
+  assert.equal(seen.filter(Boolean).length, 2);
+  assert.equal(seen[EVERY - 1], true);
 });
 
 test('标记跨过读取块的边界也数得到', () => {

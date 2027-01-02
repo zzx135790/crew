@@ -53,7 +53,7 @@ await withProject(async () => {
   assert.deepEqual([of('uncertain-message').fix, json().messages[0].state], ['crew send --resolve M900', 'uncertain']); edit((s) => { delete s.mail; });
   fs.mkdirSync(path.join(dir, 'conflicts')); fs.writeFileSync(path.join(dir, 'conflicts/9-T1.md'), 'x'); assert.match(of('write-conflict').message, /9-T1\.md/); fs.rmSync(path.join(dir, 'conflicts'), { recursive: true });
 
-  // 正在启动的讨论也查得到；给程序读的命令不带出规则卡
+  // 正在启动的讨论也查得到；给程序读的命令不提醒重看规则
   edit((s) => { s.launching = { D7: { pid: 'x', at: new Date().toISOString(), by: 'coord', tasks: {}, event: {}, discussion: { phase: 'discuss', members: [], card: '/x', round: 1, rounds: 2 } } }; });
   assert.deepEqual([json('D7').discussion.phase, json('D7').discussion.step, json().discussions.map((d) => d.id)], ['launching', 'launching', ['D7']]); edit((s) => { delete s.launching; });
 

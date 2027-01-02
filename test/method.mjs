@@ -44,7 +44,7 @@ await withProject(async () => {
   set('results/T2.md', '押中没有', '中了'); as('T2', 'done'); assert.equal(state().tasks.T2.state, 'done');
   assert.deepEqual(fs.readFileSync(path.join(tmp, 'seen.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)), [['start', 'T2', 'pending', 0], ['start', 'T2', 'pending', 0], ['done', 'T2', 'running', 1], ['start', 'T2', 'running', 1], ['done', 'T2', 'running', 1]]);
   assert.equal(JSON.parse(crew(null, 'status', '--json')).method.name, 'bet-first');
-  assert.match(crew(null, 'rules'), /研究方法由技能 bet-first 提供/); no(/由研究扩展 crew-research 提供，这个项目用的是 bet-first/, () => crew(null, 'direction', 'new', '来一个'));
+  assert.match(crew(null, 'rules'), /由技能 bet-first 提供：.*bet-first\/SKILL\.md/); no(/由研究扩展 crew-research 提供，这个项目用的是 bet-first/, () => crew(null, 'direction', 'new', '来一个'));
 
   // 4. 它的检查坏了、目录没了：拦住并说明，不当作没有这道检查；搬了家不用关任务就能指过去
   crew(null, 'decide', '研究方法照旧，换了位置', '--scope', '本项目'); crew(null, 'decide', '--self', '换方法', '--scope', '本项目');

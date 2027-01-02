@@ -63,7 +63,7 @@ export function rewritten(trail = [], q) {
 
 const trailLine = (r) => `${r.main ? `［${r.main}］` : ''}${cut(r.question, 80)} → ${r.answer ? cut(r.answer, 120) : `没答完（${cut(r.why || '原因没记', 60)}）`}｜主线推进：${r.moved ? cut(r.moved, 120) : '没有'}`;
 
-// 只有问题和刹车，随规则卡、接管成功一起给
+// 只有问题和刹车，随 crew rules、接管成功一起给
 export function mainlineBrief(secs, coord) {
   const qs = mainQuestions(secs);
   const n = stalled(coord.trail);

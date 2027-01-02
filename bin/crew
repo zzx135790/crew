@@ -23,7 +23,7 @@ import { listSkills } from '../lib/skills.mjs';
 import { SECTIONS as HARD_SECTIONS, pickConstraints, sectionsFor, isReview, leftNote, useRoles } from '../lib/constraints.mjs';
 import { parseModels, modelProblem, shownModel, shownNote } from '../lib/agymodel.mjs';
 import { KINDS, CODEX, kindOf, choose, label, defaultText, altText, nameHere, reviewedBy } from '../lib/kinds.mjs';
-import { sessionOf, due, markFresh, boundSession, platformHelper } from '../lib/rules.mjs';
+import { sessionOf, due, reread, markFresh, boundSession, platformHelper } from '../lib/rules.mjs';
 import { clean, shorten, nameFromCard, windowName, pad } from '../lib/winname.mjs';
 
 const BIN = fileURLToPath(import.meta.url);
@@ -132,7 +132,8 @@ const USAGE = `用法: crew <命令>
          sent|retry --attempt <次数> --evidence <看到了什么>   收到了就销掉，没收到就再打一遍（收件人、它的上级、协调会话能用）
   send --finish <ID> <消息>       主会话轮换前通知在途任务收尾，不得派新活
   pending [ID]                    查看当前身份或指定任务的交接待办
-  rules                           当前身份的规则卡。会话压缩过上下文后，crew 会在它下一条命令后面自动附上
+  rules                           打印当前身份的现行规则：任务是自己的开工包，协调会话是技能里它那一节加项目硬约束。
+                                  会话压缩过上下文后，crew 会提醒它运行这条，看过为止（最多提醒 3 次）
   status [<ID> | --all]           待用户决定的问题、没关闭的任务（编号后面是窗口的短名）、窗口、积压消息和本次会话轮换建议。
                                   --all 连已关闭的一起列；给编号只看那一个（讨论连成员一起），已关闭的带恢复命令
          --json                   给程序读的同一份状态（schemaVersion 1，只读；默认也只列没结束的，已结束的报个数）
@@ -152,7 +153,7 @@ function sleep(ms) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0
 const nowIso = () => new Date().toISOString();
 const q = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 const read = (f) => fs.readFileSync(f, 'utf8');
-// 开工包和规则卡里写的命令名。Codex 用登录 shell 执行命令，会先找到 ~/.local/bin 里装的那份；在别的检出里试新版本时，
+// 开工包和提醒里写的命令名。Codex 用登录 shell 执行命令，会先找到 ~/.local/bin 里装的那份；在别的检出里试新版本时，
 // 启动者设 CREW_BIN=<绝对路径>，子会话才会用同一份
 const CREW_CMD = process.env.CREW_BIN ? q(process.env.CREW_BIN) : 'crew';
 const digest = (x) => createHash('sha256').update(x).digest('hex').slice(0, 16);
@@ -1473,7 +1474,7 @@ function skillsFor(card, agent, workdir) {
   return { wanted, available, lacking: wanted.filter((w) => !available.has(w.name)) };
 }
 
-// 会话的角色，开工包和规则卡共用。讨论成员只看硬约束和议题，不管讨论是谁发起的；扩展可以有自己的角色
+// 会话的角色。讨论成员只看硬约束和议题，不管讨论是谁发起的；扩展可以有自己的角色
 const roleFor = (st, id, t) => (t.group ? 'discuss' : ext.role({ st, id, role: t.role, way: ext.wayOf(t) }) || (t.role === 'lead' ? 'lead' : 'task'));
 // 生成开工包；spawn、rebrief、lead 共用。info 是任务的固定信息（平台、目录、上级、角色、特许…）
 function commandPrefix(dir, id, instance) {
@@ -3887,23 +3888,23 @@ async function cmdMethod(argv) {
   if (!same && plans.length) console.log(`还没启动的卡是按原来的模板建的，启动前对照着改：${plans.join('、')}`);
 }
 
-// ---------- 规则卡 ----------
-// 每个角色一张短卡。会话压缩过上下文，就在它下一条成功的 crew 命令后面附上；三个平台走同一条路，见 lib/rules.mjs
-function rulesCard(dir, st, who) {
-  const t = st.tasks[who];
-  const base = { PROJECT: path.join(dir, 'PROJECT.md'), REFS: path.join(PKG, 'references') };
-  const own = (x) => (x ? `${x.trimEnd()}\n` : '');
+// ---------- 现行规则 ----------
+// 会话压缩过上下文会丢规则。crew 在它后面的命令上提醒一句，由它自己运行 crew rules 取：任务拿到自己的开工包，
+// 协调会话拿到 SKILL.md 里它那一节加项目的硬约束。规则只有一份原文，不另写一张缩写的卡
+function rulesText(dir, st, who) {
+  const t = st.tasks[who]; const project = path.join(dir, 'PROJECT.md');
   if (who === 'coord') {
-    const crew = `CREW_DIR=${q(dir)} ${CREW_CMD}`;
-    return tpl('rules-coord.md', { ...base, CREW: crew, SKILL: path.join(PKG, 'SKILL.md'), METHOD: own(ext.coordRules({ dir, st, crew }) || (method ? `- 研究方法由技能 ${method.name} 提供：${ext.broken || path.join(located(method).dir, 'SKILL.md')}` : '')) });
+    const crew = `CREW_DIR=${q(dir)} ${CREW_CMD}`; const { hard } = projectBasics(dir);
+    const picked = pickConstraints(hard, sectionsFor({ who }));
+    const more = ext.coordRules({ dir, st, crew }) || (method ? `## 研究方法\n由技能 ${method.name} 提供：${ext.broken || path.join(located(method).dir, 'SKILL.md')}` : '');
+    return [`# 协调会话的现行规则\n\n每条 crew 命令都带前缀 \`${crew}\`。手册在 ${path.join(PKG, 'references')}/。上下文里的 crew 技能可能是旧版，和这里冲突时以这里为准。`,
+      findSection(sections(read(path.join(PKG, 'SKILL.md'))), '你是协调会话'),
+      `## 用户硬约束（${project}）\n${picked.text}${leftNote(picked.left, project)}`, more.trim(),
+      `## 接着做\n先重读 ${project} 的目标、已作废、当前范围，再运行 \`${crew} status\`。`].filter(Boolean).join('\n\n');
   }
-  const vars = { ...base, ID: who, CREW: commandPrefix(dir, who, t.instance), BRIEF: t.brief, CARD: t.card, PROGRESS: t.progress, REPORT: t.report, PARENT: whoName(parentOf(st, who)) };
-  const kind = roleFor(st, who, t);
-  if (kind === 'discuss') return tpl('rules-discuss.md', { ...vars, GROUP: t.group, LETTER: t.letter, DDIR: st.discussions[t.group].ddir });
-  if (kind === 'lead') return tpl('rules-lead.md', { ...vars, METHOD: own(ext.leadRules({ dir, st, who, crew: vars.CREW })) });
-  const theirs = ext.rules({ dir, st, who, kind, vars });
-  if (theirs) return theirs;
-  return tpl('rules-task.md', vars);
+  const changed = t.state === 'closed' ? [] : basisChanged(dir, st, who);
+  const also = [...changed.map((x) => `${x}（开工后改过，和开工包不一致的以它为准）`), t.role === 'lead' && `${project} 里“路线 ${who}”一节`, t.progress && fs.existsSync(t.progress) && `进度 ${t.progress}`].filter(Boolean);
+  return `${read(t.brief).trimEnd()}\n\n---\n以上是开工包 ${t.brief} 的全文。再重读任务卡 ${t.card}${also.length ? `、${also.join('、')}` : ''}，从断点接着做，不重做已完成的部分。`;
 }
 // 协调会话没有编号可核对，防止别的会话随手看一眼 status 就被当成协调会话。Codex 继承的窗格号可能过期，另认 init 时登记的会话
 function coordThread(dir, st) {
@@ -3924,23 +3925,24 @@ function resendRules() {
   if (turn && turn.phase !== 'preparing') return; // 交接中只看接班说明
   const session = sessionOf(process.env, who === 'coord' ? st.coord.agent : t.agent);
   if (!session || (who === 'coord' && !isCoordSession(dir, st, session))) return;
-  const { what, commit } = due(dir, who, session);
-  const again = `${who === 'coord' ? `CREW_DIR=${q(dir)} ${CREW_CMD}` : commandPrefix(dir, who, t.instance)} rules`;
-  if (what === 'card') {
-    fs.writeSync(2, `\n[crew 规则卡] 你的上下文可能压缩过，下面是现行规则，请照做；不用回复，也不用向用户复述。\n\n${rulesCard(dir, st, who)}\n（规则卡到此为止。上面没显示全，就运行 ${again}）\n`);
-  } else if (what === 'line') {
-    fs.writeSync(2, `\n[crew] 上一条命令附过规则卡。没看到全文就运行 ${again}\n`);
+  const { remind, commit } = due(dir, who, session);
+  if (remind) {
+    const again = `${who === 'coord' ? `CREW_DIR=${q(dir)} ${CREW_CMD}` : commandPrefix(dir, who, t.instance)} rules`;
+    fs.writeSync(2, `\n[crew] 你的上下文可能压缩过，开工时读的规则和硬约束可能已经丢了。接着做之前先运行 ${again} 重看一遍；不用回复，也不用向用户复述。\n`);
   }
   commit();
-  if (what === 'card') log(dir, { type: 'rules', to: who, agent: session.agent });
+  if (remind) log(dir, { type: 'rules', to: who, agent: session.agent });
 }
 
 function cmdRules() {
   const dir = crewDir();
   const st = readState(dir);
   const who = me();
-  if (who !== 'coord') task(st, who);
-  console.log(rulesCard(dir, st, who));
+  const t = who === 'coord' ? null : task(st, who);
+  console.log(rulesText(dir, st, who));
+  const session = sessionOf(process.env, t ? t.agent : st.coord.agent);
+  if (!session || (!t && !isCoordSession(dir, st, session))) return;   // 人在普通终端里看的不算
+  if (reread(dir, who, session)) log(dir, { type: 'rules', to: who, agent: session.agent, read: true });
 }
 
 // ---------- 入口 ----------
@@ -3971,7 +3973,7 @@ if (!cmd || cmd === 'help' || cmd === '-h' || cmd === '--help') {
   process.exit(0);
 }
 // 这几个不附：init 刚登记完，skills 可以不在项目里跑；其余命令走到成功退出时，协作目录一定已经找到
-// 给程序读的（--json）也不附：说好了只读，附了规则卡会记一条事件
+// 给程序读的（--json）也不提醒：说好了只读，提醒会记一条事件
 if (!['init', 'skills', 'rules', '_flush', '_rotate'].includes(cmd) && !(['status', 'log', 'decide'].includes(cmd) && rest.includes('--json'))) process.on('exit', (code) => { if (!code) try { resendRules(); } catch {} });
 try {
   const old = cmd === 'init' && rest[0] && path.resolve(rest[0]);

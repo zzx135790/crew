@@ -39,7 +39,7 @@ await withProject(async (pane) => {
   // 3. 到处都没有研究扩展的说法
   for (const f of ['PROJECT.md', 'tasks/T1.md', 'tasks/T1.brief.md', 'tasks/T2.brief.md', 'tasks/D1.md', 'tasks/D1-A.brief.md', 'results/T1.md']) plain(f, text(f));
   for (const a of [[], ['status'], ['rules'], ['pending', 'coord'], ['skills'], ['rotate', 'coord']]) plain(`crew ${a.join(' ')} `, main(...a));
-  main('rotate', 'coord', '--cancel', 'R1'); plain('负责人的规则卡', task('T2', 'rules')); plain('执行者的规则卡', task('T1', 'rules'));
+  main('rotate', 'coord', '--cancel', 'R1'); plain('负责人的规则', task('T2', 'rules')); plain('执行者的规则', task('T1', 'rules'));
   const j = JSON.parse(coord('status', '--json')); assert.equal(j.method, null); for (const k of ['judge', 'directions', 'judgments']) assert.equal(j[k], undefined);
 
   // 4. 研究命令和参数：改状态之前就说清楚

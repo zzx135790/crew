@@ -33,7 +33,7 @@ const ideaFile = () => skillFile('research-idea') || '技能 research-idea 的 S
 const digFile = () => skillFile('research-dig') || '技能 research-dig 的 SKILL.md（这台机器没装，先告诉上级）';
 useRoles(ROLES);
 
-// 项目页“协作约定”写了守门者是谁，但它没用 --judge 登记：开工包和规则卡会按别的角色发。返回它的任务号
+// 项目页“协作约定”写了守门者是谁，但它没用 --judge 登记：开工包会按别的角色发。返回它的任务号
 function wrongJudge(dir, st) {
   const text = findSection(projectFor(dir, null).secs, '协作约定') || '';
   const id = text.match(/^[-*\s]*(?:守门者|总\s*idea\s*者)[*\s]*[：:][*\s]*([A-Za-z0-9][\w-]*)/m)?.[1];
@@ -42,7 +42,7 @@ function wrongJudge(dir, st) {
 }
 function wrongJudgeText(st, id) {
   const t = st.tasks[id]; const lead = t.role === 'lead';
-  const head = `项目页“协作约定”写守门者是 ${id}，但它登记的是${lead ? '路线负责人' : '普通任务'}，开工包和规则卡都按${lead ? '负责人发，会叫它去问自己' : '普通任务发'}。`;
+  const head = `项目页“协作约定”写守门者是 ${id}，但它登记的是${lead ? '路线负责人' : '普通任务'}，开工包按${lead ? '负责人发，会叫它去问自己' : '普通任务发'}。`;
   if (st.judge) return `${head}登记的守门者是 ${st.judge}：是它就改项目页那一行，不是就先 crew close ${st.judge} 再换`;
   return `${head}改法请用户选：
     只当守门者：让它先写好进度，再 ${lead ? `crew lead ${id} --off，` : ''}crew close ${id}，crew spawn ${id} <平台> --readonly --judge${t.allow ? `（原来的特许 ${t.allow} 不再带）` : ''}。开的是新会话，不接着旧上下文
@@ -808,12 +808,6 @@ function coordRules({ dir, st, crew }) {
   return tpl('rules-coord.md', { CREW: crew, MAINLINE: mainlineBrief(projectFor(dir, null).secs, st.coord), BOOK: path.join(HERE, '..', 'references', 'coord-research.md'), IDEAS: ideaFile(),
     ROUND: tpl(strict(st) ? 'rules-round.md' : 'rules-round-free.md', { CREW: crew }) });
 }
-function rules({ dir, st, who, kind, vars }) {
-  const more = { ...vars, DIR: dir, IDEAS: ideaFile(), DIG: digFile() };
-  if (kind === 'judge') return tpl('rules-judge.md', more);
-  if (kind === 'idea') return tpl('rules-idea.md', { ...more, WHAT: ideaOf(wayOf(st.tasks[who])) });
-  return null;
-}
 // 登记成这个方法：项目页补上扩展要用的小节。按旧记录认出来的项目本来就有，只把强制的本轮卡固定下来
 function enable(dir, s, tx, { implied }) {
   if (implied) { s.coord.roundMode = 'strict'; return ''; }
@@ -836,8 +830,7 @@ return {
   startsWork,
   guard(s, cmd) { if (strict(s)) guardRound(s.coord, cmd); },
   role: roleOf, ownSections,
-  rules, coordRules,
-  leadRules: ({ dir, st, who, crew }) => (wrongJudge(dir, st) === who ? `${selfJudge(crew)}\n\n` : '') + tpl('rules-lead.md', { CREW: crew }),
+  coordRules,
   wayOf, basis: directionBasis, basisName: '方向页',
   cardForm: (dir) => tpl('task-direction.md', {}) + (hasTable(dir) ? `\n${tpl('task-experiment.md', {})}` : ''),
   spawn, spawnCard, dispatch: dispatchFor,
