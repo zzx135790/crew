@@ -1,6 +1,6 @@
 # {{ID}} 交付报告
 
-{{EXPERIMENT}}{{DIRECTION}}## 结论
+{{METHOD}}## 结论
 <!-- 第一行写一句话结论，crew done 会把它原样发给上级，crew close 会把它记进 results/INDEX.md。
      整节不超过 5 行，其余放“证据”；超过 600 字 crew done 会提醒。 -->
 

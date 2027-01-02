@@ -71,7 +71,7 @@ ok spawn L-rev claude --kind review --of L-1 --readonly; ok spawn L-1-rev claude
 unset CREW_TASK
 
 # 5. 守门者用固定类型，不用另写
-card G; ok spawn G codex --readonly --judge; is G.pick.kind '"review"'; is G.effort '"max"'
+research off; card G; ok spawn G codex --readonly --judge; is G.pick.kind '"review"'; is G.effort '"max"'
 
 # 6. 已有任务不加新要求：接续沿用上次的选择；打回、重写开工包照常
 ok reopen C 再查一处; ok rebrief C; is C.pick.kind '"edit"'

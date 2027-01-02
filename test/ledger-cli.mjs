@@ -71,7 +71,7 @@ await withProject(async () => {
 
   // 6. 换会话交接的时候照样能核对、能看研究方法；记账还是拦着
   edit((s) => { s.coord.rotation = { key: 'R9', phase: 'waiting' }; });
-  assert.equal(check().ok, true); assert.match(crew(null, 'decide', '--check'), /一致，共 7 条/); assert.match(crew(null, 'method'), /内置的方向规则/);
+  assert.equal(check().ok, true); assert.match(crew(null, 'decide', '--check'), /一致，共 7 条/); assert.match(crew(null, 'method'), /没有用研究方法/);
   same(() => no(/正在换新会话/, () => crew(null, 'decide', '交接时说的', '--scope', 'w')));
   same(() => no(/正在换新会话/, () => crew(null, 'decide', '--reindex', 'U7', '--from', 'state', '--expect', 'x')));
 });

@@ -50,7 +50,8 @@ if (only !== 'init') await withProject(async () => {
 
   // 1. 建 worktree 建到一半断了：不拿半个目录开工
   const cut = async (id, group) => {
-    make(id); slow('0.5'); const p = spawn(process.execPath, [bin, 'spawn', id, 'claude', '--kind', 'long'], { cwd: tmp, detached: true, stdio: 'pipe', env: { ...env, CREW_DIR: dir } }); const end = new Promise((r) => p.on('close', r));
+    make(id); slow('1.5');  // 机器忙时也要来得及看到它还在建
+    const p = spawn(process.execPath, [bin, 'spawn', id, 'claude', '--kind', 'long'], { cwd: tmp, detached: true, stdio: 'pipe', env: { ...env, CREW_DIR: dir } }); const end = new Promise((r) => p.on('close', r));
     const w = path.join(dir, 'worktrees', id); await until(() => fs.existsSync(path.join(w, 'f0.slow')), '开始检出'); process.kill(group ? -p.pid : p.pid, 'SIGKILL'); if (group) await end; else await new Promise((r) => (p.exitCode !== null || p.signalCode ? r() : p.on('exit', r))); return w;
   };
   let w = await cut('T1', true); assert.ok(fs.existsSync(w)); slow(); let r = both(null, ['spawn', 'T1', 'claude', '--kind', 'long']); assert.equal(r.status, 0, r.all); assert.match(r.all, /那个目录没建完，已重建/); whole('T1');

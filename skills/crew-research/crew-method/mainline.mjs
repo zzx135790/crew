@@ -1,15 +1,11 @@
 // 主线：项目页里的待答问题、每一轮为它推进了什么。由程序从原件抄给每一任主会话，不经上一任转述，
 // 免得每次接班只看到上一步的细节，越走越窄。
-import { findSection } from './text.mjs';
+import { findSection, isSelf } from './core.mjs';
 
 export const QUESTIONS = '主线待答问题';
 export const STALL = 2; // 连着这么多轮没推进主线，开下一轮要先说清卡在哪；再翻一倍还没推进就问用户
 const KEEP = 20; // 轨迹最多留几轮
 const NONE = '没有';
-
-// 协调会话自己批的，不是用户说的话
-export const SELF_TAG = '【协调会话代批，非用户原话】';
-export const isSelf = (u) => /^\s*【[^】]*代批/.test(u?.quote || '');
 
 const plain = (md) => (md || '').replace(/<!--[\s\S]*?-->/g, '').trim();
 const cut = (s, n) => { const x = s.replace(/\s+/g, ' ').trim(); return x.length > n ? `${x.slice(0, n)}…` : x; };

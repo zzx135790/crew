@@ -5,7 +5,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const bin = fileURLToPath(new URL('../bin/crew', import.meta.url));
+// CREW_TEST_BIN：换成另一份包里的命令（例如去掉 skills/ 的副本）
+export const bin = process.env.CREW_TEST_BIN || fileURLToPath(new URL('../bin/crew', import.meta.url));
 export const tmp = fs.mkdtempSync('/tmp/crew-node-'); // 固定放 /tmp：tmux 的 socket 路径不能太长
 process.on('exit', () => fs.rmSync(tmp, { recursive: true, force: true }));
 export const dir = path.join(tmp, 'data');
@@ -37,6 +38,13 @@ export const CARD = ['目标', '方向', '主线对应', '只做', '不做', '�
 export const REPORT = ['结论', '覆盖与未覆盖', '改动位置', '证据', '决定归属', '自查'];
 export const fill = (file, keys) => fs.writeFileSync(path.join(dir, file), text(file).replace(/^## (.+)$/gm,
   (line, heading) => (keys.includes(heading) ? `${line}\n${heading === '方向' ? '不涉及' : '测试'}` : line)));
+
+// 启用研究扩展。默认强制本轮卡，{ round: false } 不强制；问题写进“主线待答问题”
+export function research({ coord = (...args) => crew(null, ...args), round = true, questions = ['问1：测试'] } = {}) {
+  coord('method', 'crew-research');
+  if (round) coord('round', '--require', 'on');
+  fs.writeFileSync(path.join(dir, 'PROJECT.md'), text('PROJECT.md').replace(/^## 主线待答问题$/m, (h) => [h, ...questions.map((x) => `- ${x}`)].join('\n')));
+}
 
 // 建好项目和协调窗口，跑 fn(协调窗格)；最后只关自己建的会话
 export async function withProject(fn) {

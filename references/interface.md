@@ -14,21 +14,20 @@
 | `rev` | 状态第几版，每提交一次加一。两次读到一样就是没变过 |
 | `eventSeq` | 最后一条事件的编号，可以接着 `crew log --after` |
 | `counts` | 各阶段各有几个任务 |
-| `next` | 谁手上有什么：`askUser` 等用户定的问题，`answer` 等上级答复，`judge` 等裁决，`review` 已交付待审，`approve` 待批讨论，`ready` 前置齐了（派的时候还要核授权、任务卡和本轮卡，不保证一定派得出去），`waiting` 等前置 |
+| `next` | 谁手上有什么：`askUser` 等用户定的问题，`answer` 等上级答复，`review` 已交付待审，`approve` 待批讨论，`ready` 前置齐了（派的时候还要核授权和任务卡，不保证一定派得出去），`waiting` 等前置 |
 | `alerts` | 要处置的事：`{code, id, message, fix}`，见下 |
 | `tasks` `discussions` | 见下 |
 | `questions` `asks` | 还没答的。`text` 是原话 |
 | `messages` | 还没送到的消息。`state`：`queued` 在排队，`sending` 正在打，`uncertain` 不知道打进去没有 |
-| `method` `judge` | 研究方法由哪个技能提供（`null` 是内置的；`parts` 是登记时有哪几个文件，`content` 是它们的摘要），守门者是谁 |
-| `directions` `judgments` | 研究方向（连停掉的）和还没答的裁决 |
-| `coord` | 协调窗口还在不在、是否在换会话、这一轮在回答什么 |
+| `method` | 研究方法由哪个技能提供：`name`、`dir`、`by`（按哪条决定换的）、`broken`（现在用不了的原因）。`null` 是没有。启用了的，它自己可能另加几项，看它的 `SKILL.md` |
+| `coord` | 协调窗口还在不在、是否在换会话、写下来的当前问题 |
 
 `tasks[]` 里：
 
 - `phase`：`pending` 待执行，`waiting` 等前置，`launching` 正在启动，`running` 执行中，`blocked` 阻塞（`why` 写等什么），`delivered` 已交付待审，`completed` 已完成，`aborted` 已中止，`unknown` 旧版关的、结果没记。
 - `starts` 第几次启动，`instance` 这一次的编号，`rounds` 交付过几次。同一个任务接续后编号不同，旧编号发来的命令会被拒绝。
 - `needs`、`neededBy`、`staleNeeds`（开工以后又变了的前置）、`supersedes`、`supersededBy`。
-- `direction` 挂在哪个方向、验证哪条猜测（`{id, guess}`），`method` 按哪个技能的研究方法做的；不涉及就是 `null`。
+- `method` 启动时用的是哪个研究方法，没有就是 `null`。
 - `grants` 启动时带的授权编号；`card`、`brief`、`report`、`progress` 是文件路径，文件不在就是 `null`。
 
 `alerts[].code`：

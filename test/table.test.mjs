@@ -1,7 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { sections } from '../lib/text.mjs';
-import { experimentFlag, parseSupersedes, readRecord, naturalCompare, stripMarks, hasTaskRow, linksOf, cycleOf, dropCycles, build } from '../lib/table.mjs';
+import * as text from '../lib/text.mjs';
+import { bind } from '../skills/crew-research/crew-method/core.mjs';
+import { experimentFlag, parseSupersedes, readRecord, naturalCompare, stripMarks, hasTaskRow, linksOf, cycleOf, dropCycles, build } from '../skills/crew-research/crew-method/table.mjs';
+import { isSelf } from '../lib/ledger.mjs';
+
+const { sections } = text;
+bind({ ...text, isSelf });
 
 const form = (o = {}) => Object.entries({
   问题组: '选位置题', 想回答什么: '加 3D 有没有用', 对象: '模型=OFT；层=第 32 层；L 几=L2；数据=libero；种子数=1', 一句话结果: '+1.2 点', 能信到哪: '单种子', 取代了谁: '无', ...o,

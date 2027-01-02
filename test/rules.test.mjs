@@ -4,8 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { sessionOf, countCompactions, due, markFresh, EVERY } from '../lib/rules.mjs';
-import { pickConstraints, sectionsFor, roleOf, isReview, leftNote, SECTIONS } from '../lib/constraints.mjs';
-import { cardDirection, keepWay } from '../lib/direction.mjs';
+import { pickConstraints, sectionsFor, isReview, leftNote, SECTIONS } from '../lib/constraints.mjs';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-rules-'));
 test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
@@ -70,21 +69,19 @@ const got = (want) => SECTIONS.filter((n) => pickConstraints(HARD, want).text.in
 test('硬约束：每种会话收到所有人加自己那几节', () => {
   const cases = [
     [{ who: 'lead' }, ['负责人']],
-    [{ who: 'judge' }, ['想法这条线', '守门者']],
-    [{ who: 'idea' }, ['想法这条线', '叩门人']],
     [{ who: 'task' }, ['执行任务']],
     [{ who: 'task', gpu: '0' }, ['执行任务', '拿到卡的任务']],
     [{ who: 'task', allow: 'U3' }, ['执行任务', '拿到卡的任务']],
     [{ who: 'lead', allow: 'U3' }, ['负责人']],
     [{ who: 'discuss' }, []],
-    [{ who: 'discuss', ideas: true }, ['想法这条线']],
+    [{ who: 'task', own: ['负责人'] }, ['负责人', '执行任务']],
     [{ who: 'task', review: true }, SECTIONS.slice(1)],
   ];
   for (const [x, own] of cases) assert.deepEqual(got(sectionsFor(x)), ['所有人', ...own], JSON.stringify(x));
-  const r = pickConstraints(HARD, sectionsFor({ who: 'idea' }));
+  const r = pickConstraints(HARD, sectionsFor({ who: 'discuss' }));
   assert.match(r.text, /^说明/);
-  assert.deepEqual(r.left, ['协调会话', '守门者', '负责人', '执行任务', '拿到卡的任务']);
-  assert.match(leftNote(r.left, '/x/PROJECT.md'), /协调会话、守门者.*\/x\/PROJECT\.md/);
+  assert.deepEqual(r.left, ['协调会话', '负责人', '执行任务', '拿到卡的任务']);
+  assert.match(leftNote(r.left, '/x/PROJECT.md'), /协调会话、负责人.*\/x\/PROJECT\.md/);
   assert.equal(leftNote([], '/x'), '');
   assert.equal(isReview('T1-rev', ''), true);
   assert.equal(isReview('T1', '# T1：复核 T2'), true);
@@ -101,23 +98,10 @@ test('硬约束：旧项目页整份发，认不出的小标题发给所有人�
   assert.deepEqual(r.left, ['负责人']);
 });
 
-test('小标题后面能写说明，改名前的叫法还认', () => {
-  const text = '### 所有人\n- 甲\n### 想法这条线（总 idea 者、方向的 idea 者都守；讨论想法的讨论组也发）\n- 乙\n### 总 idea 者（T147，全项目一个），另加\n- 丙\n### 方向的 idea 者（每个方向自己的，由负责人派），另加\n- 丁';
-  const idea = pickConstraints(text, sectionsFor({ who: 'idea' }));
-  assert.deepEqual([idea.left, idea.odd], [['守门者'], []]);
-  assert.match(idea.text, /甲[^]*乙[^]*丁/);
-  assert.deepEqual(pickConstraints(text, sectionsFor({ who: 'judge' })).left, ['叩门人']);
-  assert.deepEqual(pickConstraints(text, sectionsFor({ who: 'task' })).left, ['想法这条线', '守门者', '叩门人']);
-});
-
-test('只有卡上写明提想法、找新方向的才算叩门人', () => {
-  const role = (x) => roleOf({ way: keepWay(cardDirection({ 方向: x })) });
-  for (const x of ['不涉及（给 F1 提想法）', '- 不涉及（给 F1、F2 提猜测）', '不涉及(给方向 F1 提新想法)', '找新方向']) assert.equal(role(x), 'idea', x);
-  for (const x of ['不涉及', '不涉及（给 F1 写代码）', '不涉及（给 F1 提想法的人写工具）', '不涉及（整理 F1 提过的想法）']) assert.equal(role(x), 'task', x);
-  assert.equal(roleOf({}), 'task');
-  assert.equal(roleOf({ judge: true, way: { state: 'scout' } }), 'judge');
-  assert.equal(roleOf({ role: 'lead', way: { state: 'off' } }), 'lead');
-  assert.equal(roleOf({ group: 'D1' }), 'discuss');
+test('小标题后面能写说明；扩展的角色没启用时算认不出的，发给所有人', () => {
+  const r = pickConstraints('### 所有人（包括审查）\n- 甲\n### 负责人（每条路线一个）\n- 乙\n### 守门者\n- 丙', sectionsFor({ who: 'task' }));
+  assert.match(r.text, /甲[^]*丙/);
+  assert.deepEqual([r.left, r.odd], [['负责人'], ['守门者']]);
 });
 
 test('平台自带的服务放行，模型起的后台作业不放行', async () => {

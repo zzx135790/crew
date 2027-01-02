@@ -3,6 +3,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/setup.sh"
 setup   # 不登记代码仓库：派工都用 --dir
 mkdir "$T/work"
 # 实验要挂在一个在做的方向上
+research off
 "$CREW" direction new 甲 >/dev/null
 fill_page F1
 "$CREW" decide 可以 --scope 做甲 >/dev/null; "$CREW" direction F1 --start --by U1 >/dev/null

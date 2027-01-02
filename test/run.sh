@@ -20,6 +20,7 @@ start mail node "$D/mail.mjs"
 start ledger node "$D/ledger-cli.mjs"
 start machine node "$D/machine.mjs"
 start method node "$D/method.mjs"
+start core-only node "$D/core-only.mjs"
 start grants node "$D/grants.mjs"
 for p in init rest; do start "aftermath-$p" node "$D/aftermath.mjs" "$p"; done
 for c in done ask reply decide close new spawn discuss; do start "crash-$c" node "$D/crash.mjs" "$c"; done

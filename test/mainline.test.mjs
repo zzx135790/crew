@@ -1,7 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { endRound, guardMainline, mainlineText, mainQuestions, stalled } from '../lib/mainline.mjs';
-import { sections } from '../lib/text.mjs';
+import { endRound, guardMainline, mainlineText, mainQuestions, stalled } from '../skills/crew-research/crew-method/mainline.mjs';
+import * as text from '../lib/text.mjs';
+import { bind } from '../skills/crew-research/crew-method/core.mjs';
+import { isSelf } from '../lib/ledger.mjs';
+
+const { sections } = text;
+bind({ ...text, isSelf });
 
 test('主线问题只认“问n：”一行，注释和进展不算', () => {
   const secs = sections('## 主线待答问题\n<!-- - 问9：例子 -->\n- 问1：能不能用（U3）\n  - 现在知道：问2：不算\n* 问2: 换物体行不行\n');

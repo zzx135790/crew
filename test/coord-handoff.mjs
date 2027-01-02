@@ -3,17 +3,17 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { as, bin, CARD, dir, fill, REPORT, run, withProject } from './fixture.mjs';
+import { as, bin, CARD, dir, fill, REPORT, research, run, withProject } from './fixture.mjs';
 
 await withProject(async (pane) => {
   const coord = (...args) => run(bin, args, { CREW_DIR: dir, TMUX_PANE: pane, CLAUDE_CODE_SESSION_ID: 'coord-t7' });
-  fs.appendFileSync(path.join(dir, 'PROJECT.md'), '\n## 主线待答问题\n- 问1：接班信息是否完整\n');
+  research({ coord, questions: ['问1：接班信息是否完整'] });
   coord('round', '接班信息是否完整', '--done', '看清最新待办和人工承诺', '--for', '问1', '--then', '判断交接提示是否需要最小修改');
 
   const prompt = coord('rotate', 'coord');
   for (const want of [
     /先运行 .* pending coord/,
-    /接班时重新查询 pending.*按最新状态核对已登记 A\/Q\/J、待审交付、待批讨论和方向/,
+    /接班时会重新查询 pending，按最新状态核对里面登记的每一项/,
     /只保留仍有效且不在 pending 中的人工事实.*原因或上下文.*归属变化/,
     /用户交代或答应了但尚未登记/,
     /不要逐条复制 pending/,

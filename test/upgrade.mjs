@@ -1,5 +1,6 @@
 // 旧版建项目、跑到一半 → 当前版本接着用 → 退回旧版 → 再换回来。真实命令 + 独立 tmux（cat 代替 agent）。
 // 用法：node test/upgrade.mjs <旧版本提交>。要从 git 历史里取旧版，所以不在 npm test 里。
+// 两个项目各走一遍：普通的；用过方向、守门者、实验总表和本轮卡的（这些现在由研究扩展提供，旧项目不用做任何事就该接着能用）。
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -21,9 +22,14 @@ const start = (v, id, ...more) => v.coord('spawn', id, 'claude', '--kind', 'sear
 const no = (re, fn) => assert.throws(fn, (e) => { assert.match(e.stderr + e.stdout, re); return true; });
 const phases = () => Object.fromEntries(JSON.parse(now.coord('status', '--all', '--json')).tasks.map((t) => [t.id, t.phase]));
 
+// fixture 用当前版本建的，换成旧版建
+const rebuild = (pane, agent, vars) => {
+  for (const f of ['crew.json', 'log.jsonl', 'PROJECT.md']) fs.rmSync(path.join(dir, f), { force: true });
+  run(path.join(pkg, 'bin/crew'), ['init', dir, '--repo', path.join(tmp, 'repo'), '--base', 'main', '--pane', pane, '--agent', agent], { CREW_DIR: dir, ...vars });
+  fill('PROJECT.md', ['用户硬约束与已否定方案', '已作废，不要作为依据']);
+};
 await withProject(async (pane) => {
-  for (const f of ['crew.json', 'log.jsonl']) fs.rmSync(path.join(dir, f), { force: true });   // fixture 用当前版本建的，换成旧版建
-  was.coord('init', dir, '--repo', path.join(tmp, 'repo'), '--base', 'main', '--pane', pane, '--agent', 'other');
+  rebuild(pane, 'other');
   for (const id of ['T1', 'T2', 'T3', 'T4']) { was.coord('new', id, '旧版建的'); fill(`tasks/${id}.md`, CARD); }
   for (const id of ['T1', 'T2', 'T3']) start(was, id);
   for (const id of ['T1', 'T2']) { fill(`results/${id}.md`, REPORT); was.bare(id, 'done'); }
@@ -48,5 +54,37 @@ await withProject(async (pane) => {
   // 再换回来：旧版期间的改动都在，编号和账本仍对得上
   assert.deepEqual(phases(), { T1: 'running', T2: 'completed', T3: 'unknown', T4: 'running', T5: 'running' });
   assert.match(now.coord('log', '--check'), /编号不断不重/); assert.match(now.coord('decide', '--check'), /一致，共 3 条/);
+});
+
+// 用过研究功能的旧项目
+fs.rmSync(dir, { recursive: true });
+await withProject(async (pane) => {
+  const who = { TMUX_PANE: pane, CLAUDE_CODE_SESSION_ID: 'main' }; rebuild(pane, 'claude', who);
+  const main = (cli) => (...a) => run(cli, a, { CREW_DIR: dir, ...who }); const old = main(path.join(pkg, 'bin/crew')); const cur = main(bin);
+  const edit = (f, pairs) => { let s = fs.readFileSync(path.join(dir, f), 'utf8'); for (const [a, b] of pairs) { assert.match(s, a, f); s = s.replace(a, b); } fs.writeFileSync(path.join(dir, f), s); };
+  const way = (f) => [[/^不涉及$/m, ''], [/^- 方向：$/m, `- 方向：${f}`], [/^- 猜测：$/m, '- 猜测：猜1'], [/^- 结果一：$/m, '- 结果一：有 → 做甲'], [/^- 结果二：$/m, '- 结果二：没有 → 做乙']];
+  const saw = (x) => [[/^- 看到的是：$/m, `- 看到的是：${x}`], [/^- 那个数：$/m, '- 那个数：没动']];
+  const exp = (first) => [['问题组', first ? '新开：甲' : '甲'], ['想回答什么', '乙'], ['对象', '模型=a；层=1；L 几=L1；数据=b；种子数=1'], ['一句话结果', '丙'], ['能信到哪', '单种子'], ['取代了谁', '无']].map(([k, v]) => [new RegExp(`^- ${k}：.*$`, 'm'), `- ${k}：${v}`]);
+  const card = (v, id, f) => { v('new', id, '试一次'); fill(`tasks/${id}.md`, [...CARD, ...(f ? [] : ['方向'])]); if (f) edit(`tasks/${id}.md`, way(f)); edit(`tasks/${id}.md`, [[/^## 是不是实验$/m, `$&\n${f ? '是' : '不是'}`]]); };
+  const go = (v, id, ...more) => v('spawn', id, 'claude', '--kind', 'search', '--readonly', ...more);
+  const hand = (v, id, x = '没答案') => { fill(`results/${id}.md`, REPORT); edit(`results/${id}.md`, [...saw(x), ...exp(id === 'E1')]); v.full(id, 'done'); };
+
+  fs.writeFileSync(path.join(dir, 'EXPERIMENTS.md'), '# 总表\n'); edit('PROJECT.md', [[/^## 主线待答问题$/m, '$&\n- 问1：哪种能用']]);
+  old('round', '哪种能用', '--done', '跑一次', '--for', '问1', '--then', '选一种'); old('decide', '做甲', '--scope', '甲', '--round', '没变');
+  old('direction', 'new', '甲'); edit('directions/F1.md', [[/^## (怪事|要弄明白什么|盯的数|和别的方向不同在哪)$/gm, '$&\n有内容'], [/^## 现在猜的原因$/m, '$&\n- 猜1：在背']]); old('direction', 'F1', '--start', '--by', 'U1');
+  for (const id of ['E1', 'E2', 'E3']) card(old, id, 'F1'); go(old, 'E1'); go(old, 'E2'); hand(was, 'E1'); old('close', 'E1');
+  card(old, 'Ideas'); old('spawn', 'Ideas', 'claude', '--readonly', '--judge'); old('judge', '这样行不行｜directions/F1.md');
+  const seen = state(); assert.equal(seen.directions.F1.tries.length, 1); assert.equal(seen.judge, 'Ideas');
+
+  // 当前版本：没登记过方法，按已有的记录认出来；只看不改
+  assert.match(cur('method'), /crew-research（没登记过/); assert.match(cur('mainline'), /问1：哪种能用/); assert.match(cur('round'), /哪种能用/); cur('status'); assert.deepEqual(state(), seen);
+  now.full('Ideas', 'judge', '--reply', 'J1', '可以'); hand(now, 'E2', '结果一'); cur('close', 'E2'); assert.equal(state().directions.F1.tries.length, 2);
+  assert.match(fs.readFileSync(path.join(dir, 'experiments/甲.md'), 'utf8'), /E2/);
+  cur('decide', '接着做', '--scope', 'F1 接着', '--round', '没变'); go(cur, 'E3');
+  no(/--round/, () => cur('decide', '再记一条', '--scope', '没写对照')); assert.equal(state().method, undefined);   // 旧项目照旧强制，也没被悄悄登记
+
+  // 退回旧版：裁决、方向、总表、本轮卡都接得上；再换回来
+  hand(was, 'E3'); old('close', 'E3'); assert.equal(state().directions.F1.tries.length, 3); was.full('Ideas', 'pending'); old('direction'); old('table'); old('round', '--answered', '甲能用', '--moved', '问1 知道了');
+  assert.match(cur('status'), /必须轮换/); no(/必须轮换/, () => cur('new', 'E4', '到期了')); assert.match(now.coord('log', '--check'), /编号不断不重/); assert.match(now.coord('decide', '--check'), /一致，共 2 条/);
 });
 console.log(`upgrade ${ref}: 全部通过`);

@@ -1,7 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { sections } from '../lib/text.mjs';
-import { relatedGuesses, linkedCases, cardDirection, readPage, appendTo, caseLine, readOutcome, addTry, directionTable, named, sameWay } from '../lib/direction.mjs';
+import * as text from '../lib/text.mjs';
+import { bind } from '../skills/crew-research/crew-method/core.mjs';
+import { relatedGuesses, linkedCases, cardDirection, readPage, appendTo, caseLine, readOutcome, addTry, directionTable, named, sameWay } from '../skills/crew-research/crew-method/direction.mjs';
+import { isSelf } from '../lib/ledger.mjs';
+
+const { sections } = text;
+bind({ ...text, isSelf });
 
 const card = (body) => cardDirection(sections(`# T1\n\n## 方向\n${body}\n\n## 主线对应\nx\n`));
 const four = '- 方向：F1\n- 猜测：猜2\n- 结果一：学得会 → 搬到真任务\n- 结果二：学不会 → 换教法';

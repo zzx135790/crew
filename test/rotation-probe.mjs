@@ -6,7 +6,7 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { as, bin, CARD, crew, dir, env, events, fill, info, mux, REPORT, run, state, text, tmp, withProject } from './fixture.mjs';
+import { as, bin, CARD, crew, dir, env, events, fill, info, mux, REPORT, research, run, state, text, tmp, withProject } from './fixture.mjs';
 
 const check = process.argv[2];
 if (!['ask', 'gate', 'wake', 'judge', 'repair', 'switch'].includes(check)) { console.error('要写检查哪一项：ask、gate、wake、judge、repair、switch'); process.exit(2); }
@@ -19,6 +19,7 @@ async function waitFor(predicate, name) {
 }
 
 await withProject(async (coord) => {
+  research({ round: false });
   for (const id of ['T3', 'T3-1', 'T3-2', 'T3-3']) {
     const parent = id === 'T3' ? null : 'T3';
     crew(parent, 'new', id, '交接测试');

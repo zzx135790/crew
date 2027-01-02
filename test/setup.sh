@@ -30,6 +30,12 @@ setup() {
   export CREW_DIR=$T/crew
   fill_project
 }
+# research [本轮卡强制不强制 on|off]：启用研究扩展，项目页写好两个主线待答问题。旧项目升级上来就是强制的，默认照它
+research() {
+  "$CREW" method crew-research > /dev/null
+  [[ ${1:-on} == off ]] || "$CREW" round --require on > /dev/null
+  sed -i 's/^## 主线待答问题$/&\n- 问1：哪种读出能用（U3）\n  - 现在知道：第一种能跑\n- 问2：换个物体还行不行/' "$CREW_DIR/PROJECT.md"
+}
 
 # 填模板里的必填小节。模板的小节改名时只改这里
 # fill_project [硬约束]

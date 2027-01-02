@@ -12,7 +12,8 @@ part() { [[ $ONLY == "$1" ]]; }
 source "$(dirname "$0")/setup.sh"
 CREW=$PKG/test/with-kind.sh   # spawn 没写类型时补一个，其余原样交给 bin/crew
 setup --repo "$T/repo"
-sed -i 's/^## 主线待答问题$/&\n- 问1：哪种读出能用（U3）\n  - 现在知道：第一种能跑\n- 问2：换个物体还行不行/' "$CREW_DIR/PROJECT.md"
+# 这几段测研究扩展（连同强制的本轮卡）；其余各段都在没有扩展的项目里跑
+case $ONLY in question|levels|numbers|direction*|roles|rules|coord|coordgate) research ;; esac
 MAIN=(--for 问1 --then 就能定用哪种)
 
 # 长消息存成文件、日志里只有路径（路径长时常见）：检查时把全文接回那一行，写成普通文件（管道里 grep -q 提前退出会触发 pipefail）
@@ -385,11 +386,11 @@ echo 问B > "$D5/r1-B.md"; CREW_TASK=D5-B "$CREW" done >/dev/null
 grep '"to":"coord"' "$(logx)" | grep -q 'crew D5 问法\].*r1-A.md r1-B.md' || fail "应请发起者去定问法"
 grep '"to":"coord"' "$(logx)" | grep -q 'crew D5 总结\]' && fail "定问法前不应请人写总结"
 grep -q 'crew D5 第 2 轮\] ' "$(logx)" && fail "定问法前不应开第 2 轮"
-"$CREW" status | grep -q '讨论 D5：问法交齐，等守门者定' || fail "status 应显示等定问法"
+"$CREW" status | grep -q '讨论 D5：问法交齐，等人定' || fail "status 应显示等定问法"
 SUM='## 结论\n早交的草稿\n## 共识\n无\n## 立场变化审计\n无\n## 分歧\n无\n## 提出的方法\n无\n## 需要用户决定的问题\n无\n'
 printf "$SUM" > "$D5/summary.md"
 out=$("$CREW" done D5 2>&1) && fail "等定问法时不应收总结"
-grep -q '还在等守门者定问法.*--more' <<<"$out" || fail "误交总结的提示: $out"
+grep -q '还在等人定问法.*--more' <<<"$out" || fail "误交总结的提示: $out"
 rm "$D5/summary.md"
 out=$(CREW_TASK=D5-A "$CREW" done 2>&1) && fail "等定问法时成员 done 应拒绝"
 grep -q '问法已经交了' <<<"$out" || fail "成员重复 done 的提示: $out"
@@ -424,7 +425,7 @@ for g in D7 D8; do
   grep -q "$g" "$CREW_DIR/results/INDEX.md" 2>/dev/null && fail "$g 的草稿不应进结论索引"
   [[ -f $CREW_DIR/discussions/$g/summary.md ]] || fail "$g 的草稿应保留"
 done
-grep '"to":"D7-A"' "$(logx)" | grep -q '等守门者定' && fail "D7 只剩一人时不应让成员等"
+grep '"to":"D7-A"' "$(logx)" | grep -q '等人定' && fail "D7 只剩一人时不应让成员等"
 # 写“不是”或留空都按平常的讨论
 "$CREW" new D6 取舍 --discuss >/dev/null; fill_topic D6; ask D6 不是
 "$CREW" discuss D6 --members claude,codex | grep -q '已开始：2 轮，' || fail "写不是应照常 2 轮"
@@ -517,7 +518,7 @@ out=$(CREW_TASK=T5 "$CREW" new T5-1 子任务 2>&1) && fail "普通任务不能�
 out=$(CREW_TASK=T5 "$CREW" lead T6 2>&1) && fail "只有协调会话能设负责人"
 "$CREW" lead T5 | grep -q 'T5 现在是路线负责人，已重写开工包' || fail "设负责人"
 grep -q '^## 8\. 你是路线 T5 的负责人' "$CREW_DIR/tasks/T5.brief.md" || fail "负责人开工包应有第 8 节"
-doc=$(grep -o '卡的“必读”写 [^，]*ideas.md' "$CREW_DIR/tasks/T5.brief.md" | sed 's/.*写 //'); [ -f "$doc" ] || fail "负责人开工包应写明想法流程的路径: $doc"
+doc=$(grep -o '卡的“必读”写 [^，]*research-idea/SKILL.md' "$CREW_DIR/tasks/T5.brief.md" | sed 's/.*写 //'); [ -f "$doc" ] || fail "负责人开工包应写明想法流程的路径: $doc"
 grep -q '先问守门者，它定了再动' "$CREW_DIR/tasks/T5.brief.md" || fail "负责人开工包应写想法上的事问谁"
 for pass in lead rebrief; do
   if [[ "$pass" == rebrief ]]; then "$CREW" rebrief T5 >/dev/null; fi
@@ -1138,7 +1139,7 @@ grep -q '连着 2 次没答案' <<<"$out" && [[ $(dec tasks.A5) == null && ! -e 
 tmux list-windows -t "$S" -F '#W' | grep -q A5 && fail "不应开窗口"
 rcard A0 "$A"; stop "$A"; "$CREW" direction "$A" --start --by "$(say 接着做甲)" >/dev/null
 both "$T/two" spawn A0 claude --readonly -- spawn A0 claude --readonly
-[[ $OKS == 1 && $(tmux list-windows -t "$S" -F '#W' | grep -c '^A0-') == 1 ]] && cat "$T"/two.? | grep -q 'A0 刚被另一处启动了' || fail "同一个任务同时启动两次只应开一个: $(cat "$T"/two.?)"
+[[ $OKS == 1 && $(tmux list-windows -t "$S" -F '#W' | grep -c '^A0-') == 1 ]] && cat "$T"/two.? | grep -qE 'A0 (刚被另一处启动了|正在启动)' || fail "同一个任务同时启动两次只应开一个: $(cat "$T"/two.?)"
 "$CREW" close A0 >/dev/null
 N=$(dec seq.Q); both "$T/ask" direction "$A" --ask 甲 --good "$T/g.mp4" --bad "$T/b.mp4" -- direction "$A" --ask 乙 --good "$T/g.mp4" --bad "$T/b.mp4"
 [[ $OKS == 1 && $(dec seq.Q) == $((N + 1)) && $(dec "directions.$A.q") == "\"Q$((N + 1))\"" ]] || fail "同时问只应登记一个: $(cat "$T"/ask.?)"
@@ -1377,6 +1378,7 @@ refuse() {
 project() {
   export CREW_DIR="$T/project-$1"
   main_run init "$CREW_DIR" --pane "$P" --agent claude --repo "$T/repo"
+  main_run method crew-research; main_run round --require on
   cp "$T/crew/PROJECT.md" "$CREW_DIR/"
 }
 ok() { main_run "$@" || fail "$* 应放行: $(cat "$T/o")"; }

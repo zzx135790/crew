@@ -1,7 +1,7 @@
-// 方向：一件说不通的事一页（directions/F<n>.md），研究任务都挂在某个方向上。纯函数，读写文件在 bin/crew。
+// 方向：一件说不通的事一页（directions/F<n>.md），研究任务都挂在某个方向上。纯函数，读写文件在 cli.mjs。
 //
 // 页上的内容由负责人写；状态、每次试的结果和有没有卡住记在 crew.json，由程序写，不靠人标。
-import { sections, firstLine } from './text.mjs';
+import { sections, firstLine } from './core.mjs';
 import { parseFields, isBlank } from './table.mjs';
 
 export const LIMIT = 3; // 同时在做的方向最多几个
