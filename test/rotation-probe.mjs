@@ -35,7 +35,7 @@ await withProject(async (coord) => {
   fill('results/T3-2.md', REPORT);
   crew('T3-2', 'done');
   crew('T3-3', 'new', 'T3-3-D1', '待批样例', '--discuss');
-  fill('tasks/T3-3-D1.md', ['议题', '主线对应', '要产出']);
+  fill('tasks/T3-3-D1.md', ['议题', '要产出']);
   crew('T3-3', 'discuss', 'T3-3-D1', '--members', 'codex,claude');
 
   const status = crew(null, 'status');

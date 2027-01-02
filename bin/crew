@@ -30,9 +30,11 @@ const BIN = fileURLToPath(import.meta.url);
 const PKG = path.resolve(path.dirname(BIN), '..');
 const AGENTS = ['claude', 'codex', 'agy'];
 const ID_RE = /^[A-Za-z][A-Za-z0-9_-]{0,31}$/;
-const CARD_REQUIRED = ['目标', '主线对应', '只做', '不做', '完成标准', '停下来问'];
-const REPORT_REQUIRED = ['结论', '覆盖与未覆盖', '改动位置', '证据', '决定归属', '自查'];
-const DISCUSS_REQUIRED = ['议题', '主线对应', '要产出'];
+// 必填小节。同一项的第二个名字是旧版模板的叫法，照样认
+const CARD_REQUIRED = [['目标'], ['范围与边界', '只做'], ['完成标准']];
+const REPORT_REQUIRED = [['结论'], ['证据与产物', '证据'], ['未完成项', '覆盖与未覆盖']];
+const DISCUSS_REQUIRED = [['议题'], ['要产出']];
+const blanks = (secs, need) => need.filter((names) => !names.some((n) => findSection(secs, n))).map(([n]) => n);
 const SUMMARY_REQUIRED = ['结论', '共识', '立场变化审计', '分歧', '提出的方法', '需要用户决定'];
 const LETTERS = 'ABCDEF';
 const STARTUP_ANSWERS = [/Yes, I trust/i, /Trust and continue/i, /Yes, I accept/i, /\bSkip\b(?! until)/i];
@@ -60,12 +62,14 @@ const USAGE = `用法: crew <命令>
                                   按模板新建任务卡 tasks/<ID>.md 并登记成待执行（--discuss：讨论组的议题卡）
   relate <ID> add|remove needs|supersedes <另一个ID> [--scope "取代了哪一部分"] [--reason "…"]
                                   needs：前置关闭为已完成之前不让派；前置中止了也不放行，要接续它或写理由去掉。supersedes：只记取代关系，旧报告不动
-  spawn <ID> <claude|codex|agy> --kind 类型 [--why 理由] [--of 被审任务] [--readonly | --dir 目录] [--gpu 0,1] [--allow U1,U2|无]
-        [--model 模型] [--effort 级别] [--lead]
-                                  检查任务卡 → 准备 worktree → 新 tmux 窗口启动子会话；
-                                  --kind 新派的任务必须写（${KINDS.map((k) => k.kind).join('、')}，各是什么见 references/models.md）：
-                                  没写的型号和档位按类型补；和默认不同要写 --why。接续已有任务不用写；
-                                  审查任务从编号认被审的任务（T5-rev → T5），认不出用 --of 指明，没有被审任务就写 --why；
+  spawn <ID> <claude|codex|agy> [--readonly | --dir 目录 | --clean] [--gpu 0,1] [--allow U1,U2|无] [--lead]
+        [--kind 类型] [--of 被审任务] [--why 理由] [--model 模型] [--effort 级别]
+                                  检查任务卡（目标、范围与边界、完成标准）→ 准备 worktree → 新 tmux 窗口启动子会话；
+                                  --clean 独立构思、盲评、重新分析用：新建空目录，开工包只给任务卡、卡里列的材料、技能和禁止事项，
+                                  不给项目页、硬约束和以前的结果，要守的写进卡。只是不告诉它，不是文件系统隔离；
+                                  --kind 可以不写。写了（${KINDS.map((k) => k.kind).join('、')}，见 references/models.md）就按类型补型号和档位，
+                                  和表里不同只提醒，--why 记一句原因。审查从编号认被审的任务（T5-rev → T5），认不出用 --of 指明；
+                                  接续已有任务沿用上次的平台选择；
                                   --allow 引用决定账本编号，写了就只带写的；没写时自动带 decide --card 为这张卡记的
                                   （负责人给下级 GPU 一定要写）；--allow 无 是这次一条都不带；--lead 作为路线负责人启动
   lead <ID> [--off]               把一个任务设为路线负责人，或撤销（重写开工包并通知它；撤销时下级转给协调会话）
@@ -303,20 +307,21 @@ function projectFor(dir, route) {
   return { projPath, secs, keys };
 }
 // 开工时的依据指纹：只算相关各节，别的路线改了不提醒；返回开工后改过的部分
-function basisOf(dir, route, cardPath, way, leadSelf = false) {
+function basisOf(dir, route, cardPath, way, { lead = false, clean = false } = {}) {
+  if (clean) return { v: 2, project: null, direction: ext.basis(dir, way), card: fingerprint(cardPath) };   // 没给它看项目页，改了也与它无关
   const { secs, keys } = projectFor(dir, route);
   // 负责人自己维护本路线那一节，它自己改了不算“开工后依据变了”
-  const text = keys.filter((k) => !(leadSelf && ROUTE_RE.test(k))).map((k) => `## ${k}\n${secs[k]}`).join('\n');
+  const text = keys.filter((k) => !(lead && ROUTE_RE.test(k))).map((k) => `## ${k}\n${secs[k]}`).join('\n');
   return { v: 2, project: digest(text), direction: ext.basis(dir, way), card: fingerprint(cardPath) };
 }
 function basisChanged(dir, st, id) {
   const t = st.tasks[id];
   if (!t.basis) return [];
-  const now = basisOf(dir, routeOf(st, id), t.card, ext.wayOf(t), t.role === 'lead');
+  const now = taskBasis(dir, st, id);
   const proj = t.basis.v === 2 ? now.project : fingerprint(path.join(dir, 'PROJECT.md')); // 旧任务记的是整页指纹
   return [proj !== t.basis.project && 'PROJECT.md', ![t.basis.direction, now.direction].includes(undefined) && now.direction !== t.basis.direction && ext.basisName, now.card !== t.basis.card && '任务卡'].filter(Boolean);
 }
-const taskBasis = (dir, st, id) => { const t = st.tasks[id]; return basisOf(dir, routeOf(st, id), t.card, ext.wayOf(t), t.role === 'lead'); };
+const taskBasis = (dir, st, id) => { const t = st.tasks[id]; return basisOf(dir, routeOf(st, id), t.card, ext.wayOf(t), { lead: t.role === 'lead', clean: !!t.clean }); };
 // 项目页只写现状：“当前范围”和各路线节超过上限就提醒
 function projectWarnings(dir) {
   const p = path.join(dir, 'PROJECT.md');
@@ -910,7 +915,7 @@ function cmdNew(argv) {
   });
   console.log(`已建立 ${card}\n填写后运行: ${opt.discuss
     ? `crew discuss ${id} --members 平台[:模型[/effort]],…（见 references/models.md）`
-    : `crew spawn ${id} <claude|codex|agy> --kind <类型>（类型和默认选择见 references/models.md）`}`);
+    : `crew spawn ${id} <claude|codex|agy>（怎么选平台见 references/models.md）`}`);
 }
 
 const isDiscussCard = (f) => /^#\s*\S+（讨论）/.test(read(f));
@@ -978,9 +983,10 @@ const NO_KILL_SERVER = '不运行 `tmux kill-server`，不关不是自己建的 
 const NO_PUSH = '不 push，不改远端仓库，不发布任何东西';
 const NO_DOWNLOAD = '不下载数据集、模型或权重，不安装软件包，不修改运行环境';
 const NO_GLOBAL_CONFIG = '不修改全局配置（~/.claude、~/.codex、~/.gemini、~/.agents、shell 配置等）';
-function defaultForbid({ id, mode, workdir, dir, gpu, lead, writes }) {
+function defaultForbid({ id, mode, workdir, dir, gpu, lead, clean, writes }) {
   const own = `${path.join(dir, 'results', `${id}.md`)} 和 ${path.join(dir, 'results', `${id}.progress.md`)}`;
   const readonly = mode === 'readonly';
+  if (clean) return [NO_PUSH, NO_DOWNLOAD, `不训练模型，不启动长时间或大量占用资源的任务${gpu ? '' : '，不使用 GPU'}`, `只写工作目录 ${workdir} 里的文件，以及 ${own}`, '不用任何方式启动别的 agent 会话', NO_GLOBAL_CONFIG, NO_KILL_SERVER];
   const scope = lead
     ? `${readonly ? `不直接修改代码仓库 ${workdir}` : `代码只改自己的工作目录 ${workdir}`}。另外只写这些：${own}；`
       + `项目页 ${path.join(dir, 'PROJECT.md')} 里“路线 ${id}”一节；${writes ? `${writes}；` : ''}下级和自己讨论的卡 ${path.join(dir, 'tasks', `${id}-*.md`)}；`
@@ -995,7 +1001,7 @@ function defaultForbid({ id, mode, workdir, dir, gpu, lead, writes }) {
     ...(lead ? [] : [`不修改 PROJECT.md、任务卡和其他任务的文件（自己发起、卡号以 ${id}-D 开头并接数字的讨论议题卡除外）`]),
     lead
       ? `crew spawn / reopen / close / rebrief 只用于你的下级（编号 ${id}-…）；不用别的方式启动 agent 会话`
-      : '不运行 crew spawn / reopen，也不用别的方式启动 agent 会话；crew discuss / close 只按开工包“讨论组”一节用于你自己发起的讨论',
+      : '不运行 crew spawn / reopen，也不用别的方式启动 agent 会话；crew discuss / close 只用于你自己发起的讨论',
     NO_GLOBAL_CONFIG,
     NO_KILL_SERVER,
   ];
@@ -1225,66 +1231,39 @@ function mainAgent(st) {
 
 // ---------- 按任务类型选平台 ----------
 // 表在 lib/kinds.mjs。
-const WHY_BLANK = '为什么不用默认';
-const word = (v) => (/^[\w./:,=@%+-]+$/.test(v) ? v : q(v));
-// 把这次的命令换上平台和类型重写一遍，别的选项原样带着，方便照抄
-function spawnLine(id, agent, opt, extra) {
-  const rest = Object.entries(opt).filter(([k]) => !['kind', 'why', 'of', 'model', 'effort'].includes(k))
-    .map(([k, v]) => (v === true ? `--${k}` : `--${k} ${word(v)}`));
-  return ['  crew spawn', id, agent, ...extra, ...rest].join(' ');
-}
 // 负责人给自己的下级派审查时写 T3-rev，审的不是它自己：不从编号猜，让它写 --of
 const targetOf = (st, id) => { const of = reviewedBy(st.tasks, id); return of === me() ? null : of; };
-function kindHelp(st, id, opt, problem) {
-  const of = opt.of || targetOf(st, id); // 明写的 --of 已核对过存在，优先于编号和 --lead
-  const k = kindOf(opt.of ? 'review' : opt.lead ? 'talk' : of ? 'review' : opt.readonly ? 'search' : 'edit');
-  return `${problem}，没有启动。新派的任务要写它是哪一类：\n`
-    + KINDS.map((x) => `  ${x.kind.padEnd(7)} ${x.what}｜默认 ${defaultText(x)}`).join('\n')
-    + `\n照抄这条就能派，按“${k.what}”算；不是这一类就换掉 --kind 和平台：\n`
-    + `${spawnLine(id, (k.pick || k.by[st.tasks[of].agent]).agent, opt, ['--kind', k.kind, ...(opt.of ? ['--of', opt.of] : [])])}\n`
-    + `备选和什么时候用：${path.join(PKG, 'references', 'models.md')}`;
-}
-// 返回实际用的型号和档位、要记进状态的 pick（旧任务接续没有）、给派工者看的一行
+// 类型是可选的。写了就按表补型号和档位，和表里不同只提醒；没写时 Codex 补固定的型号和档位，别的平台用它自己的默认。
+// 返回实际用的型号和档位、要记进状态的 pick（没写类型就没有）、给派工者看的一行
 function pickFor(st, { id, agent, opt, prev, force }) { // force：这个角色固定是哪个类型
   const why = opt.why === undefined ? null : opt.why.replace(/\s+/g, ' ').trim();
-  if (why !== null && (!why || why.startsWith('--') || why === WHY_BLANK)) die('--why 后面要写真正的理由，没有启动');
+  if (why !== null && (!why || why.startsWith('--'))) die('--why 后面要写理由，没有启动');   // 多半是漏了值，把后面的选项吃掉了
   if (opt.of !== undefined && !st.tasks[opt.of]) die(`--of 要写被审的任务号，没有任务 ${opt.of}，没有启动`);
   const old = prev?.pick;
-  const kind = force ?? opt.kind ?? old?.kind;
-  const asked = { model: opt.model || null, effort: opt.effort || null };
-  if (!kind && prev) return { ...asked, note: '' };
-  if (!kind) die(kindHelp(st, id, opt, '没写 --kind'));
-  if (!kindOf(kind)) die(kindHelp(st, id, opt, `没有 ${kind} 这个类型`));
-  if (opt.of !== undefined && kind !== 'review') die('只有 review 用 --of 指明被审的任务');
-
+  const kind = force ?? opt.kind ?? (opt.of ? 'review' : old?.kind);
+  if (kind && !kindOf(kind)) die(`没有 ${kind} 这个类型，没有启动。可以不写 --kind；要写就从这些里选：\n${KINDS.map((x) => `  ${x.kind.padEnd(7)} ${x.what}｜默认 ${defaultText(x)}`).join('\n')}`);
+  if (opt.of !== undefined && kind !== 'review') die('--of 是指明审哪个任务，只和 --kind review 一起写，没有启动');
+  const of = !kind || kind === 'review' ? opt.of || targetOf(st, id) || (force ? null : old?.of) || null : null;
   // 同一个平台接着做、什么都没改：沿用上次的选择和理由
-  const same = old?.kind === kind && opt.kind === undefined && prev.agent === agent && !opt.model && !opt.effort;
+  const same = prev?.agent === agent && opt.kind === undefined && !opt.of && old?.kind === kind && !opt.model && !opt.effort;
   const agyName = agent === 'agy' && !process.env.CREW_TEST_CLI ? (m) => nameHere(agyModels(), m) : undefined;
-  const of = kind === 'review' ? opt.of || targetOf(st, id) || (force ? null : old?.of) || null : null;
-  const got = same ? { model: prev.model && agyName ? agyName(prev.model) : prev.model, effort: prev.effort, def: old.default, off: old.off }
-    : choose(kind, { agent, ...asked, target: of && st.tasks[of].agent, agyName });
-  const reason = why || (same ? old.why : null);
-
-  if (opt.kind !== undefined && !force && !reason) {
-    if (!got.def) die(`认不出 ${id} 审的是哪个任务，没有启动。加 --of <任务号>；没有被审的任务就写 --why "审的是什么"`);
-    if (got.off) {
-      const k = kindOf(kind);
-      die(`${kind} 的默认是 ${label(got.def)}${of ? `（${of} 是 ${st.tasks[of].agent} 做的，审查换一个平台）` : ''}，这次是 ${label({ agent, ...got })}，没有启动。\n`
-        + `照默认派：\n${spawnLine(id, got.def.agent, opt, ['--kind', kind, ...(opt.of ? ['--of', opt.of] : [])])}\n`
-        + `要偏离就写理由，用表里的备选也要写${k.alt ? `（备选 ${altText(k)}）` : ''}：\n`
-        + spawnLine(id, agent, opt, ['--kind', kind, ...(opt.of ? ['--of', opt.of] : []), ...(opt.model ? ['--model', word(opt.model)] : []), ...(opt.effort ? ['--effort', word(opt.effort)] : []), `--why "${WHY_BLANK}"`]));
-    }
-  }
+  const asked = { model: opt.model || null, effort: opt.effort || null };
+  const fixed = agent === 'codex' ? CODEX : {};
+  const got = same ? { model: (prev.model && agyName ? agyName(prev.model) : prev.model) || fixed.model || null, effort: prev.effort || fixed.effort || null, def: old?.default, off: old?.off }
+    : kind ? choose(kind, { agent, ...asked, target: of && st.tasks[of].agent, agyName })
+      : { model: asked.model || fixed.model || null, effort: asked.effort || fixed.effort || null };
+  const reason = why || (same ? old?.why : null) || null;
   const filled = same ? [] : [!opt.model && got.model && `--model ${got.model}`, !opt.effort && got.effort && `--effort ${got.effort}`].filter(Boolean);
-  const pick = { kind, default: got.def, off: got.off, why: reason, of };
-  const note = `\n  类型  ${kind}${of ? `（审 ${of}）` : ''}，${same ? '沿用上次的选择 ' : ''}${label({ agent, ...got })}${filled.length ? `；补上了 ${filled.join(' ')}` : ''}`
-    + (got.off ? `；${offText(pick)}` : reason ? `；理由：${reason}` : '');
-  return { model: got.model, effort: got.effort, pick, note };
+  const pick = kind && { kind, default: got.def, off: got.off, why: reason, of };
+  const note = `\n  ${kind ? `类型  ${kind}${of ? `（审 ${of}）` : ''}，` : '型号  '}${same ? '沿用上次的选择 ' : ''}${label({ agent, ...got })}${filled.length ? `；补上了 ${filled.join(' ')}` : ''}`
+    + (pick && got.off ? `；${offText(pick)}` : reason ? `；理由：${reason}` : '')
+    + (of && of !== id && st.tasks[of].agent === agent ? `；提醒：${of} 也是 ${agent} 做的，审查换一个平台更容易看出问题` : '');
+  return { model: got.model, effort: got.effort, pick, why: reason, note };
 }
-const offText = (p) => `偏离默认 ${label(p.default)}：${p.why || '没写理由'}`;
+const offText = (p) => `和 ${p.kind} 的默认 ${label(p.default)} 不同${p.why ? `：${p.why}` : ''}`;
 
 const NO_PHASE = '--phase 已取消，去掉它重试';
-const SPAWN_OPTS = ['readonly', 'lead', 'kind', 'of', 'why', 'model', 'effort', 'dir', 'gpu', 'allow'];
+const SPAWN_OPTS = ['readonly', 'lead', 'clean', 'kind', 'of', 'why', 'model', 'effort', 'dir', 'gpu', 'allow'];
 
 // 上次建 worktree 时断了留下的半个目录。git 建的时候先放一个写着 initializing 的 locked，文件都放好才写 index，最后拿掉 locked。
 // 只认得准的才算，认不准就照旧用：算错了会删掉别人做的东西。
@@ -1310,7 +1289,7 @@ function dropTree(repo, workdir) {
 
 function cmdSpawn(argv) {
   const more = moreOpts('spawn');
-  const { pos, opt } = parse(argv, ['readonly', 'lead', ...more]);
+  const { pos, opt } = parse(argv, ['readonly', 'lead', 'clean', ...more]);
   const id = checkId(pos[0]);
   const agent = pos[1];
   if (opt.phase !== undefined) die(NO_PHASE);
@@ -1337,8 +1316,12 @@ function cmdSpawn(argv) {
   const parent = prev?.parent || (who === 'coord' ? 'coord' : who);
   const role = opt.lead || prev?.role === 'lead' ? 'lead' : null;
   if (role && parent !== 'coord') die('路线负责人只能直属协调会话');
+  if (opt.clean && prev && !prev.clean) die(`${id} 已经按普通方式做过，卡和报告里有当时的上下文。要独立判断就另开一个编号`);
+  const clean = !!(opt.clean || prev?.clean);
+  if (clean && (opt.readonly || role)) die(`--clean 是让它只凭给定的材料独立做一件事，不能和 ${role ? '--lead' : '--readonly'} 一起用${opt.clean ? '' : `（${id} 是用 --clean 派的）`}`);
+  opt.clean = clean;
   const own = ext.spawn({ dir, st, id, opt, prev, who, parent, role });
-  const { model, effort, pick, note: picked } = pickFor(st, { id, agent, opt, prev, force: own.kind });
+  const { model, effort, pick, why, note: picked } = pickFor(st, { id, agent, opt, prev, force: own.kind });
   checkModel(agent, model, effort);
 
   // 1. 前置检查
@@ -1347,7 +1330,7 @@ function cmdSpawn(argv) {
   const card = sections(read(cardPath));
   const seen = fingerprint(cardPath);
   const at = ext.spawnCard({ dir, st, id, prev, card, cardPath, opt, role });
-  const missing = [...CARD_REQUIRED.filter((h) => !card[h]), ...(at.missing || [])];
+  const missing = [...blanks(card, CARD_REQUIRED), ...(at.missing || [])];
   if (missing.length) die(`任务卡还没写：${missing.join('、')}（${cardPath}）`);
   if (at.issue) die(`${at.issue}（${cardPath}）`);
   checkCardNumbers(st, id, cardPath);
@@ -1362,7 +1345,11 @@ function cmdSpawn(argv) {
   // 2. 工作目录。worktree 等占住编号以后再建
   let workdir; let branch = null; let mode; let makeTree = () => {}; let undoTree = () => {};
   if (opt.dir) { workdir = path.resolve(opt.dir); mode = 'dir'; if (!fs.existsSync(workdir)) die(`目录不存在: ${workdir}`); }
-  else if (!st.repo) die('crew init 时没给 --repo，请用 --dir 指定工作目录');
+  else if (clean) {
+    workdir = prev?.workdir || cleanDir(dir, id); mode = 'clean';
+    if (!prev && fs.existsSync(workdir) && fs.readdirSync(workdir).length) die(`${workdir} 里已经有东西，不是空目录。换一个编号，或用 --dir 指定目录`);
+    if (!fs.existsSync(workdir)) makeTree = () => { fs.mkdirSync(workdir, { recursive: true }); undoTree = () => { try { fs.rmdirSync(workdir); } catch {} }; };
+  } else if (!st.repo) die('crew init 时没给 --repo，请用 --dir 指定工作目录');
   else if (opt.readonly) { workdir = st.repo; mode = 'readonly'; }
   else {
     workdir = path.join(dir, 'worktrees', id);
@@ -1409,9 +1396,9 @@ function cmdSpawn(argv) {
   const route = role ? id : parent === 'coord' ? null : routeOf(st, parent);
   const instance = instanceTag();
   const info = {
-    instance, agent, mode, workdir, branch, base: st.base, gpu: opt.gpu || null, allow, role, parent, route, card: cardPath, ...at.rec, report, progress,
+    instance, agent, mode, workdir, branch, base: st.base, gpu: opt.gpu || null, allow, role, parent, route, clean, card: cardPath, ...at.rec, report, progress,
     resume: prev && !own.fresh
-      ? `\n**接续：这是 ${id} 的第 ${starts} 次启动，之前的会话已结束。** 读完第 1 节后，再读进度快照 ${progress}（如有）和已有报告 ${report}，从断点接着做，不要重做已完成的部分${mode === 'worktree' ? `；工作目录里已有之前的提交（git log ${st.base}..HEAD 查看）` : ''}。\n`
+      ? `\n**接续：这是 ${id} 的第 ${starts} 次启动，之前的会话已结束。** 读完上面说的文件后，再读进度快照 ${progress}（如有）和已有报告 ${report}，从断点接着做，不要重做已完成的部分${mode === 'worktree' ? `；工作目录里已有之前的提交（git log ${st.base}..HEAD 查看）` : ''}。\n`
       : '',
   };
 
@@ -1436,13 +1423,13 @@ function cmdSpawn(argv) {
       instance, ...(prev ? { strictInstance: prev.strictInstance || 'restart' } : {}),   // 第二次启动起，命令必须带实例编号：上一次的会话还开着也冒充不了
       agent, state: 'running', short: now?.cardShort === fromCard ? now.short : fromCard, cardShort: fromCard, mode, workdir, branch, base: st.base,
       gpu: opt.gpu || null, model, effort, ...(pick ? { pick } : {}), sessionId: agent === 'claude' ? randomUUID() : null,
-      card: cardPath, brief: briefOf(dir, id), report, progress, spawnedAt: nowIso(), parent, ...(role ? { role } : {}), allow,
-      rounds: prev?.rounds || 0, starts, ...(needs.length ? { needs } : {}), ...at.rec, ...(s.method ? { method: s.method.name } : {}), basis: basisOf(dir, route, cardPath, at.way, !!role), cardAtSpawn: fingerprint(cardPath), history,
+      card: cardPath, brief: briefOf(dir, id), report, progress, spawnedAt: nowIso(), parent, ...(role ? { role } : {}), ...(clean ? { clean } : {}), allow,
+      rounds: prev?.rounds || 0, starts, ...(needs.length ? { needs } : {}), ...at.rec, ...(s.method ? { method: s.method.name } : {}), basis: basisOf(dir, route, cardPath, at.way, { lead: !!role, clean }), cardAtSpawn: fingerprint(cardPath), history,
       ...(prev?.rounds ? { oldReport: { from: '接续', digest: fingerprint(report) } } : {}), // 接续时报告还是上次交的那份；交付时一个字没改就提醒审查的人
     };
     rec.health = healthFor(rec.basis);
     reserve(s, id, { by: who, tasks: { [id]: rec }, ...own.entry,
-      event: { type: 'spawn', id, agent, workdir, branch, parent, role, by: who, instance, starts, ...(allow ? { allow } : {}), ...(pick ? { kind: pick.kind, model, effort, default: pick.default, off: pick.off, why: pick.why, of: pick.of } : {}) } });
+      event: { type: 'spawn', id, agent, workdir, branch, parent, role, by: who, instance, starts, ...(allow ? { allow } : {}), ...(pick ? { kind: pick.kind, model, effort, default: pick.default, off: pick.off, why, of: pick.of } : { model, effort, ...(why ? { why } : {}) }) } });
   });
   let started;
   try {
@@ -1474,7 +1461,7 @@ function cmdSpawn(argv) {
   提醒：GPU 与未关闭的任务重叠：${gpuClash.join('、')}` : ''}${warn.map((w) => `\n  提醒：${w}`).join('')}${role && !projectFor(dir, id).keys.some((k) => ROUTE_RE.test(k)) ? `
   提醒：项目页还没有“## 路线 ${id}：名称”一节；加上之后由 ${id} 维护${fs.existsSync(routesFile(dir)) && new RegExp(`^## 路线\\s*${id}(?![A-Za-z0-9_-])`, 'm').test(read(routesFile(dir))) ? `（上次归档的在 ${routesFile(dir)}）` : ''}` : ''}
   窗口  ${st.session}:${winName}（看它：Ctrl-b w 选择，或 tmux select-window -t ${q(window)}；改名用 crew name ${id} 短名）
-  目录  ${workdir}${branch ? `（分支 ${branch}）` : ''}${picked}${grants}${owed ? `\n  消息   ${owed}；能送的后台接着送` : ''}${left.length ? `\n  硬约束 没抄给别的角色的小节：${left.join('、')}` : ''}
+  目录  ${workdir}${branch ? `（分支 ${branch}）` : ''}${picked}${grants}${owed ? `\n  消息   ${owed}；能送的后台接着送` : ''}${left.length ? `\n  硬约束 没抄给别的角色的小节：${left.join('、')}` : ''}${clean ? `\n  独立判断 项目页、硬约束和以前的结果都没给它，它要守的写进任务卡。只是不告诉它，不是文件系统隔离：它想读还是读得到` : ''}
   开工包 ${brief}
   子会话读完文件后会发理解回执到本窗口；交付时会收到 “[crew ${id} 交付] …”。`);
 }
@@ -1492,27 +1479,30 @@ const roleFor = (st, id, t) => (t.group ? 'discuss' : ext.role({ st, id, role: t
 function commandPrefix(dir, id, instance) {
   return `${instance ? 'CREW_INSTANCE=' + instance + ' ' : ''}CREW_DIR=${q(dir)} CREW_TASK=${id} ${CREW_CMD}`;
 }
+// --clean 的工作目录放在项目外面：在项目里面的话，平台会自己读进上级目录的 CLAUDE.md、AGENTS.md 和这个项目的记忆
+const cleanDir = (dir, id) => path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache'), 'crew', 'clean', `${digest(dir).slice(0, 8)}-${id}`);
 const briefOf = (dir, id) => path.join(dir, 'tasks', `${id}.brief.md`);
 // 开窗口前要先写到盘上，新会话一起来就读；info.later 是发给已有会话的，和状态一起换上
 function writeBrief(dir, st, id, info, tx) {
-  const { agent, mode, workdir, branch, base, gpu, allow, role, parent, route, report, progress } = info;
+  const { agent, mode, workdir, branch, base, gpu, allow, role, parent, route, report, progress, clean } = info;
   const card = sections(read(info.card));
   const { projPath, hard, hardKey } = projectBasics(dir);
   const { keys } = projectFor(dir, route);
+  const review = isReview(id, read(info.card).split('\n')[0]);
   const { wanted, available } = skillsFor(card, agent, workdir);
   const usable = wanted.filter((w) => available.has(w.name));
   const skillsText = usable.length
     ? usable.map((w) => `- **${w.name}**${w.use ? `（${w.use}）` : ''}：开工前完整读取 ${available.get(w.name).path} ，按其中的流程执行${agent === 'claude' ? `（也可以直接用 Skill 工具加载 ${w.name}）` : ''}。`).join('\n')
-      + '\n\n在理解回执里写明你打算在哪一步怎样用这些技能。技能流程与本开工包冲突时，以本开工包（尤其是禁止事项和任务卡范围）为准。'
-    : '任务卡没有指定技能。如果你所在平台上有明显适用的已安装技能，可以使用，并在理解回执里写明用了哪个。';
+      + '\n\n技能流程与本开工包冲突时，以本开工包（尤其是禁止事项和任务卡范围）为准。'
+    : '任务卡没有指定技能。平台上有明显适用的可以用，在理解回执里写明用了哪个。';
   const extra = (findSection(card, '必读') || '').split('\n').map((l) => l.replace(/^[-*\d.\s]+/, '').trim()).filter(Boolean).slice(0, 3);
   const lead = role === 'lead';
   const kind = roleFor(st, id, info);
-  const picked = pickConstraints(hard, sectionsFor({ who: kind, gpu, allow, own: ext.ownSections(kind), review: isReview(id, read(info.card).split('\n')[0]) }));
-  info.left = picked.left;
+  const picked = pickConstraints(hard, sectionsFor({ who: kind, gpu, allow, own: ext.ownSections(kind), review }));
+  info.left = clean ? [] : picked.left;
   const crew = commandPrefix(dir, id, info.instance);
-  const more = ext.brief({ dir, st, id, info, card, kind, crew });
-  const forbid = defaultForbid({ id, mode, workdir, dir, gpu, lead, writes: more.writes });
+  const more = clean ? {} : ext.brief({ dir, st, id, info, card, kind, crew });
+  const forbid = defaultForbid({ id, mode, workdir, dir, gpu, lead, clean, writes: more.writes });
   const cardForbid = (findSection(card, '禁止') || '').split('\n').map((l) => l.replace(/^[-*\s]+/, '').trim()).filter(Boolean);
   const forbidText = [...forbid, ...cardForbid].map((l) => `- ${l}`).join('\n')
     + (allow ? `\n\n本任务特许（优先于上面的默认禁止；只限原话和范围所说的。标“协调会话代批”的是代批，不是用户原话；其余是用户的决定）：${allowText(st, allow, dir)}` : '')
@@ -1525,31 +1515,32 @@ function writeBrief(dir, st, id, info, tx) {
       + `   读完后运行 \`${crew} rotate ${id} --accept ${handoff.key}\`。没有成功就停下，按提示重新核对。\n`
       + `   成功后核对新到的消息，只接着做未完成且已授权的部分。已交付就等审查，不重复派单或重跑作业。\n`
       + `   决定以 ${ledgerPath(dir)} 的原话和适用范围为准。${handoff.decisions}\n${handoff.pending}`
-    : `1. 读完第 1 节的文件后，先发理解回执（3–5 行），然后直接开工，不用等回复：\n`
-      + `   \`${crew} send up "理解回执：任务=…；对应主线=…；不做=…；技能=…；计划=…"\``;
+    : `1. ${clean ? '读完材料' : '读完第 1 节的文件后'}，先发理解回执（1–3 行），然后直接开工，不用等回复：\n`
+      + `   \`${crew} send up "理解回执：任务=…；不做=…；计划=…"\``;
   const models = path.join(PKG, 'references', 'models.md');
   const brief = briefOf(dir, id);
-  const text = tpl('brief.md', {
+  const text = tpl(clean ? 'brief-clean.md' : 'brief.md', {
     ID: id, AGENT: agent, WORKDIR: workdir, CREW_DIR: dir, CREW: crew, PARENT: whoName(parent),
-    WORKDIR_NOTE: { worktree: `独立 git worktree，分支 ${branch}（基线 ${base}）`, readonly: '项目主仓库，只读', dir: `${whoName(parent)}指定的目录` }[mode],
+    WORKDIR_NOTE: { worktree: `独立 git worktree，分支 ${branch}（基线 ${base}）`, readonly: '项目主仓库，只读', dir: `${whoName(parent)}指定的目录`, clean: '单独的空目录，草稿和产物放这里' }[mode],
     GPU_NOTE: gpu ? `允许使用 GPU ${gpu}（已设置 CUDA_VISIBLE_DEVICES=${gpu}）` : '未分配（CUDA_VISIBLE_DEVICES 已设为空）',
     PROJECT: projPath, PROJECT_SECTIONS: (first.length ? first : keys.filter((k) => k !== hardKey)).map((k) => `“${k}”`).join('、'),
     PROJECT_REST: first.length ? more.rest : '其余各节是别的路线的，与你无关', CARD: info.card, DISCUSS: path.join(PKG, 'references', 'discuss.md'), LEDGER: ledgerPath(dir),
     RECEIPT: receipt,
     METHOD_ROLE: more.intro || '',
     EXTRA_READS: handoff
-      ? `3. ${progress} —— 本轮交接现状，重点核对最近纠正和下一步。\n`
+      ? `${clean ? 2 : 3}. ${progress} —— 本轮交接现状，重点核对最近纠正和下一步。\n`
         + (more.reads || '')
         + (extra.length ? `- 接班后按需查任务卡列出的原件（独立审查必须读原件）。\n` : '')
-      : extra.map((f, i) => `${i + 3}. ${f}`).join('\n') + (extra.length ? '\n' : '') + (more.reads || ''),
+      : extra.map((f, i) => `${i + (clean ? 2 : 3)}. ${f}`).join('\n') + (extra.length ? '\n' : '') + (more.reads || ''),
+    REVIEW: review ? '   - 这是审查任务：只读原件，不动手改，不再派审。报告的结论分“必须先改”和“小错”两栏，合计 10 行以内；\n' : '',
     METHOD_REPORT: more.report || '',
     HARD_NOTE: picked.left.length ? '里给所有人的和给你这个角色的已原样抄在下面第 3 节，没抄的小节在那里写明' : '已原样抄在下面第 3 节',
     CONSTRAINTS: picked.text + leftNote(picked.left, projPath), METHOD_RULES: more.rules || '', FORBID: forbidText, SKILLS: skillsText, REPORT: report, PROGRESS: progress,
     COMMIT_NOTE: mode === 'worktree'
       ? `在工作目录里把改动提交到分支 ${branch}（git add、git commit），不要 push；`
-      : '本任务不应修改代码；如果改了，在报告“改动位置”里逐个列出；',
+      : '本任务不应修改代码；如果改了，在报告“证据与产物”里逐个列出；',
     DONE_CHECK_NOTE: mode === 'worktree' ? '报告是否填完整、报告里的「原话」能否在账本里找到、工作目录是否还有未提交的改动' : '报告是否填完整、报告里的「原话」能否在账本里找到',
-    RESUME_NOTE: handoff ? `\n**接班 ${handoff.key}，当前任务状态 ${info.state}。第 5 节接管成功前只读，不派单、不改文件。**\n` : info.resume || '',
+    RESUME_NOTE: handoff ? `\n**接班 ${handoff.key}，当前任务状态 ${info.state}。接管成功前只读，不派单、不改文件。**\n` : info.resume || '',
     METHOD: (more.notes || '') + part(method, 'brief.md', { ID: id, CREW: crew, SKILL: method && path.join(located(method).dir || '', 'SKILL.md'), CARD: info.card, REPORT: report }),
     LEAD: lead ? `\n${tpl('lead.md', { ID: id, CREW: crew, PARENT: whoName(parent), PROJECT: projPath, LIMIT: SECTION_LIMIT, CHARS: CHAR_LIMIT, MODELS: models, METHOD: more.lead ? `${more.lead.trimEnd()}\n\n` : '' })}` : '',
   });
@@ -1690,7 +1681,7 @@ function handoffBrief(dir, s, id, tx) {
   const card = read(t.card);
   const fields = sections(card);
   checkCardNumbers(s, id, t.card);
-  if (CARD_REQUIRED.some(h => !fields[h])) throw new Error('交接任务卡缺少必填节，先核对');
+  if (blanks(fields, CARD_REQUIRED).length) throw new Error('交接任务卡缺少必填节，先核对');
   const moved = ext.handoffIssue(t);
   if (moved) throw new Error(moved);
   const mentioned = cardNumbers(card);
@@ -2226,7 +2217,7 @@ function cmdLead(argv) {
     updateState(dir, (s, tx) => {
       s.tasks[id].role = 'lead';
       tx.log({ type: 'lead', id });
-      if (live) tx.post(id, '[crew 角色变更]', `你现在是路线 ${id} 的负责人。完整重读开工包 ${rebrief(dir, s, id, tx)} ，第 8 节是新的职责；手上和用户的对话照常继续，不用回复这条`);
+      if (live) tx.post(id, '[crew 角色变更]', `你现在是路线 ${id} 的负责人。完整重读开工包 ${rebrief(dir, s, id, tx)} ，第 7 节是新的职责；手上和用户的对话照常继续，不用回复这条`);
     });
     const hasSec = projectFor(dir, id).keys.some((k) => ROUTE_RE.test(k));
     console.log(`${id} 现在是路线负责人${live ? '，已重写开工包并通知它' : '；它已关闭，下次 spawn 时按负责人启动'}。`
@@ -2557,10 +2548,10 @@ function cmdClose(argv) {
 }
 
 
-// 关闭时把结论、对应的主线、证据状态追加到 results/INDEX.md，阶段汇总时不用翻每份报告
+// 关闭时把结论、任务目标、证据状态追加到 results/INDEX.md，阶段汇总时不用翻每份报告
 function appendIndex(dir, tx, line) {
   const f = path.join(dir, 'results', 'INDEX.md');
-  tx.append(f, `${line}\n`, '# 结论索引\n\n<!-- crew close 自动追加，一行一个任务或讨论：结论｜主线对应｜证据状态｜报告。阶段汇总时按主线分组看。 -->\n\n');
+  tx.append(f, `${line}\n`, '# 结论索引\n\n<!-- crew close 自动追加，一行一个任务或讨论：结论｜任务目标｜证据状态｜报告。 -->\n\n');
   return f;
 }
 function indexTask(dir, st, tx, id) {
@@ -2573,7 +2564,7 @@ function indexTask(dir, st, tx, id) {
   const card = fs.existsSync(t.card) ? sections(read(t.card)) : {};
   const route = routeOf(st, id);
   return appendIndex(dir, tx, `- ${localTime().slice(0, 10)} **${id}**${route ? `（路线 ${route}）` : ''}${t.state === 'done' ? '' : '（未交付就关闭）'}：${concl}`
-    + `｜主线：${firstLine(card['主线对应']) || '未写'}｜证据：${firstLine(rep['证据']) || '未写'}｜报告 ${t.report}`);
+    + `｜${card['主线对应'] ? `主线：${firstLine(card['主线对应'])}` : `目标：${firstLine(card['目标']) || '未写'}`}｜证据：${firstLine(findSection(rep, '证据')) || '未写'}｜报告 ${t.report}`);
 }
 
 // ---------- 讨论组 ----------
@@ -2673,7 +2664,7 @@ function cmdDiscuss(argv) {
   const cardPath = path.join(dir, 'tasks', `${g}.md`);
   if (!fs.existsSync(cardPath)) die(`没有议题卡 ${cardPath}，先 crew new ${g} <标题> --discuss`);
   const card = sections(read(cardPath));
-  const missing = DISCUSS_REQUIRED.filter((h) => !findSection(card, h));
+  const missing = blanks(card, DISCUSS_REQUIRED);
   if (missing.length) die(`议题卡还没写：${missing.join('、')}（${cardPath}）`);
   const askFirst = askFirstOf(card, cardPath);
   if (askFirst) {
@@ -2816,7 +2807,7 @@ function reviewRequest(g, act, reason) {
     tx.log({ type: ok ? 'discuss-approve' : 'discuss-reject', id: g, by: who, ...(ok ? {} : { reason: why }) });
     if (ok) {
       tx.post(d.initiator, `[crew ${g} 已批准]`, `运行 crew discuss ${g} --members ${d.spec} --rounds ${d.rounds}（照开工包写法带前缀）启动讨论组；`
-        + '之后推进、总结、把结论用进任务、关闭讨论都由你按开工包里“讨论组”一节自己处理');
+        + `之后推进、总结、把结论用进任务、关闭讨论都由你照 ${path.join(PKG, 'references', 'discuss.md')} 自己处理`);
     } else {
       tx.post(d.initiator, `[crew ${g} 不批准]`, `${why}。议题卡还在；改好后可以重新运行 crew discuss ${g} … 再申请，或者不开了`);
     }
@@ -3290,7 +3281,7 @@ function cmdDone(argv) {
   if (t.group) return memberDone(dir, id, t);
   const raw = read(t.report);
   const rep = sections(raw);
-  const missing = REPORT_REQUIRED.filter((h) => !rep[h]);
+  const missing = blanks(rep, REPORT_REQUIRED);
   const own = ext.done({ dir, st, id, t, rep });
   if (missing.length || own.gaps) die([missing.length ? `交付报告还没写：${missing.join('、')}（${t.report}）` : '', own.gaps].filter(Boolean).join('\n'));
   // 旧版开工包没讲「」只用于账本原话，旧任务不核对（rebrief 后按新规则）
@@ -3780,9 +3771,9 @@ function cmdStatus(argv) {
       console.log(`  ${id} · ${r.key} ${note}${r.error ? '｜' + r.error : ''}`);
     }
     const rank = t.role === 'lead' ? '负责人 ' : t.parent && t.parent !== 'coord' && !t.group ? `↳${t.parent} ` : '';
-    console.log(`${id.padEnd(8)} ${pad(shown(w, t, id), 12)} ${t.agent.padEnd(6)} ${mdl.padEnd(17)} ${pad(t.pick ? `${t.pick.kind}${t.pick.off ? '（偏离）' : ''}` : '', 14)} ${pad(PHASES[now.phase], 8)} ${win.padEnd(6)} ${rank}${changed.length ? `${changed.join('、')}开工后改过 ` : ''}${backlog(dir, st, id)}${t.state === 'closed' ? ` 恢复：${t.resume}` : ''}${one && !group && t.report ? `｜报告 ${t.report}` : ''}`);
+    console.log(`${id.padEnd(8)} ${pad(shown(w, t, id), 12)} ${t.agent.padEnd(6)} ${mdl.padEnd(17)} ${pad(t.pick?.kind || '', 8)} ${pad(PHASES[now.phase], 8)} ${win.padEnd(6)} ${rank}${changed.length ? `${changed.join('、')}开工后改过 ` : ''}${backlog(dir, st, id)}${t.state === 'closed' ? ` 恢复：${t.resume}` : ''}${one && !group && t.report ? `｜报告 ${t.report}` : ''}`);
     if (t.state !== 'closed' && t.health) console.log(`  ${t.lastRotation ? t.lastRotation + ' 已接管｜' : ''}${healthLine(t.health, process.stdout.isTTY)}`);
-    if (t.state !== 'closed' && t.pick?.off) console.log(`  ${offText(t.pick)}`);
+    if (one && t.pick?.off) console.log(`  ${offText(t.pick)}`);
     if (now.why) console.log(`  ${now.why}`);
     if (!group) for (const l of one ? notes : t.state === 'closed' ? [] : relationLines(st, id)) console.log(`  ${l}`);
   }

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# 派工要写任务类型：缺类型、错类型、按默认补齐、偏离要理由、审查换平台、旧数据兼容、报错里的命令能照抄、讨论组的 Codex 档位。cat 代替 agent，只用临时的 tmux 服务。
+# 派工时的类型、型号和档位：类型可以不写；写了按表补齐，和表里不同只提醒；接续沿用上次的；旧数据兼容；讨论组的 Codex 档位。
+# 还有 --clean：开工包只给任务自己的材料。cat 代替 agent，只用临时的 tmux 服务。
 # 用法：test/kinds.sh；SHOW=1 时把几段实际输出也打出来
 source "$(dirname "$0")/setup.sh"
 setup --repo "$T/repo"
@@ -16,107 +17,96 @@ no() {
   [[ $(cat "$CREW_DIR/crew.json") == "$before" && ! -e $CREW_DIR/worktrees/$2 && ! -e $CREW_DIR/results/$2.md ]] || fail "$* 被拒后留下了东西"
 }
 has() { grep -q -- "$1" "$T/o" || fail "输出缺“$1”: $(cat "$T/o")"; }
+hasnt() { ! grep -q -- "$1" "$T/o" || fail "输出不该有“$1”: $(cat "$T/o")"; }
 is() { [[ $(get "$1") == "$2" ]] || fail "$1 应是 $2，实际 $(get "$1")"; }
 last() { tail -n 1 <(grep '"type":"spawn"' "$CREW_DIR/log.jsonl"); }
 
-# 1. 缺类型、错类型：列出全部类型和一条能照抄的命令
-card A
-no '没写 --kind' spawn A claude --gpu 1
-for k in talk design idea edit long debug review search chore write proto; do has "^  $k  *"; done
-cmd=$(sed -n 's/^  crew \(spawn A .*\)$/\1/p' "$T/o"); [[ $cmd == *'--gpu 1'* ]] || fail "照抄的命令应带上原来的选项: $cmd"
-no '没有 coding 这个类型' spawn A claude --kind coding
-# shellcheck disable=SC2086
-ok $cmd; is A.pick.kind '"edit"'
+# 1. 不写类型就能派：Codex 补固定的型号和档位，别的平台用它自己的默认；写了型号档位照写的来
+card A; ok spawn A claude; is A.pick null; is A.model null; is A.effort null; has '型号  Claude'; hasnt '类型  '
+card A2; ok spawn A2 codex --readonly; is A2.pick null; is A2.model '"gpt-6.3-astra"'; is A2.effort '"max"'; has '补上了 --model gpt-6.3-astra --effort max'
+card A3; ok spawn A3 claude --model opus --effort high --why '用户点名' --readonly; is A3.model '"opus"'; is A3.effort '"high"'; has '理由：用户点名'; hasnt 补上了
+last | grep -q '"why":"用户点名"' || fail "理由应记进日志: $(last)"
+# 写错类型还是要拦，并列出全部类型
+card A4; no '没有 coding 这个类型' spawn A4 claude --kind coding
+for k in talk design idea edit long debug review search chore write proto; do has "^  $k  *"; done; has '可以不写 --kind'
 
-# 2. 按默认补齐，并说明补了什么
+# 2. 写了类型：按默认补齐，并说明补了什么
 card B; ok spawn B claude --kind edit --readonly
 has '补上了 --model sonnet --effort medium'
 is B.model '"sonnet"'; is B.effort '"medium"'; is B.pick.off false
 card B2; ok spawn B2 agy --kind idea --readonly; is B2.model '"gemini-4-carbon-high"'; is B2.effort null
-card B3; ok spawn B3 claude --kind edit --model sonnet --effort medium --readonly; ! grep -q 补上了 "$T/o" || fail "都写了就没有要补的"
+card B3; ok spawn B3 claude --kind edit --model sonnet --effort medium --readonly; hasnt 补上了
 
-# 3. 偏离默认：没理由拒绝，有理由照派并记下来
-card C
-no 'edit 的默认是 Claude sonnet/medium' spawn C codex --kind edit
-has 'crew spawn C claude --kind edit$'
-placeholder=$(sed -n 's/.*--why "\(.*\)".*/\1/p' "$T/o" | head -n 1); [[ -n $placeholder ]] || fail "应给出带 --why 的写法"
-no 'edit 的默认是' spawn C claude --kind edit --effort high
-no '--why' spawn C codex --kind edit --why ' '
-no '--why' spawn C codex --kind edit --why --readonly
-no '--why' spawn C codex --kind edit --why "$placeholder"
+# 3. 和默认不同：照派，只提醒；写了理由就一起记
+card C0; ok spawn C0 codex --kind edit --readonly; has '和 edit 的默认 Claude sonnet/medium 不同'; is C0.pick.off true; is C0.pick.why null
+card C; no '--why' spawn C codex --kind edit --why ' '
+no '--why' spawn C codex --kind edit --why --readonly       # 漏了值，不能把后面的选项当理由
 ok spawn C codex --kind edit --why '要逐项
 查全' --readonly
-has '偏离默认 Claude sonnet/medium'; has '要逐项 查全'
+has '和 edit 的默认 Claude sonnet/medium 不同：要逐项 查全'
 is C.model '"gpt-6.3-astra"'; is C.effort '"max"'; is C.pick.off true; is C.pick.why '"要逐项 查全"'; is C.pick.default '{"agent":"claude","model":"sonnet","effort":"medium"}'
 last | grep -q '"kind":"edit".*"model":"gpt-6.3-astra","effort":"max","default":{"agent":"claude","model":"sonnet","effort":"medium"},"off":true,"why":"要逐项 查全"' || fail "日志应有类型、实际、默认和理由: $(last)"
-ok status; grep '^B ' "$T/o" | grep -q ' edit ' || fail "status 应有类型"; grep '^B ' "$T/o" | grep -q 偏离 && fail "没偏离不标"
-grep '^C ' "$T/o" | grep -q 'edit（偏离）' || fail "status 应标出偏离"; has '偏离默认 Claude sonnet/medium：要逐项 查全'
+ok status; grep '^B ' "$T/o" | grep -q ' edit ' || fail "status 应有类型"; hasnt '的默认'
+ok status C; has '和 edit 的默认 Claude sonnet/medium 不同：要逐项 查全'
 
-# 4. 审查换平台：从任务号认，认不出用 --of，没有被审任务写理由
-card B-rev; no 'review 的默认是 Codex max' spawn B-rev claude --kind review --readonly
-ok spawn B-rev codex --kind review --readonly; is B-rev.pick.of '"B"'; is B-rev.effort '"max"'
-card C-rev; no 'review 的默认是 Claude opus/high' spawn C-rev codex --kind review --readonly
-ok spawn C-rev claude --kind review --readonly; is C-rev.model '"opus"'
-card R1; no '--of' spawn R1 codex --kind review --readonly
-no '没有任务 没有这个' spawn R1 codex --kind review --of 没有这个 --readonly
-no '只有 review' spawn R1 claude --kind edit --of B --readonly
-ok spawn R1 codex --kind review --of B --readonly; is R1.pick.of '"B"'
-card R2; ok spawn R2 codex --kind review --why 审一份外来文档 --readonly; is R2.pick.default null; is R2.pick.off false
-
-# 负责人的 L-rev 审的是下级，不是它自己：要写 --of
+# 4. 审查：从任务号认被审的任务，认不出可以用 --of；同一个平台审自己只提醒
+card B-rev; ok spawn B-rev codex --kind review --readonly; is B-rev.pick.of '"B"'; is B-rev.effort '"max"'; hasnt 提醒
+card B3-rev; ok spawn B3-rev claude --readonly; is B3-rev.pick null; has '提醒：B3 也是 claude 做的'
+card C-rev; ok spawn C-rev claude --kind review --readonly; is C-rev.model '"opus"'
+card C0-rev; ok spawn C0-rev codex --kind review --readonly; has '提醒：C0 也是 codex 做的'
+card R1; no '没有任务 没有这个' spawn R1 codex --kind review --of 没有这个 --readonly
+no '只和 --kind review 一起写' spawn R1 claude --kind edit --of B --readonly
+ok spawn R1 codex --of B --readonly; is R1.pick.of '"B"'; is R1.pick.kind '"review"'          # 写了 --of 就是审查
+card R2; ok spawn R2 codex --kind review --readonly; is R2.pick.default null; is R2.pick.off false; is R2.pick.of null
+# 负责人的 L-rev 审的是下级，不是它自己：不从编号猜
 card L; ok spawn L claude --kind talk --lead --readonly; is L.effort '"high"'
 export CREW_TASK=L; card L-1; ok spawn L-1 codex --kind debug --readonly; card L-rev; card L-1-rev
-no '认不出 L-rev 审的是哪个任务' spawn L-rev claude --kind review --readonly
-ok spawn L-rev claude --kind review --of L-1 --readonly; ok spawn L-1-rev claude --kind review --readonly; is L-1-rev.pick.of '"L-1"'
+ok spawn L-rev claude --kind review --readonly; is L-rev.pick.of null; hasnt 提醒
+ok spawn L-1-rev claude --kind review --readonly; is L-1-rev.pick.of '"L-1"'
 unset CREW_TASK
 
-# 5. 守门者用固定类型，不用另写
-research off; card G; ok spawn G codex --readonly --judge; is G.pick.kind '"review"'; is G.effort '"max"'
+# 5. 守门者用固定类型，不能换成别的
+research off; card G; no '守门者固定是 review' spawn G codex --readonly --judge --kind edit
+ok spawn G codex --readonly --judge; is G.pick.kind '"review"'; is G.effort '"max"'
 
-# 6. 已有任务不加新要求：接续沿用上次的选择；打回、重写开工包照常
+# 6. 接续沿用上次的选择；换平台就重新补；打回、重写开工包照常
 ok reopen C 再查一处; ok rebrief C; is C.pick.kind '"edit"'
-ok close C; ok spawn C codex --readonly; is C.effort '"max"'; is C.pick.why '"要逐项 查全"'; is C.starts 2
-ok close C; ok spawn C claude --readonly; is C.model '"sonnet"'; is C.pick.off false
-ok close C; ok spawn C codex --readonly; is C.pick.off true; is C.pick.why null; has '没写理由'
+ok close C; ok spawn C codex --readonly; is C.effort '"max"'; is C.pick.why '"要逐项 查全"'; is C.starts 2; has 沿用上次的选择
+ok close C; ok spawn C claude --readonly; is C.model '"sonnet"'; is C.pick.off false; is C.pick.why null
+ok close A3; ok spawn A3 claude --readonly; is A3.model '"opus"'; is A3.effort '"high"'; is A3.pick null
 # 旧 crew.json 没有这些字段
 ok close B
 node -e 'const f=process.argv[1],s=require(f); for (const t of Object.values(s.tasks)) { delete t.pick; } Object.assign(s.tasks.B,{model:null,effort:null}); require("fs").writeFileSync(f, JSON.stringify(s))' "$CREW_DIR/crew.json"
-ok status; grep '^C ' "$T/o" | grep -q 偏离 && fail "旧任务不标"
-ok reopen C 旧任务; ok rebrief C; ok rotate C; ok rotate C --cancel R1
-ok spawn B claude --readonly; is B.model null; is B.pick null; ! grep -q '^  类型' "$T/o" || fail "旧任务接续不多话"
+ok status; ok status C; hasnt '的默认'; ok reopen C 旧任务; ok rebrief C; ok rotate C; ok rotate C --cancel R1
+ok spawn B claude --readonly; is B.model null; is B.pick null
 ok close B; ok spawn B claude --readonly --kind edit; is B.model '"sonnet"'
-# 7. 报错里给的命令照抄就能跑：交给 shell 真的执行一次，参数里有空格和引号也不走样
-# copy <第几条> [把占位理由换成什么]：取上一条报错里的命令，原样交给 bash
-copy() {
-  local cmd; cmd=$(grep '^  crew spawn ' "$T/o" | sed -n "$1p" | sed 's/^  crew //'); [[ -n $cmd ]] || fail "没有第 $1 条命令: $(cat "$T/o")"
-  [[ -z ${2:-} ]] || cmd=${cmd/"$placeholder"/$2}
-  bash -c "\"\$CREW_UNDER_TEST\" $cmd" > "$T/o" 2>&1 || fail "照抄跑不通: crew $cmd: $(cat "$T/o")"; show "$cmd"
-}
-export CREW_UNDER_TEST=$CREW
-odd="$T/有 空格 it's \"x\" \$HOME"; mkdir "$odd"; oddjson=$(node -p 'JSON.stringify(process.argv[1])' "$odd")
-card Q1; no '没写 --kind' spawn Q1 claude --dir "$odd"; copy 1; is Q1.workdir "$oddjson"; is Q1.pick.kind '"edit"'
-card Q2; no 'edit 的默认是' spawn Q2 codex --kind edit --dir "$odd"; copy 1; is Q2.workdir "$oddjson"; is Q2.agent '"claude"'
-card Q3; no 'edit 的默认是' spawn Q3 codex --kind edit --model "my 'odd' model" --dir "$odd"; copy 2 '要 两遍'
-is Q3.workdir "$oddjson"; is Q3.model "\"my 'odd' model\""; is Q3.effort '"max"'; is Q3.pick.why '"要 两遍"'
 
-# 8. 漏写类型但写了 --of：按审查建议，平台看被审的任务，--of 不丢
-card V1; no '没写 --kind' spawn V1 codex --of Q1 --readonly; has 'crew spawn V1 codex --kind review --of Q1 --readonly$'; copy 1; is V1.pick.of '"Q1"'; is V1.pick.off false
-card V2; no '没有 coding 这个类型' spawn V2 codex --kind coding --of Q3 --readonly; has 'crew spawn V2 claude --kind review --of Q3 --readonly$'; copy 1; is V2.model '"opus"'
-card V3; no '没有任务 没有这个' spawn V3 codex --of 没有这个 --readonly; ! grep -q 照抄 "$T/o" || fail "被审任务不存在时不该给命令"
-
-# 9. 守门者固定算 review，不能换成别的类型
-ok close G; card G2
-no '守门者固定是 review' spawn G2 codex --readonly --judge --kind edit --why 试试
-no '守门者固定是 review' spawn G2 codex --readonly --judge --kind coding
-ok spawn G2 codex --readonly --judge --kind review; is G2.pick.kind '"review"'
-
-# 10. 讨论组：Codex 成员没写的型号和档位补成表里的，明写的照写，别的平台不动
-topic() { "$CREW" new "$1" 议题 --discuss >/dev/null; sed -i 's/^## \(议题\|主线对应\|要产出\)$/&\nx/' "$CREW_DIR/tasks/$1.md"; }
+# 7. 讨论组：Codex 成员没写的型号和档位补成表里的，明写的照写，别的平台不动
+topic() { "$CREW" new "$1" 议题 --discuss >/dev/null; fill_topic "$1"; }
 topic D1; ok discuss D1 --members codex,claude,agy
 has '补上了 gpt-6.3-astra/max'; is D1-A.model '"gpt-6.3-astra"'; is D1-A.effort '"max"'
 is D1-B.model null; is D1-B.effort null; is D1-C.model null; is D1-C.effort null
 grep '"type":"discuss"' "$CREW_DIR/log.jsonl" | grep -q 'D1-A=codex gpt-6.3-astra/max' || fail "日志应记实际的型号和档位"
 topic D2; ok discuss D2 --members codex/high,codex:别的型号,codex:gpt-6.3-astra/ultra
 has '补上了 gpt-6.3-astra；'; has '补上了 max；'; is D2-A.model '"gpt-6.3-astra"'; is D2-A.effort '"high"'; is D2-B.model '"别的型号"'; is D2-B.effort '"max"'; is D2-C.effort '"ultra"'
-topic D3; ok discuss D3 --members codex:gpt-6.3-astra/max,claude:opus/high; ! grep -q 补上了 "$T/o" || fail "都写了就没有要补的"
+topic D3; ok discuss D3 --members codex:gpt-6.3-astra/max,claude:opus/high; hasnt 补上了
+
+# 8. --clean：工作目录在项目和协作目录之外的新空目录；开工包只有任务卡、必读、技能、禁止事项和交付
+sed -i 's/^## 用户硬约束.*/&\n- 只有项目页知道的约束/' "$CREW_DIR/PROJECT.md"; echo 材料 > "$T/given.txt"
+card N; sed -i "s|^## 必读（可选）\$|&\n$T/given.txt|" "$CREW_DIR/tasks/N.md"
+no '--readonly' spawn N claude --clean --readonly; no '--lead' spawn N claude --clean --lead
+no '不能用 --clean' spawn N claude --clean --judge
+ok spawn N claude --clean; has '不是文件系统隔离'; has '要守的写进任务卡'; is N.clean true; is N.mode '"clean"'; is N.branch null
+w=$(get N.workdir | tr -d '"'); [[ $w == "$XDG_CACHE_HOME"/crew/clean/*-N && -d $w && -z $(ls -A "$w") ]] || fail "应是项目外的空目录: $w"
+b=$CREW_DIR/tasks/N.brief.md
+grep -q 只有项目页知道的约束 "$b" && fail "没给它看的约束不该进开工包"; grep -q PROJECT.md "$b" && fail "不该让它读项目页"; grep -q DECISIONS.md "$b" && fail "不该给它账本"
+for x in "tasks/N.md" "$T/given.txt" '只用下面“材料”里列的' '列出你实际读过的材料' '不 push' "$w" "results/N.md"; do grep -qF -- "$x" "$b" || fail "开工包缺 $x: $(cat "$b")"; done
+ok status; echo 新内容 >> "$CREW_DIR/PROJECT.md"; sed -i 's/^## 目标$/&\n改过的目标/' "$CREW_DIR/PROJECT.md"; ok status N; hasnt 开工后改过   # 没给它看项目页，改了与它无关
+echo 补一句 >> "$CREW_DIR/tasks/N.md"; ok status N; has 开工后改过
+fill_report N 独立结论; CREW_TASK=N ok done; ok reopen N 补一处; grep -q PROJECT.md "$b" && fail "打回重写的开工包还是只给材料"; fill_report N 独立结论; CREW_TASK=N ok done; ok close N
+echo 草稿 > "$w/a.txt"; ok spawn N claude; is N.clean true; is N.workdir "\"$w\""; [[ -s $w/a.txt ]] || fail "接续应保留草稿"
+ok rotate N; ok rotate N --cancel R2
+card N2; mkdir -p "${w%-N}-N2"; echo x > "${w%-N}-N2/old"; no '不是空目录' spawn N2 claude --clean
+ok spawn N2 claude --clean --dir "$T/repo"; is N2.workdir "\"$T/repo\""   # 自己放好材料的目录
+ok close C; "$CREW" spawn C claude --clean > "$T/o" 2>&1 && fail "普通任务不能改成 clean"; has '已经按普通方式做过'; [[ $(get C.state) == '"closed"' ]] || fail "拒绝后 C 应仍是已关闭"
 echo "kinds: 全部通过"

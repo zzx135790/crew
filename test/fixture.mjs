@@ -13,7 +13,7 @@ export const dir = path.join(tmp, 'data');
 const repo = path.join(tmp, 'repo');
 const home = path.join(tmp, 'home');
 export const env = {
-  ...process.env, HOME: home, XDG_CONFIG_HOME: path.join(home, '.config'), CLAUDE_CONFIG_DIR: path.join(home, '.claude'),
+  ...process.env, HOME: home, XDG_CONFIG_HOME: path.join(home, '.config'), XDG_CACHE_HOME: path.join(home, '.cache'), CLAUDE_CONFIG_DIR: path.join(home, '.claude'),
   CODEX_HOME: path.join(home, '.codex'), TMUX_TMPDIR: tmp, CREW_TEST_CLI: '1',
 };
 for (const k of ['XDG_CONFIG_HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME']) fs.mkdirSync(env[k], { recursive: true });
@@ -33,9 +33,9 @@ export const events = () => text('log.jsonl').trim().split('\n').map((l) => JSON
 export const crew = (task, ...args) => run(bin, args, { CREW_DIR: dir, ...(task ? { CREW_TASK: task } : {}) });
 export const as = (id, ...args) => run(bin, args, { CREW_DIR: dir, CREW_TASK: id, CREW_INSTANCE: state().tasks[id].instance });
 
-// 模板里的必填小节
-export const CARD = ['目标', '方向', '主线对应', '只做', '不做', '完成标准', '停下来问'];
-export const REPORT = ['结论', '覆盖与未覆盖', '改动位置', '证据', '决定归属', '自查'];
+// 模板里要填的小节。后半段是旧版模板的，升级演练用旧版建卡时要填
+export const CARD = ['目标', '方向', '范围与边界', '完成标准', '主线对应', '只做', '不做', '停下来问'];
+export const REPORT = ['结论', '证据与产物', '未完成项', '覆盖与未覆盖', '改动位置', '证据', '决定归属', '自查'];
 export const fill = (file, keys) => fs.writeFileSync(path.join(dir, file), text(file).replace(/^## (.+)$/gm,
   (line, heading) => (keys.includes(heading) ? `${line}\n${heading === '方向' ? '不涉及' : '测试'}` : line)));
 

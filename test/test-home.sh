@@ -5,6 +5,7 @@ TEST_HOME=$(mktemp -d /tmp/crew-home.XXXXXX)
 export TEST_HOME
 export HOME=$TEST_HOME
 export XDG_CONFIG_HOME=$TEST_HOME/.config
+export XDG_CACHE_HOME=$TEST_HOME/.cache
 export CLAUDE_CONFIG_DIR=$TEST_HOME/.claude
 export CODEX_HOME=$TEST_HOME/.codex
 mkdir -p "$XDG_CONFIG_HOME" "$CLAUDE_CONFIG_DIR" "$CODEX_HOME"

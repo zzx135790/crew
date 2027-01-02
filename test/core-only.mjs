@@ -34,7 +34,7 @@ await withProject(async (pane) => {
   coord('spawn', 'T1', 'claude', '--kind', 'edit'); assert.equal(phase('T1'), 'running');
   coord('new', 'T2', '带一条路线'); fill('tasks/T2.md', CARD); fs.appendFileSync(path.join(dir, 'PROJECT.md'), '\n## 路线 T2：测试\n测试\n'); coord('spawn', 'T2', 'claude', '--kind', 'talk', '--lead', '--readonly');
   task('T2', 'new', 'T2-1', '下级'); fill('tasks/T2-1.md', CARD); task('T2', 'spawn', 'T2-1', 'claude', '--kind', 'search', '--readonly'); report('T2-1'); task('T2-1', 'done'); task('T2', 'close', 'T2-1'); assert.equal(phase('T2-1'), 'completed');
-  coord('new', 'D1', '怎么选', '--discuss'); fill('tasks/D1.md', ['议题', '主线对应', '要产出']); coord('discuss', 'D1', '--members', 'claude,codex'); assert.equal(state().discussions.D1.phase, 'discuss');
+  coord('new', 'D1', '怎么选', '--discuss'); fill('tasks/D1.md', ['议题', '要产出']); coord('discuss', 'D1', '--members', 'claude,codex'); assert.equal(state().discussions.D1.phase, 'discuss');
 
   // 3. 到处都没有研究扩展的说法
   for (const f of ['PROJECT.md', 'tasks/T1.md', 'tasks/T1.brief.md', 'tasks/T2.brief.md', 'tasks/D1.md', 'tasks/D1-A.brief.md', 'results/T1.md']) plain(f, text(f));

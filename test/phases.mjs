@@ -85,14 +85,14 @@ await withProject(async () => {
   assert.ok(events().some((e) => e.type === 'queued' && e.to === 'L1' && /L1-2 前置已齐/.test(e.text)), '负责人应收到通知');
 
   // 8. 讨论也能当前置
-  crew(null, 'new', 'D1', '用哪种头', '--discuss'); fill('tasks/D1.md', ['议题', '主线对应', '要产出']);
+  crew(null, 'new', 'D1', '用哪种头', '--discuss'); fill('tasks/D1.md', ['议题', '要产出']);
   crew(null, 'discuss', 'D1', '--members', 'claude,agy'); make('T6', '--needs', 'D1'); assert.equal(phase('T6'), 'waiting');
   no(/前置写讨论编号 D1/, () => crew(null, 'relate', 'T6', 'add', 'needs', 'D1-A'));
   no(/还没交总结，不能记为已完成/, () => crew(null, 'close', 'D1', '--result', 'completed'));
   crew(null, 'close', 'D1'); assert.deepEqual([phase('D1'), phase('T6')], ['aborted', 'waiting']);
 
   // 9. 申请被驳回的讨论：等它的任务停在那里，说清楚怎么办，不放行
-  fill('tasks/L1.md', CARD); as('L1', 'new', 'L1-D1', '怎么选', '--discuss'); fill('tasks/L1-D1.md', ['议题', '主线对应', '要产出']);
+  fill('tasks/L1.md', CARD); as('L1', 'new', 'L1-D1', '怎么选', '--discuss'); fill('tasks/L1-D1.md', ['议题', '要产出']);
   no(/讨论/, () => as('L1', 'spawn', 'L1-D1', 'claude', '--kind', 'search', '--readonly'));
   as('L1', 'discuss', 'L1-D1', '--members', 'claude,agy'); as('L1', 'relate', 'L1-2', 'add', 'needs', 'L1-D1'); crew(null, 'discuss', 'L1-D1', '--reject', '不用讨论');
   assert.equal(phase('L1-2'), 'waiting'); no(/L1-D1 [^]*relate L1-2 remove needs L1-D1/, () => as('L1', 'spawn', 'L1-2', 'claude', '--kind', 'search', '--readonly'));

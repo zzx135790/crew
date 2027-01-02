@@ -76,7 +76,7 @@ Object.assign(CASES, {
   discuss: {
     prep() {
       crew(null, 'new', 'D1', '用哪种头', '--discuss');
-      fill('tasks/D1.md', ['议题', '主线对应', '要产出']);
+      fill('tasks/D1.md', ['议题', '要产出']);
     },
     run: [null, ['discuss', 'D1', '--members', 'claude,agy']],
     did: (s, L) => [!!s.discussions?.D1, !!s.tasks['D1-A'], !!s.tasks['D1-B'], L.some((e) => e.type === 'discuss')],

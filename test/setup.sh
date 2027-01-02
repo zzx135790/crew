@@ -41,11 +41,11 @@ research() {
 # fill_project [硬约束]
 fill_project() { sed -i "s/^## 用户硬约束与已否定方案\$/&\n${1:-无}/; s/^## 已作废，不要作为依据\$/&\n无/" "$CREW_DIR/PROJECT.md"; }
 # fill_card <ID> [内容]：方向填“不涉及”；要挂方向的再用 fill_way <ID> <方向> <猜测>
-fill_card() { sed -i "s/^## \(目标\|主线对应\|只做\|不做\|完成标准\|停下来问\)\$/&\n${2:-x}/; s/^## 方向\$/&\n不涉及/" "$CREW_DIR/tasks/$1.md"; }
+fill_card() { sed -i "s/^## \(目标\|范围与边界\|完成标准\)\$/&\n${2:-x}/; s/^## 方向\$/&\n不涉及/" "$CREW_DIR/tasks/$1.md"; }
 fill_way() { sed -i "/^不涉及\$/d; s/^- 方向：\$/&$2/; s/^- 猜测：\$/&$3/; s/^- 结果一：\$/&有 → 做甲/; s/^- 结果二：\$/&没有 → 做乙/" "$CREW_DIR/tasks/$1.md"; }
 # fill_topic <ID> [议题]：讨论题
-fill_topic() { sed -i "s/^## 议题\$/&\n${2:-x}/; s/^## \(主线对应\|要产出\)\$/&\nx/" "$CREW_DIR/tasks/$1.md"; }
-fill_report() { sed -i "s/^## \(结论\|覆盖与未覆盖\|改动位置\|证据\|决定归属\|自查\)\$/&\n$2/" "$CREW_DIR/results/$1.md"; }
+fill_topic() { sed -i "s/^## 议题\$/&\n${2:-x}/; s/^## 要产出\$/&\nx/" "$CREW_DIR/tasks/$1.md"; }
+fill_report() { sed -i "s/^## \(结论\|证据与产物\|未完成项\)\$/&\n$2/" "$CREW_DIR/results/$1.md"; }
 # fill_result <ID> [看到的是] [那个数]：报告里的“方向结果”
 fill_result() { sed -i "s/^- 看到的是：\$/&${2:-没答案}/; s/^- 那个数：\$/&${3:-没动}/" "$CREW_DIR/results/$1.md"; }
 # fill_page <方向> [猜测]

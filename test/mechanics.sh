@@ -10,7 +10,6 @@ if [[ $ONLY == --list ]]; then echo "$PARTS"; exit; fi
 grep -qxF -- "$ONLY" <<<"$PARTS" || { echo "没有这一段: ${ONLY:-（没写段名）}。段名有："$PARTS; exit 2; }
 part() { [[ $ONLY == "$1" ]]; }
 source "$(dirname "$0")/setup.sh"
-CREW=$PKG/test/with-kind.sh   # spawn 没写类型时补一个，其余原样交给 bin/crew
 setup --repo "$T/repo"
 # 这几段测研究扩展（连同强制的本轮卡）；其余各段都在没有扩展的项目里跑
 case $ONLY in question|levels|numbers|direction*|roles|rules|coord|coordgate) research ;; esac
@@ -81,7 +80,7 @@ card T2
 # 只读审查只提意见，原执行者处理小错，不重新交付。
 card T1-rev
 "$CREW" spawn T1-rev codex --readonly >/dev/null
-grep -q '独立审查任务只读原件.*不再派审' "$CREW_DIR/tasks/T1-rev.brief.md" || fail "审查任务不可递归派审"
+grep -q '这是审查任务：只读原件.*不再派审' "$CREW_DIR/tasks/T1-rev.brief.md" || fail "审查任务不可递归派审"
 fill_report T1-rev "必须先改无，小错一处"
 CREW_TASK=T1-rev "$CREW" done >/dev/null
 "$CREW" close T1-rev >/dev/null
@@ -450,7 +449,7 @@ if part subdiscuss; then
 [[ -e $CREW_DIR/tasks/T1.md ]] || { card T1; "$CREW" spawn T1 codex >/dev/null; }   # 单独跑这一段时，补一个“别人的任务”
 card T9
 "$CREW" spawn T9 claude --readonly >/dev/null
-grep -q "CREW_TASK=T9 crew discuss T9-D1" "$CREW_DIR/tasks/T9.brief.md" || fail "任务开工包应有讨论组一节"
+grep -q '可以申请只读讨论组，先读 .*references/discuss.md' "$CREW_DIR/tasks/T9.brief.md" || fail "任务开工包应指向讨论组说明"
 DOC=$(grep -o '/[^ ]*references/discuss\.md' "$CREW_DIR/tasks/T9.brief.md" | head -1)
 [[ -f $DOC ]] || fail "开工包应给出讨论组说明的路径: $DOC"
 grep -q -- '--more' "$DOC" || fail "讨论组详细步骤应在 references/discuss.md"
@@ -513,11 +512,11 @@ card T6
 card T5
 "$CREW" spawn T5 claude --readonly >/dev/null
 grep -q '你的上级是协调会话（coord）' "$CREW_DIR/tasks/T5.brief.md" || fail "开工包应写明上级"
-grep -q '^## 8\.' "$CREW_DIR/tasks/T5.brief.md" && fail "普通任务开工包不应有负责人一节"
+grep -q '^## 7\.' "$CREW_DIR/tasks/T5.brief.md" && fail "普通任务开工包不应有负责人一节"
 out=$(CREW_TASK=T5 "$CREW" new T5-1 子任务 2>&1) && fail "普通任务不能派下级"
 out=$(CREW_TASK=T5 "$CREW" lead T6 2>&1) && fail "只有协调会话能设负责人"
 "$CREW" lead T5 | grep -q 'T5 现在是路线负责人，已重写开工包' || fail "设负责人"
-grep -q '^## 8\. 你是路线 T5 的负责人' "$CREW_DIR/tasks/T5.brief.md" || fail "负责人开工包应有第 8 节"
+grep -q '^## 7\. 你是路线 T5 的负责人' "$CREW_DIR/tasks/T5.brief.md" || fail "负责人开工包应有第 7 节"
 doc=$(grep -o '卡的“必读”写 [^，]*research-idea/SKILL.md' "$CREW_DIR/tasks/T5.brief.md" | sed 's/.*写 //'); [ -f "$doc" ] || fail "负责人开工包应写明想法流程的路径: $doc"
 grep -q '先问守门者，它定了再动' "$CREW_DIR/tasks/T5.brief.md" || fail "负责人开工包应写想法上的事问谁"
 for pass in lead rebrief; do
@@ -615,7 +614,7 @@ grep -q '"to":"T5".*T5-1 交付\]' "$(logx)" || fail "交付应发给负责人"
 grep '"to":"coord"' "$(logx)" | grep -q 'T5-1 交付' && fail "交付不应发给协调会话"
 out=$(CREW_TASK=T6 "$CREW" close T5-1 2>&1) && fail "别的任务不能关"
 CREW_TASK=T5 "$CREW" close T5-1 >/dev/null || fail "负责人关下级"
-grep -q '^- .* \*\*T5-1\*\*（路线 T5）：用户说「同意， 下载吧」｜主线：x｜证据：用户说' "$CREW_DIR/results/INDEX.md" || fail "close 应记进 INDEX.md"
+grep -q '^- .* \*\*T5-1\*\*（路线 T5）：用户说「同意， 下载吧」｜目标：x｜证据：用户说' "$CREW_DIR/results/INDEX.md" || fail "close 应记进 INDEX.md"
 out=$(CREW_TASK=T5 "$CREW" close T5-1 2>&1) && fail "已关闭的不能再关"
 [[ $(grep -c 'T5-1\*\*' "$CREW_DIR/results/INDEX.md") -eq 1 ]] || fail "INDEX 不应重复记"
 # 撤销负责人：下级转给协调会话
@@ -627,7 +626,7 @@ grep -q '下级 T5-2 转给你了' <<<"$out" || fail "撤销时只列运行中�
 grep -q '"to":"T5-2".*上级变更\] T5 不再是路线负责人' "$(logx)" || fail "应通知下级换上级"
 CREW_TASK=T5-2 "$CREW" send up 回执2 >/dev/null
 grep -q '"to":"coord".*T5-2→coord\] 回执2' "$(logx)" || fail "撤销后 send up 应发给协调会话"
-grep -q '^## 8\.' "$CREW_DIR/tasks/T5.brief.md" && fail "撤销后开工包不应有第 8 节"
+grep -q '^## 7\.' "$CREW_DIR/tasks/T5.brief.md" && fail "撤销后开工包不应有第 7 节"
 grep -q '你的上级是协调会话（coord）' "$CREW_DIR/tasks/T5-2.brief.md" || fail "撤销后下级开工包应按新上级重写"
 "$CREW" status | grep '^T5-2 ' | grep -q '开工后改过' && fail "撤销后下级依据应刷新"
 # 关闭负责人：等它批的申请转给协调会话，下级被告知；负责人派 GPU 要有授权
@@ -704,7 +703,7 @@ grep -q '引号' <<<"$out" || fail "应提示用引号: $out"
 "$CREW" decide "同意：最多 15 小时。" --for "$Qf" >/dev/null || fail "同意句原样说一遍算同意"
 # 编号：卡里写 U?，记账时填上；spawn 只自动带为这张卡记的那条
 card T30
-sed -i 's/^## 主线对应$/&\n依据 U?（背景见 '$BG'）/' "$CREW_DIR/tasks/T30.md"
+sed -i 's/^## 目标$/&\n依据 U?（背景见 '$BG'）/' "$CREW_DIR/tasks/T30.md"
 out=$("$CREW" spawn T30 claude --readonly 2>&1) && fail "卡里还有 U? 不能派"
 grep -q -- '--card T30' <<<"$out" || fail "应提示用 --card 填: $out"
 out=$(CREW_TASK=T35 "$CREW" decide 可以 --scope 甲 --card T30 2>&1) && fail "负责人不能填别人的卡"
@@ -722,7 +721,7 @@ grep -q "授权  $U（为这张卡记的，coord 记）：T30 下载乙" <<<"$ou
 grep -q "$U「可以，去下吧」（范围：T30 下载乙）" "$CREW_DIR/tasks/T30.brief.md" || fail "开工包应自动带上为这张卡记的授权"
 grep -q "$BG「" "$CREW_DIR/tasks/T30.brief.md" && fail "卡里引用的其他编号不能当授权"
 [[ $(dec "tasks.T30.allow") == "\"$U\"" ]] || fail "只应带为这张卡记的那条"
-sed -i 's/^## 主线对应$/&\n见 U998/' "$CREW_DIR/tasks/T31.md"
+sed -i 's/^## 目标$/&\n见 U998/' "$CREW_DIR/tasks/T31.md"
 out=$("$CREW" spawn T31 claude --readonly 2>&1) && fail "卡里写了账本没有的编号应拒绝"
 grep -q 'U998' <<<"$out" || fail "应指出是哪个编号: $out"
 sed -i 's/^见 U998$/见 '$BG'/' "$CREW_DIR/tasks/T31.md"

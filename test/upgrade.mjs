@@ -22,6 +22,9 @@ const start = (v, id, ...more) => v.coord('spawn', id, 'claude', '--kind', 'sear
 const no = (re, fn) => assert.throws(fn, (e) => { assert.match(e.stderr + e.stdout, re); return true; });
 const phases = () => Object.fromEntries(JSON.parse(now.coord('status', '--all', '--json')).tasks.map((t) => [t.id, t.phase]));
 
+// 当前版本的卡和报告小节少了。退回旧版时它会列出还缺哪几节，照着补上就能接着做
+const patch = (file, keys) => { const f = path.join(dir, file); const s = fs.readFileSync(f, 'utf8'); fs.appendFileSync(f, keys.filter((k) => !s.includes(`\n## ${k}\n`)).map((k) => `\n## ${k}\n${k === '方向' ? '不涉及' : '测试'}\n`).join('')); };
+
 // fixture 用当前版本建的，换成旧版建
 const rebuild = (pane, agent, vars) => {
   for (const f of ['crew.json', 'log.jsonl', 'PROJECT.md']) fs.rmSync(path.join(dir, f), { force: true });
@@ -46,13 +49,15 @@ await withProject(async (pane) => {
   fill('results/T3.md', REPORT); now.bare('T3', 'done'); now.coord('reopen', 'T3', '补一处');   // 旧开工包里的命令照样能用
   start(now, 'T1', '--allow', 'U2'); no(/实例编号已过期或缺失/, () => now.bare('T1', 'ask', '旧会话'));
   assert.deepEqual(phases(), { T1: 'running', T2: 'completed', T3: 'running', T4: 'running', T5: 'running' });
+  now.coord('new', 'T6', '新版建的卡'); fill('tasks/T6.md', CARD);
   assert.match(now.coord('log', '--check'), new RegExp(`其中 ${legacy} 条是旧版写的.*编号不断不重`)); assert.deepEqual(Object.keys(state().mail || {}), []);
 
   // 退回旧版：看状态、交付、发消息、记账、关闭都照常
   assert.match(was.coord('status'), /T5 .*running/); was.full('T3', 'done'); was.coord('close', 'T3'); was.coord('send', 'T5', '你好'); was.coord('decide', '又一条', '--scope', '测试');
+  no(/主线对应、只做、不做、停下来问/, () => start(was, 'T6')); patch('tasks/T6.md', CARD); start(was, 'T6');
 
   // 再换回来：旧版期间的改动都在，编号和账本仍对得上
-  assert.deepEqual(phases(), { T1: 'running', T2: 'completed', T3: 'unknown', T4: 'running', T5: 'running' });
+  assert.deepEqual(phases(), { T1: 'running', T2: 'completed', T3: 'unknown', T4: 'running', T5: 'running', T6: 'running' });
   assert.match(now.coord('log', '--check'), /编号不断不重/); assert.match(now.coord('decide', '--check'), /一致，共 3 条/);
 });
 
@@ -84,7 +89,7 @@ await withProject(async (pane) => {
   no(/--round/, () => cur('decide', '再记一条', '--scope', '没写对照')); assert.equal(state().method, undefined);   // 旧项目照旧强制，也没被悄悄登记
 
   // 退回旧版：裁决、方向、总表、本轮卡都接得上；再换回来
-  hand(was, 'E3'); old('close', 'E3'); assert.equal(state().directions.F1.tries.length, 3); was.full('Ideas', 'pending'); old('direction'); old('table'); old('round', '--answered', '甲能用', '--moved', '问1 知道了');
+  no(/覆盖与未覆盖、改动位置、证据、决定归属、自查/, () => hand(was, 'E3')); patch('results/E3.md', REPORT); was.full('E3', 'done'); old('close', 'E3'); assert.equal(state().directions.F1.tries.length, 3); was.full('Ideas', 'pending'); old('direction'); old('table'); old('round', '--answered', '甲能用', '--moved', '问1 知道了');
   assert.match(cur('status'), /必须轮换/); no(/必须轮换/, () => cur('new', 'E4', '到期了')); assert.match(now.coord('log', '--check'), /编号不断不重/); assert.match(now.coord('decide', '--check'), /一致，共 2 条/);
 });
 console.log(`upgrade ${ref}: 全部通过`);

@@ -99,7 +99,7 @@ if (only !== 'init') await withProject(async () => {
   edit((s) => { s.launching = { T6: { pid: '7:8:9@elsewhere', at: new Date().toISOString(), by: 'coord', tasks: {}, event: {} } }; }); no(/T6 正在启动（/, () => crew(null, 'close', 'T6', '--reason', 'x')); edit((s) => { delete s.launching; }); // 刚开始的不许放
 
   // 8. 关讨论断在关窗口之前：再关一次就把留下的窗口关掉
-  crew(null, 'new', 'D1', '用哪种', '--discuss'); fill('tasks/D1.md', ['议题', '主线对应', '要产出']); crew(null, 'discuss', 'D1', '--members', 'claude,agy'); const pp = ['D1-A', 'D1-B'].map((k) => state().tasks[k].pane);
+  crew(null, 'new', 'D1', '用哪种', '--discuss'); fill('tasks/D1.md', ['议题', '要产出']); crew(null, 'discuss', 'D1', '--members', 'claude,agy'); const pp = ['D1-A', 'D1-B'].map((k) => state().tasks[k].pane);
   crew(null, 'close', 'D1', '--keep-window'); assert.ok(pp.every(alive)); assert.match(crew(null, 'close', 'D1'), /早已关闭，已关掉留下的窗口：D1-A、D1-B/); assert.ok(!pp.some(alive)); no(/讨论 D1 已经关闭了/, () => crew(null, 'close', 'D1'));
 
   // 9. 换会话换到一半、状态还没写就断了：取消以后开工包还是原来那份

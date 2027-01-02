@@ -618,6 +618,7 @@ function cmdMainline() {
 // ---------- 接到 crew 上 ----------
 function spawn({ id, opt, who, parent, role }) {
   if (!opt.judge) return {};
+  if (opt.clean) die('守门者要看得到方向和以前的裁决，不能用 --clean');
   if (opt.kind !== undefined && opt.kind !== 'review') die(`守门者固定是 review，不能写成 ${opt.kind}，没有启动。去掉 --kind 重试`);
   if (who !== 'coord' || parent !== 'coord' || role || !opt.readonly || opt.dir || opt.gpu || opt.allow) die('守门者只能由协调会话用 --readonly 独立派出，不兼任负责人、不分 GPU 或特许');
   return { kind: 'review', noGrants: '守门者不带特许', fresh: true, entry: { judge: true }, view: (s) => ({ ...s, judge: id }),
@@ -626,7 +627,7 @@ function spawn({ id, opt, who, parent, role }) {
       if (now && now !== id) throw new Error(`已有守门者 ${now}`);
     } };
 }
-function spawnCard({ dir, st, id, prev, card, cardPath, role }) {
+function spawnCard({ dir, st, id, prev, card, cardPath, opt, role }) {
   const flag = hasTable(dir) ? experimentFlag(card) : false;
   const way = cardDirection(card);
   const oldCard = !!prev && !prev.way && way.state === 'absent'; // 有方向规则之前启动过的任务：接续时只提醒
@@ -634,7 +635,7 @@ function spawnCard({ dir, st, id, prev, card, cardPath, role }) {
   const bad = (s) => (oldCard ? '' : wayIssue(dir, s, id, way, marked));
   return {
     missing: flag === '' ? ['是不是实验'] : [],
-    issue: bad(st) || (flag === 'bad' ? '任务卡“是不是实验”一节以“是”或“不是”开头' : ''),
+    issue: bad(st) || (opt.clean && way.state === 'ok' && `挂在方向 ${way.dir} 上的任务要先读方向页，和 --clean 只给任务材料冲突。独立做的写“不涉及”，结果由你记回方向页；要挂方向就去掉 --clean`) || (flag === 'bad' ? '任务卡“是不是实验”一节以“是”或“不是”开头' : ''),
     way, rec: oldCard ? {} : { way: keepWay(way) },
     check(s) { const late = bad(s); if (late) throw new Error(`${late}（${cardPath}）`); },
     warn: (after, mode) => [
