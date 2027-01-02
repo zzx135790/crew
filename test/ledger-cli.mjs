@@ -2,11 +2,10 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { bin, dir, events, fill, run, state, text, withProject, crew, as, CARD } from './fixture.mjs';
+import { edit, bin, dir, events, fill, run, state, text, withProject, crew, as, CARD } from './fixture.mjs';
 
 const no = (re, fn) => assert.throws(fn, (e) => { assert.match(e.stderr + e.stdout, re); return true; });
 const same = (fn) => { const a = [text('crew.json'), text('DECISIONS.md')]; fn(); assert.deepEqual([text('crew.json'), text('DECISIONS.md')], a, '被拒绝的什么都不改'); };
-const edit = (fn) => { const s = state(); fn(s); fs.writeFileSync(path.join(dir, 'crew.json'), JSON.stringify(s, null, 2) + '\n'); };
 const book = (fn) => fs.writeFileSync(path.join(dir, 'DECISIONS.md'), fn(text('DECISIONS.md')));
 const make = (who, id) => { (who ? as(who, 'new', id, id) : crew(null, 'new', id, id)); fill(`tasks/${id}.md`, CARD); };
 const spawn = (who, id, ...more) => (who ? as(who, 'spawn', id, 'claude', '--kind', 'search', '--readonly', ...more) : crew(null, 'spawn', id, 'claude', '--kind', 'search', '--readonly', ...more));

@@ -1,5 +1,6 @@
 // 旧版建项目、跑到一半 → 当前版本接着用 → 退回旧版 → 再换回来。真实命令 + 独立 tmux（cat 代替 agent）。
 // 用法：node test/upgrade.mjs <旧版本提交>。要从 git 历史里取旧版，所以不在 npm test 里。
+// 中间还要把记录的存法换过去、换回来：换过去以后旧版不能动它，换回来旧版接着用。
 // 两个项目各走一遍：普通的；用过方向、守门者、实验总表和本轮卡的（这些现在由研究扩展提供，旧项目不用做任何事就该接着能用）。
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -20,6 +21,7 @@ const by = (cli) => ({
 const was = by(path.join(pkg, 'bin/crew')); const now = by(bin);
 const start = (v, id, ...more) => v.coord('spawn', id, 'claude', '--kind', 'search', '--readonly', ...more);
 const no = (re, fn) => assert.throws(fn, (e) => { assert.match(e.stderr + e.stdout, re); return true; });
+const disk = () => JSON.parse(fs.readFileSync(path.join(dir, 'crew.json'), 'utf8'));
 const phases = () => Object.fromEntries(JSON.parse(now.coord('status', '--all', '--json')).tasks.map((t) => [t.id, t.phase]));
 
 // 当前版本的卡和报告小节少了。退回旧版时它会列出还缺哪几节，照着补上就能接着做
@@ -59,6 +61,20 @@ await withProject(async (pane) => {
   // 再换回来：旧版期间的改动都在，编号和账本仍对得上
   assert.deepEqual(phases(), { T1: 'running', T2: 'completed', T3: 'unknown', T4: 'running', T5: 'running', T6: 'running' });
   assert.match(now.coord('log', '--check'), /编号不断不重/); assert.match(now.coord('decide', '--check'), /一致，共 3 条/);
+
+  // 旧项目一直是一整份，用多久都不会自己换。换成分开存以后，旧版每条命令都报错、一个字都不写；换回来，两边又都能用
+  assert.equal(disk().version, 1); const all = phases();
+  assert.match(now.coord('store', 'split'), /已分开存：任务 2/); assert.equal(disk().version, 2); assert.deepEqual(phases(), all);
+  now.coord('new', 'T7', '分开存以后建的'); fill('tasks/T7.md', CARD); start(now, 'T7'); now.coord('close', 'T6', '--result', 'aborted', '--reason', '不做了');
+  const snap = () => Object.fromEntries(fs.readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => path.join(e.parentPath || e.path, e.name)).map((f) => [f, fs.readFileSync(f, 'utf8')]));
+  const kept = snap();
+  for (const a of [['status'], ['status', 'T1'], ['pending'], ['spawn', 'T7', 'claude', '--kind', 'search', '--readonly'], ['close', 'T4'], ['close', 'T1', '--no-report'], ['reopen', 'T2', 'x'], ['send', 'T5', '喂'], ['decide', '好', '--scope', 'x'], ['rebrief', 'T5']]) {
+    assert.throws(() => was.coord(...a), undefined, `旧版 ${a.join(' ')} 应报错`); assert.deepEqual(snap(), kept, `旧版 ${a.join(' ')} 写了东西`);
+  }
+  for (const a of [['done'], ['ask', '问一句'], ['pending']]) { assert.throws(() => was.full('T5', ...a)); assert.deepEqual(snap(), kept, `旧版 ${a[0]} 写了东西`); }
+  assert.match(now.coord('store', 'join'), /已换回一整份/); assert.equal(disk().version, 1);
+  assert.deepEqual(phases(), { ...all, T6: 'aborted', T7: 'running' }); assert.match(was.coord('status'), /T7 .*running/); was.coord('send', 'T7', '旧版说的'); fill('results/T5.md', REPORT); patch('results/T5.md', REPORT); was.full('T5', 'done'); was.coord('close', 'T5');
+  assert.match(now.coord('log', '--check'), /编号不断不重/); now.coord('store', 'split'); assert.equal(phases().T5, 'unknown'); assert.doesNotMatch(now.coord('store'), /对不上/);
 });
 
 // 用过研究功能的旧项目

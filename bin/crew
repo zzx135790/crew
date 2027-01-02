@@ -12,7 +12,9 @@ import {
   sections, findSection, firstLine, cutSection,
 } from '../lib/text.mjs';
 import { CLEAR, coordPhases, coordReminder, nextId, openRotation, requireRotation, startsWork, buildCli, healthFor, healthLine, guardActor, instanceTag, guardTransition, prepareRotation, phases, rotationAt } from '../lib/lifecycle.mjs';
-import { commit, conflictDir, createState, logPath, procAlive, procToken, readState, recover, settled, statePath, touchLock, unfinished, withLock } from '../lib/store.mjs';
+import { backupStore, commit, conflictDir, createState, joinStore, logPath, procAlive, procToken, readState, recover, settled, splitStore, statePath, touchLock, unfinished, withLock } from '../lib/store.mjs';
+import { closedCount, coldCounts, coldFiles, coldTotal, whole } from '../lib/cold.mjs';
+import { carryOn, checkLedger, ledgerIssues } from '../lib/ledger-seen.mjs';
 import { compareLedger, grantIssue, grantText, headOf, isSelf, parseLedger, repairLedger, SELF_TAG, tailOf } from '../lib/ledger.mjs';
 import { checkMethod, located, methodAt, methodOf, NO_METHOD, part, RESEARCH, sameMethod, skillFile } from '../lib/method.mjs';
 import { loadExtension, movedIssue, NONE } from '../lib/extension.mjs';
@@ -140,6 +142,9 @@ const USAGE = `用法: crew <命令>
   log [<ID>] [--type 类型,…] [--after 编号] [--limit 条数] [--json | --export 新文件]
                                   历史事件，默认最后 30 条；--json 每行一条；--after 从某个编号往后取；--export 写成新文件，不覆盖
   log --check                     事件编号断没断、重没重、有没有读不出来的行
+  store [split|join|backup <新目录>]
+                                  记录怎么存、有多少。split：了结的搬出 crew.json 单独存，日常命令不随历史变慢（新项目默认就是）；
+                                  join：换回一整份，退回旧版 crew 之前必须先做；backup：整个协作目录复制一份，正好有人在写也是完整的
   method [<技能名或目录>|无] [--by U<n>]
                                   研究方法：由一个技能往任务卡、报告、开工包里加内容，也能加命令。默认没有；随 crew 一起发的是 ${RESEARCH}。
                                   已经有了再换、关掉，要写用户哪句话定的（约定见 references/method.md）
@@ -369,7 +374,6 @@ function checkGrants(dir, st, ids) {
   const off = [...new Set(badGrants(dir, st, ids).values())];
   if (off.length) throw new Error(`${off.join('；')}，先弄清哪边对再当授权用：crew decide --check`);
 }
-const ledgerIssues = (dir, st) => compareLedger(fs.existsSync(ledgerPath(dir)) ? read(ledgerPath(dir)) : '', st.decisions);
 // 这几条授权里，它自己或它依据的委托在账本里写得不一样的，或者账本里另有一条取代了它而 crew.json 不知道的
 function badGrants(dir, st, ids) {
   const find = (s) => {
@@ -417,7 +421,7 @@ function grantsFor(dir, st, { id, prev, spec, parent, cardPath }) {
       die(`${e.message}。${id} 上次带着它。这次${still.length ? `只带还有效的就 --allow ${still.join(',')}，` : ''}不带就 --allow ${NO_GRANT}，换成新的就 --allow 新编号；卡里写着它的地方也要改`);
     }
   }
-  const left = [...new Set([...last, ...pending, ...Object.keys(D).filter((u) => mine(u) && !D[u].no && onCard.has(u))])].filter((u) => !given.includes(u));
+  const left = [...new Set([...last, ...pending, ...[...onCard].filter((u) => mine(u) && !D[u].no)])].filter((u) => !given.includes(u));
   // 负责人给下级的，按说是自己带着的那几条，或者专门为它记的。别的也能给（账本里的话谁都能引），但说一声
   const own = idList(st.tasks[parent]?.allow);
   const strange = me() === 'coord' ? [] : given.filter((u) => !own.includes(u) && ![id, parent].includes(D[u].card) && D[u].by !== parent);
@@ -445,7 +449,14 @@ function unknownQuotes(dir, st, text) {
 
 // ---------- tmux 窗口 ----------
 
+let seenPanes = null;
+// 只看不动的总览用：一次问齐所有窗格，不为每个任务各起一个 tmux。要往窗口里动手的命令不用它，每次现问
+function glance() {
+  const r = spawnSync('tmux', ['list-panes', '-a', '-F', '#{pane_id} #{pane_dead}'], { encoding: 'utf8' });
+  seenPanes = new Map((r.status === 0 ? r.stdout : '').split('\n').map((l) => l.split(' ')));
+}
 function paneAlive(pane) {
+  if (seenPanes && /^%\d+$/.test(pane)) return seenPanes.get(pane) === '0';
   const r = spawnSync('tmux', ['display', '-p', '-t', pane, '#{pane_dead}'], { encoding: 'utf8' });
   return r.status === 0 && r.stdout.trim() === '0';
 }
@@ -727,7 +738,8 @@ function resumeStranded(dir) {
   const open = (k) => k === 'coord' || (!!st.tasks[k] && st.tasks[k].state !== 'closed');
   const to = new Set(Object.values(st.mail || {}).filter((m) => m.state !== 'uncertain' && late(Date.parse(m.since || m.at))).map((m) => m.to));
   const box = path.join(dir, 'outbox');
-  for (const x of fs.existsSync(box) ? fs.readdirSync(box, { withFileTypes: true }) : []) {
+  // 旧版留下的文件，换成分开存时已经全收进来了
+  for (const x of st.version !== 2 && fs.existsSync(box) ? fs.readdirSync(box, { withFileTypes: true }) : []) {
     if (x.isDirectory() && open(x.name) && oldMail(dir, x.name).some((f) => late(Number(f.split('-')[0]) || 0))) to.add(x.name);
   }
   for (const k of to) if (open(k) && canRetry(whyNot(dir, st, k))) startFlusher(dir, k);
@@ -856,7 +868,7 @@ function cmdInit(argv) {
     if (repo && !opt.base && spawnSync('git', ['-C', repo, 'rev-parse', '--verify', '--quiet', 'HEAD']).status !== 0)
       die(`${repo} 还没有任何提交，没法从它建 worktree。先提交一次再 init；或者用 --base <分支> 指定基线`);
     const base = opt.base || (repo ? git(repo, 'rev-parse', '--abbrev-ref', 'HEAD') : null);
-    const st = { version: 1, created: nowIso(), session, coord: { pane, agent, health: healthFor() }, repo, base, method: null, tasks: {}, asks: {}, ...(ledgers ? { ledgers } : {}) };
+    const st = { version: 2, created: nowIso(), session, coord: { pane, agent, health: healthFor() }, repo, base, method: null, tasks: {}, asks: {}, ...(ledgers ? { ledgers } : {}) };
     createState(dir, st);
     console.log(`已建立协作目录 ${dir}\ntmux 会话 ${session}，协调窗口 ${pane}（${agent}）${repo ? `\n代码仓库 ${repo}，worktree 基线 ${base}` : ''}`);
   }
@@ -927,7 +939,8 @@ function planned(dir, s, id) {
   if (!fs.existsSync(card)) throw new Error(`没有任务 ${id}：没有启动过，也没有任务卡 ${card}`);
   if (isDiscussCard(card)) throw new Error(`${id} 是还没开的讨论。先 crew discuss ${id} --members … 开起来（或提出申请），再登记别的关系；不开了就删掉 ${card}`);
   const title = (read(card).match(/^#\s*(.+)$/m)?.[1] || '').replace(new RegExp(`^${id}[：:\\s]*`), '').trim();
-  const lead = Object.keys(s.tasks).filter((x) => s.tasks[x].role === 'lead' && id.startsWith(`${x}-`)).sort((a, b) => b.length - a.length)[0];
+  const parts = id.split('-'); // 编号以哪个负责人的编号开头，取最长的；负责人可能已经关了
+  const lead = parts.slice(1).map((_, i) => parts.slice(0, -1 - i).join('-')).find((x) => s.tasks[x]?.role === 'lead');
   (s.plans ||= {})[id] = { title, card, parent: lead || 'coord', at: nowIso(), by: me() };
 }
 
@@ -1026,7 +1039,7 @@ function projectBasics(dir) {
   const hardKey = Object.keys(proj).find((k) => k.startsWith(HARD));
   const hard = proj[hardKey];
   const obsolete = findSection(proj, '已作废');
-  if (!hard || !obsolete) die(`${projPath} 的“用户硬约束与已否定方案”和“已作废”两节必须填写（没有就写“无”）`);
+  if (!hard || !obsolete) die(`${projPath} 的“用户硬约束与已否定方案”和“已作废”两节必须填写（没有就写“无”；写在注释里的不算）`);
   return { projPath, hard, hardKey };
 }
 
@@ -1090,7 +1103,7 @@ function register(s, tx, key, wins) {
   release(s, key);
   for (const [id, rec] of Object.entries(L.tasks)) {
     s.tasks[id] = { ...rec, ...wins[id] };
-    if (s.plans?.[id]) { delete s.plans[id]; if (!Object.keys(s.plans).length) delete s.plans; }
+    if (s.plans?.[id]) delete s.plans[id];
     if (s.cardAllow) delete s.cardAllow[id];
   }
   ext.registered(s, key, L);
@@ -1695,7 +1708,7 @@ function handoffBrief(dir, s, id, tx) {
   const left = idList(t.allow).filter(u => !valid.includes(u));
   if (left.length) r.withheld = [...new Set([...(r.withheld || []), ...left])];
   t.allow = valid.join(',') || null;
-  const recent = Object.entries(s.decisions || {}).slice(-3)
+  const recent = Object.entries(s.decisions || {}).sort(([a], [b]) => a.slice(1) - b.slice(1)).slice(-3)
     .map(([u, d]) => `${u} ${d.scope.replace(/\s+/g, ' ').slice(0, 80)}`).join('、');
   const handoff = {
     key: r.key, ids,
@@ -2229,16 +2242,17 @@ function cmdLead(argv) {
   }
   if (t.role !== 'lead') die(`${id} 不是路线负责人`);
   // 它自己讨论组的成员（parent 也是它）不转；关闭的下级照样改归属，但不再提
-  const kids = Object.entries(st.tasks).filter(([, x]) => x.parent === id && !x.group).map(([k]) => k);
+  const every = whole(st);
+  const kids = Object.entries(every.tasks).filter(([, x]) => x.parent === id && !x.group).map(([k]) => k);
   const liveKids = kids.filter((k) => st.tasks[k].state !== 'closed');
   const reqs = Object.entries(st.discussions || {}).filter(([, d]) => d.phase === 'requested' && d.approver === id).map(([g]) => g);
-  const plans = Object.keys(st.plans || {}).filter((k) => st.plans[k].parent === id);
+  const plans = Object.keys(every.plans || {}).filter((k) => every.plans[k].parent === id);
   const off = updateState(dir, (s, tx) => {
     const now = Object.keys(s.launching || {}).filter((k) => Object.values(s.launching[k].tasks).some((x) => x.parent === id && !x.group));
     if (now.length) throw new Error(`它的下级 ${now.join('、')} 正在启动，等启动完再撤`);
     delete s.tasks[id].role;
     for (const k of kids) s.tasks[k].parent = 'coord';
-    for (const p of Object.values(s.plans || {})) if (p.parent === id) p.parent = 'coord';
+    for (const k of new Set([...plans, ...Object.keys(s.plans || {})])) if (s.plans[k]?.parent === id) s.plans[k].parent = 'coord';   // 等锁的时候它可能又建了卡
     for (const g of reqs) s.discussions[g].approver = 'coord';
     const off = ext.leadOff(s, id);
     tx.log({ type: 'lead-off', id, kids, ...off.log });
@@ -2520,7 +2534,7 @@ function cmdClose(argv) {
     const mine = Object.entries(s.discussions || {});
     const groups = mine.filter(([, x]) => x.initiator === id && x.phase !== 'closed').map(([g]) => closeDiscussion(dir, s, tx, g, opt['keep-window']));
     let indexed = null; let indexErr = '';
-    try { indexed = t.group ? null : indexTask(dir, { ...s, tasks: { ...s.tasks, [id]: t } }, tx, id); } catch (e) { indexErr = e.message; }
+    try { indexed = t.group ? null : indexTask(dir, s, tx, id, t); } catch (e) { indexErr = e.message; }
     // 等它批的讨论申请转给它的上级，免得卡住
     const up = parentOf(s, id);
     const reqs = mine.filter(([, x]) => x.phase === 'requested' && x.approver === id).map(([g]) => g);
@@ -2555,8 +2569,8 @@ function appendIndex(dir, tx, line) {
   tx.append(f, `${line}\n`, '# 结论索引\n\n<!-- crew close 自动追加，一行一个任务或讨论：结论｜任务目标｜证据状态｜报告。 -->\n\n');
   return f;
 }
-function indexTask(dir, st, tx, id) {
-  const t = st.tasks[id];
+// t 是关闭之前的样子：看得出有没有交付
+function indexTask(dir, st, tx, id, t) {
   // 接续以后没交付、报告也没动过的：那条结论上次关的时候已经登记过
   if (t.state !== 'done' && t.oldReport?.from === '接续' && t.oldReport.digest === fingerprint(t.report)) return null;
   const rep = fs.existsSync(t.report) ? sections(read(t.report)) : {};
@@ -3162,8 +3176,9 @@ function cmdDecide(argv) {
     if (opt.card) cardPath = cardToFill(dir, s, opt.card);
     const k = nextId(s, 'U');
     const book = ledgerPath(dir);
+    const same = carryOn(dir, s); // 账本和状态刚对过、没有出入
     // 上次记账写到一半进程没了：账本里有这一条，crew.json 不知道。再用这个号就有两条同号的
-    if (fs.existsSync(book) && new RegExp(`^## ${k} ·`, 'm').test(read(book))) throw new Error(`账本里已经有 ${k}，crew.json 里却没有（旧版记账写到一半断了，或有人直接改过文件）。这次没有记账。运行 crew decide --check 看是哪一段，由协调会话补登记后再记这一句`);
+    if (!same && fs.existsSync(book) && new RegExp(`^## ${k} ·`, 'm').test(read(book))) throw new Error(`账本里已经有 ${k}，crew.json 里却没有（旧版记账写到一半断了，或有人直接改过文件）。这次没有记账。运行 crew decide --check 看是哪一段，由协调会话补登记后再记这一句`);
     (s.decisions ||= {})[k] = { quote, scope, by: who, for: qs.join(',') || null, at, iso: nowIso(), ...(opt.no ? { no: true } : {}), ...(cardPath ? { card: opt.card } : {}),
       ...(under.length ? { under: under.join(',') } : {}), ...(replaces.length ? { replaces: replaces.join(',') } : {}), ...(heard ? { heard } : {}) };
     for (const u of under) if (grantIssue(s.decisions, u)) throw new Error(`${grantIssue(s.decisions, u)}，没有记账`);
@@ -3171,7 +3186,9 @@ function cmdDecide(argv) {
     for (const u of replaces) { if (s.decisions[u].replacedBy) throw new Error(`${u} 刚被 ${s.decisions[u].replacedBy} 取代，没有记账`); s.decisions[u].replacedBy = k; }
     for (const x of qs) Object.assign(s.questions[x], { state: 'answered', answer: k, answeredAt: nowIso() });
     if (cardPath) ((s.cardAllow ||= {})[opt.card] ||= []).push(k);
-    tx.append(book, `\n${headOf(k, s.decisions[k])}${tailOf(s.decisions[k], s.decisions, s.questions)}`, tpl('DECISIONS.md', {}));
+    const entry = `\n${headOf(k, s.decisions[k])}${tailOf(s.decisions[k], s.decisions, s.questions)}`;
+    tx.append(book, entry, tpl('DECISIONS.md', {}));
+    if (same && !compareLedger(entry, { [k]: s.decisions[k] }).length) tx.done.push(() => same(entry));
     if (cardPath) tx.swap(cardPath, fillBlankU(read(cardPath), k));
     const more = own?.apply(s, tx, k, { scope }) || {};
     tx.log({ type: 'decide', id: k, by: who, for: qs.join(',') || null, ...(self ? { self } : {}), ...(under.length ? { under: under.join(',') } : {}), ...(replaces.length ? { replaces: replaces.join(',') } : {}), ...(cardPath ? { card: opt.card } : {}), ...more.log });
@@ -3202,7 +3219,7 @@ function cmdLedgerCheck(argv) {
   const { pos, opt } = parse(argv, ['json'], []);
   if (pos.length) die('用法: crew decide --check [--json]');
   const dir = crewDir();
-  const { st, issues, refs } = settled(dir, (s) => ({ st: s, issues: ledgerIssues(dir, s), refs: danglingRefs(s) }));
+  const { st, issues, refs } = settled(dir, (s) => { const all = whole(s); return { st: all, issues: checkLedger(dir, s), refs: danglingRefs(all) }; });
   if (opt.json) { console.log(JSON.stringify({ schemaVersion: 1, ledger: ledgerPath(dir), decisions: Object.keys(st.decisions || {}).length, ok: !issues.length && !refs.length, issues, dangling: refs }, null, 2)); return; }
   if (!issues.length && !refs.length) { console.log(`账本和 crew.json 一致，共 ${Object.keys(st.decisions || {}).length} 条。`); return; }
   const show = (d) => (d ? `「${d.quote}」｜范围：${d.scope}｜${d.at} ${d.by}${d.under ? `｜依据 ${d.under}` : ''}${d.replaces ? `｜取代 ${d.replaces}` : ''}` : '（没有）');
@@ -3216,7 +3233,7 @@ function cmdLedgerCheck(argv) {
   }
   for (const r of refs) console.log(r);
 }
-// 别处引用了、账本里却没有的编号
+// 别处引用了、账本里却没有的编号。status 只看还在办的和最近的，decide --check 连历史一起看
 function danglingRefs(st) {
   const D = st.decisions || {};
   return [
@@ -3234,9 +3251,10 @@ function cmdReindex(argv) {
   const open = updateState(dir, (s, tx) => {
     const book = ledgerPath(dir);
     const text = fs.existsSync(book) ? read(book) : tpl('DECISIONS.md', {});
-    const now = compareLedger(text, s.decisions).find((x) => x.id === id);
+    const all = whole(s).decisions;
+    const now = compareLedger(text, all).find((x) => x.id === id);
     if (now && now.digest !== opt.expect) throw new Error(`${id} 和你看过的不一样了，什么都没改。重新 crew decide --check`);
-    const r = repairLedger(text, s.decisions, id, opt.from, localTime(), s.questions);
+    const r = repairLedger(text, all || {}, id, opt.from, localTime(), s.questions);
     const before = opt.from === 'ledger' ? s.decisions?.[id] || null : now.ledger || null;
     if (r.record) {
       const { replaces } = r.record;
@@ -3469,7 +3487,7 @@ function cmdPending(args) {
   const dir = crewDir(); const st = readState(dir);
   const id = args[0] || me();
   if (args.length > 1) die('用法: crew pending [ID]');
-  if (id !== 'coord') task(st, checkId(id));
+  if (id !== 'coord') task(st, checkId(id)); else glance();
   console.log(`${id} 交接待办\n${[...(id === 'coord' ? alertLines(dir, st) : []), ...pendingLines(st, id)].join('\n') || '无'}`);
   if (!st.asks || st.legacyAsks) console.log('旧版普通提问未登记，请对照 log.jsonl 核实未答事项。');
 }
@@ -3582,6 +3600,7 @@ function findAlerts(dir, st) {
     if (unsureNow(m)) add('uncertain-message', k, `${k} 不知道送到 ${m.to} 没有`, `crew send --resolve ${k}`);
   }
   for (const to of new Set(Object.values(st.mail || {}).filter((m) => m.state === 'queued').map((m) => m.to))) {
+    if (to !== 'coord' && st.tasks[to]?.state === 'closed') continue;   // 等它接续再送，没什么要处置的；status 末行点名
     const why = whyNot(dir, st, to);
     if (['dead', 'identity', 'shell'].includes(why)) add('message-stuck', to, `给 ${to} 的消息送不进去：${WHY[why]}`, `crew status ${to}`);
   }
@@ -3643,6 +3662,62 @@ function nextLines(dir, st) {
   ];
 }
 
+// ---------- 记录怎么存 ----------
+const KIND_NAMES = { links: '前后依赖和取代', tasks: '任务', plans: '没启动过的卡', asks: '普通提问', questions: '问用户的问题', discussions: '讨论', decisions: '决定' };
+function cmdStore(argv) {
+  const [op, ...more] = argv;
+  if (op === 'backup' ? more.length !== 1 || more[0].startsWith('-') : more.length || (op && !['split', 'join'].includes(op))) die('用法: crew store [split | join | backup <新目录>]');
+  const dir = crewDir();
+  if (!op) {
+    const st = readState(dir);
+    if (st.version !== 2) {
+      const n = Object.values(st.tasks).filter((t) => t.state === 'closed').length;
+      console.log(`所有记录存在一个文件里：crew.json，${Math.round(fs.statSync(statePath(dir)).size / 1024)} KB，${Object.keys(st.tasks).length} 个任务里 ${n} 个已关闭。每条命令都整个读、整个写，历史越多越慢。
+crew store split 把了结的（关闭的任务、答过的问题、较早的决定等）搬到 closed/ 下一份一个，crew.json 只留还在办的。命令和查法不变，原来的 crew.json 在 history/ 里留一份。
+换了以后旧版 crew 读不了这个项目（会报错，不会写坏）；要退回旧版，先用这一版运行 crew store join。`);
+      return;
+    }
+    const rows = coldFiles(dir, st);
+    console.log(`了结的记录单独存在 ${path.join(dir, 'closed')} 下，crew.json ${Math.round(fs.statSync(statePath(dir)).size / 1024)} KB。`);
+    for (const r of rows) console.log(`  ${KIND_NAMES[r.kind]}：crew.json 里 ${r.hot}，单独存的 ${r.recorded}${r.files === r.recorded ? '' : `，实际却有 ${r.files} 份`}`);
+    if (rows.some((r) => r.files !== r.recorded)) { console.log('数目对不上：closed/ 里的文件被人删过或加过，或者 crew.json 是从旧备份恢复的。对照备份和 log.jsonl 补回来'); process.exitCode = 1; }
+    console.log('要退回旧版 crew，先运行 crew store join 换回一整份。');
+    return;
+  }
+  if (me() !== 'coord') die('只有协调会话能改记录的存法和做备份');
+  if (op === 'backup') {
+    const to = path.resolve(more[0]);
+    if (fs.existsSync(to)) die(`${to} 已经有了，换个新名字，不覆盖`);
+    if (!fs.existsSync(path.dirname(to))) die(`没有 ${path.dirname(to)} 这个目录`);
+    if (`${fs.realpathSync(path.dirname(to))}/`.startsWith(`${fs.realpathSync(dir)}/`)) die('备份不能放在协作目录里面');
+    const r = backupStore(dir, to);
+    for (const n of r.notes) tell(n);
+    const st = readState(to); const bad = st.version === 2 ? coldFiles(to, st).filter((x) => x.files !== x.recorded) : [];
+    for (const x of bad) console.log(`注意：${KIND_NAMES[x.kind]}记着单独存了 ${x.recorded}，实际 ${x.files} 份，协作目录里本来就是这样`);
+    console.log(`已备份到 ${to}：${r.files} 个文件，${(r.bytes / 1048576).toFixed(1)} MB，${Object.keys(st.tasks).length + coldTotal(st, 'tasks')} 个任务。
+没带 worktrees/：提交过的代码在 git 分支里，没提交的改动不在这份备份里。
+恢复：停掉会用到它的 crew 命令，把现在的协作目录改个名字留着，再把备份复制回原来的位置（里面记的是原来的绝对路径）。`);
+    return;
+  }
+  const opt = { actor: actor(), now: nowIso, tell, check: checkWriter };
+  if (op === 'join') {
+    const st = readState(dir);
+    for (const r of st.version === 2 ? coldFiles(dir, st) : []) if (r.files !== r.recorded) console.log(`注意：${KIND_NAMES[r.kind]}记着单独存了 ${r.recorded}，实际有 ${r.files} 份。只能把现有的放回去，少的对照备份和 log.jsonl 补`);
+    console.log(joinStore(dir, opt) ? '已换回一整份，都在 crew.json 里，旧版 crew 可以接着用。单独存的那些挪到了 history/ 下，用不着了。' : '本来就是一整份，没有改动。');
+    return;
+  }
+  // 更早的 crew 把消息存成 outbox 下的文件：先都收进来，以后就不用再去翻
+  const box = path.join(dir, 'outbox');
+  for (const x of fs.readdirSync(box, { withFileTypes: true })) if (x.isDirectory() && oldMail(dir, x.name).length) withMailbox(dir, x.name, () => takeOver(dir, x.name));
+  const had = readState(dir); const many = had.version === 2 ? 0 : Object.keys(had.tasks).length;
+  if (many > 1000) console.log(`有 ${many} 个任务，一批一批搬，要一会儿。别的 crew 命令可以照常用；中途断了就再运行一次，接着搬。`);
+  const kept = splitStore(dir, opt);
+  if (!kept) { console.log('已经是分开存的。'); return; }
+  const st = readState(dir);
+  console.log(`已分开存：${Object.keys(KIND_NAMES).map((k) => [k, coldTotal(st, k)]).filter(([, n]) => n).map(([k, n]) => `${KIND_NAMES[k]} ${n}`).join('、') || '还没有了结的记录'}，搬到了 ${path.join(dir, 'closed')}。crew.json 现在 ${Math.round(fs.statSync(statePath(dir)).size / 1024)} KB，原来的在 ${kept}。
+命令和查法不变。旧版 crew 读不了现在这种存法；要退回旧版，先运行 crew store join。`);
+}
+
 // ---------- 给程序读的 ----------
 // 字段只增不改；改了意思就升 schemaVersion。说明见 references/interface.md
 const titleOf = (file, id) => (fs.existsSync(file) ? (read(file).match(/^# (.*)$/m)?.[1] || '').replace(new RegExp(`^${id}(（讨论）)?[：:]\\s*`), '') : '') || null;
@@ -3669,15 +3744,23 @@ function discussionJson(st, g) {
   const d = groupOf(st, g); const { phase } = phaseOf(st, g);
   return { id: g, phase, step: st.launching?.[g] ? 'launching' : d.phase, initiator: d.initiator || 'coord', members: d.members || [], round: d.round || 0, rounds: d.rounds || 0, submitted: d.submitted || [], card: d.card, dir: d.ddir || null, needs: needsOf(st, g), neededBy: neededBy(st, g) };
 }
-function statusJson(dir, st, { one, all }) {
+function statusJson(dir, now, { one, all }) {
+  const st = all ? whole(now) : now;
   const everyone = [...new Set([...Object.keys(st.tasks), ...Object.keys(st.plans || {}), ...Object.keys(st.launching || {}).filter((k) => !st.launching[k].discussion)])];
   const counts = Object.fromEntries(Object.keys(PHASES).map((k) => [k, 0]));
   const phase = new Map(everyone.map((id) => [id, phaseOf(st, id).phase]));
   for (const p of phase.values()) counts[p]++;
+  if (!all) { // 单独存的没有一个个列，按记下的数加；正在重新启动的已经算过一次
+    for (const kind of ['tasks', 'plans']) for (const [k, n] of Object.entries(coldCounts(st, kind))) counts[k] += n;
+    for (const k of Object.keys(st.launching || {})) {
+      if (!Object.hasOwn(st.tasks, k) && st.tasks[k]) counts[st.tasks[k].result || 'unknown']--;
+      else if (st.plans?.[k]?.aborted && !Object.hasOwn(st.plans, k)) counts.aborted--;
+    }
+  }
   const head = { schemaVersion: SCHEMA, rev: st.rev || 0, eventSeq: st.eventSeq || 0, at: nowIso(), dir };
   if (one) {
     if (groupOf(st, one)) return { ...head, discussion: discussionJson(st, one), tasks: (groupOf(st, one).members || []).filter((id) => st.tasks[id]).map((id) => taskJson(dir, st, id, true)) };
-    if (!everyone.includes(one)) die(`没有任务 ${one}`);
+    if (!everyone.includes(one) && !st.tasks[one] && !st.plans?.[one]) die(`没有任务 ${one}`);
     return { ...head, tasks: [taskJson(dir, st, one, true)] };
   }
   const { coord } = st;
@@ -3730,14 +3813,16 @@ function cmdLog(argv) {
   if (bad.length) console.log(`日志有 ${bad.length} 处不对，crew log --check 看是哪些`);
 }
 
+const CROWDED = 200; // 一整份存的项目，关闭的超过这么多就提一句可以分开存
 // 默认只列没关闭的任务：关闭的只增不减，几百个时每次都要读一遍
 function cmdStatus(argv) {
   const { pos, opt } = parse(argv, ['all', 'json'], []);
   if (pos.length > 1 || (pos.length && opt.all) || pos[0]?.startsWith('-')) die('用法: crew status [<ID> | --all] [--json]');
   const one = pos.length ? checkId(pos[0]) : null;
-  const dir = crewDir();
+  const dir = crewDir(); glance();
   if (opt.json) { process.stdout.write(JSON.stringify(settled(dir, (s) => statusJson(dir, s, { one, all: opt.all })), null, 2) + '\n'); return; } // 只读，不顺手更新“开工后改过”的计数
-  const st = observedState(dir);
+  const now = observedState(dir);
+  const st = opt.all ? whole(now) : now;
   const group = one && st.discussions?.[one];
   const notes = one ? relationLines(st, one) : [];
   if (one && st.launching?.[one]) console.log(launchingText(st, one));
@@ -3746,7 +3831,8 @@ function cmdStatus(argv) {
   else if (one && !st.launching?.[one]) task(st, one); else if (!one) projectStatus(dir, st);
   const all = Object.keys(st.tasks);
   const plans = Object.keys(st.plans || {}).filter((id) => opt.all || !st.plans[id].aborted);
-  if (!one && !all.length && !plans.length) { console.log('还没有任务'); return; }
+  const apart = opt.all ? 0 : coldTotal(st, 'tasks'); // 单独存的，没列在 all 里
+  if (!one && !all.length && !plans.length && !apart) { console.log('还没有任务'); return; }
   if (!one) for (const l of nextLines(dir, st)) console.log(l);
   if (!one) for (const key of Object.keys(st.launching || {})) console.log(launchingText(st, key));
   const ids = group ? group.members : one ? (st.tasks[one] ? [one] : []) : opt.all ? all : all.filter((id) => st.tasks[id].state !== 'closed');
@@ -3763,7 +3849,7 @@ function cmdStatus(argv) {
     const w = alive && windows ? windowOf(dir, windows, t, id) : undefined;
     const win = t.state === 'closed' ? '' : !alive ? '窗口已不存在' : windows && !w ? '窗口对不上' : '窗口在';
     const changed = t.state === 'closed' ? [] : basisChanged(dir, st, id);
-    const now = phaseOf(st, id);
+    const at = phaseOf(st, id);
     const mdl = [t.model || '默认模型', t.effort].filter(Boolean).join('/');
     if (t.rotation) {
       const r = t.rotation;
@@ -3772,16 +3858,19 @@ function cmdStatus(argv) {
       console.log(`  ${id} · ${r.key} ${note}${r.error ? '｜' + r.error : ''}`);
     }
     const rank = t.role === 'lead' ? '负责人 ' : t.parent && t.parent !== 'coord' && !t.group ? `↳${t.parent} ` : '';
-    console.log(`${id.padEnd(8)} ${pad(shown(w, t, id), 12)} ${t.agent.padEnd(6)} ${mdl.padEnd(17)} ${pad(t.pick?.kind || '', 8)} ${pad(PHASES[now.phase], 8)} ${win.padEnd(6)} ${rank}${changed.length ? `${changed.join('、')}开工后改过 ` : ''}${backlog(dir, st, id)}${t.state === 'closed' ? ` 恢复：${t.resume}` : ''}${one && !group && t.report ? `｜报告 ${t.report}` : ''}`);
+    console.log(`${id.padEnd(8)} ${pad(shown(w, t, id), 12)} ${t.agent.padEnd(6)} ${mdl.padEnd(17)} ${pad(t.pick?.kind || '', 8)} ${pad(PHASES[at.phase], 8)} ${win.padEnd(6)} ${rank}${changed.length ? `${changed.join('、')}开工后改过 ` : ''}${backlog(dir, st, id)}${t.state === 'closed' ? ` 恢复：${t.resume}` : ''}${one && !group && t.report ? `｜报告 ${t.report}` : ''}`);
     if (t.state !== 'closed' && t.health) console.log(`  ${t.lastRotation ? t.lastRotation + ' 已接管｜' : ''}${healthLine(t.health, process.stdout.isTTY)}`);
     if (one && t.pick?.off) console.log(`  ${offText(t.pick)}`);
-    if (now.why) console.log(`  ${now.why}`);
+    if (at.why) console.log(`  ${at.why}`);
     if (!group) for (const l of one ? notes : t.state === 'closed' ? [] : relationLines(st, id)) console.log(`  ${l}`);
   }
   if (!one && plans.length) console.log(`还没启动（${plans.length}）：\n${plans.slice(0, opt.all ? undefined : 20).map((id) => `  ${planLine(st, id)}`).join('\n')}${!opt.all && plans.length > 20 ? `\n  其余 ${plans.length - 20} 个用 crew status --all 看` : ''}`);
-  if (one || ids.length === all.length) return;
-  const unsent = all.filter((id) => st.tasks[id].state === 'closed' && backlog(dir, st, id));
-  console.log(`另有 ${all.length - ids.length} 个已关闭${unsent.length ? `（有消息没送到的：${unsent.join('、')}）` : ''}：看全部用 crew status --all，看一个用 crew status <ID>`);
+  const closed = all.length - ids.length + apart;
+  if (one || !closed) return;
+  const over = (id) => st.tasks[id]?.state === 'closed';
+  const unsent = [...new Set([...Object.values(st.mail || {}).map((m) => m.to).filter(over), ...all.filter((id) => over(id) && backlog(dir, st, id))])];
+  console.log(`另有 ${closed} 个已关闭${unsent.length ? `（有消息没送到的：${unsent.join('、')}）` : ''}：看全部用 crew status --all，看一个用 crew status <ID>`);
+  if (st.version !== 2 && closed > CROWDED) console.log(`  记录还都存在一个文件里，历史越多每条命令越慢。可以把了结的分开存，要不要换由用户定，说明见 crew store`);
 }
 
 function cmdSkills(argv) {
@@ -3950,12 +4039,12 @@ const [cmd, ...rest] = process.argv.slice(2);
 process.stdout.on('error', (e) => { if (e.code !== 'EPIPE') throw e; process.exit(0); }); // 接 head 之类，读够了就走
 const commands = {
   init: cmdInit, relate: cmdRelate, rotate: cmdRotate, new: cmdNew, spawn: cmdSpawn, name: cmdName, lead: cmdLead, rebrief: cmdRebrief, reopen: cmdReopen, close: cmdClose,
-  discuss: cmdDiscuss, ask: cmdAsk, reply: cmdReply, done: cmdDone, decide: cmdDecide, send: cmdSend, status: cmdStatus, log: cmdLog, pending: cmdPending, method: cmdMethod, skills: cmdSkills, rules: cmdRules, _flush: cmdFlushDaemon, _rotate: cmdRotateDaemon,
+  discuss: cmdDiscuss, ask: cmdAsk, reply: cmdReply, done: cmdDone, decide: cmdDecide, send: cmdSend, status: cmdStatus, log: cmdLog, pending: cmdPending, method: cmdMethod, store: cmdStore, skills: cmdSkills, rules: cmdRules, _flush: cmdFlushDaemon, _rotate: cmdRotateDaemon,
 };
 // 交给研究扩展的工具，接口见 lib/extension.mjs
 const core = {
   PKG, sections, findSection, firstLine, uncomment, isSelf, fill, read, parse, idList, useRoles, skillFile, cardNumbers, questionPreview,
-  crewDir, readState, updateState, withLock, log, digest, fingerprint, nowIso, localTime, die, me, caller: () => caller,
+  crewDir, readState, whole, closedCount, updateState, withLock, log, digest, fingerprint, nowIso, localTime, die, me, caller: () => caller,
   projectFor, mainAgent, isLead, parentOf, task, nextId, requireRotation, askUser, coordSuggest, commandPrefix,
   rotationAt, switchRotation, verifiedPane, checkIdle, tmux, paneInfo, pendingLines, mailFor, oldMail,
 };
@@ -3993,7 +4082,7 @@ try {
   if (!run) die(`未知命令 ${cmd}\n\n${USAGE}`);
   // 只看不改的，交接中、换过会话也能用
   const looks = ['status', 'log', 'skills', 'pending', 'rules', '_flush', '_rotate'].includes(cmd)
-    || (cmd === 'decide' && rest[0] === '--check') || (cmd === 'method' && !rest.length) || ext.looks(cmd, rest);
+    || (cmd === 'decide' && rest[0] === '--check') || (['method', 'store'].includes(cmd) && !rest.length) || ext.looks(cmd, rest);
   if (!looks && (cmd !== 'init' || process.env.CREW_TASK)) {
     caller = me();
     if (caller === 'coord' && process.env.CREW_INSTANCE) die('有实例编号，缺少正确的任务身份，请按开工包带齐前缀');

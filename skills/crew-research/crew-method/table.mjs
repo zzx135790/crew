@@ -266,6 +266,7 @@ export function dropCycles({ overview, pages, records }) {
 // 重新生成。pages：Map(分页名 → 原文)；records：登记齐全的已关闭实验。同样的输入，输出逐字节相同。
 // 程序块里有、但 records 里没有的行（任务正在重做、报告被改坏或删了）原样留着，不会悄悄丢掉。
 // 被取代的编号存不存在由调用方先查（readRecord 的 known）；这里只管它有没有表行。
+// 所以表已经对齐、也没有写了取代却没处标的（open 为 0），再来一个只传它一个就行，结果和全部重算一样。
 export function build({ overview, pages, records }) {
   const notes = [];
   const recs = new Set(records.map((r) => r.id));
@@ -311,6 +312,6 @@ export function build({ overview, pages, records }) {
     && overview.split('\n').some((l) => { const at = l.indexOf(`](experiments/${r.slug}.md)：`); return l.startsWith('- [') && at > 0 && token(r.id).test(l.slice(l.indexOf('：', at))); });
   return {
     overview: applyMarks(stripMarks(top), marks), pages: new Map([...next].map(([slug, t]) => [slug, applyMarks(stripMarks(t), marks)])),
-    created, kept: kept.map((k) => k.id), notes, unwritten: records.filter((r) => !written(r)).map((r) => r.id),
+    created, kept: kept.map((k) => k.id), notes, open: marks.length - placed.length, unwritten: records.filter((r) => !written(r)).map((r) => r.id),
   };
 }

@@ -171,6 +171,27 @@ test('任意顺序地重做、改登记、关闭：表里的整个取代始终�
   assert.ok(dropped > 50, `循环情形太少：${dropped}`);
 });
 
+test('只补一行和全部重算一个字不差：一个个关、重做、换组、取代旧的和人工的都一样；有没处标的取代时 open 不是 0', () => {
+  let seed = 11; const rnd = (n) => { seed = (seed * 48271) % 2147483647; return seed % n; };
+  const ids = ['T1', 'T2', 'T3', 'T4', 'T5', 'T6']; const hand = '# VLA\n\n| 任务 | 结果 |\n|---|---|\n| T80 | 旧 |\n| T81、T82 | 旧 |\n'; let quick = 0; let slow = 0;
+  for (let run = 0; run < 60; run++) {
+    let t = { overview, pages: new Map([['VLA', hand], ['选位置题', '# 选位置题\n']]), open: 0 }; const all = new Map();
+    for (let step = 0; step < 12; step++) {
+      const id = ids[rnd(ids.length)]; const old = [...ids.filter((x) => x !== id && !rnd(6)), ...['T80', 'T82'].filter(() => !rnd(5))].map((x) => x + (rnd(2) ? '' : '（只看A组）')).join('、') || '无';
+      const r = rec(id, { 问题组: ['VLA', '选位置题', `新开：新${rnd(2)}`][rnd(3)], 一句话结果: `第 ${step} 次`, 取代了谁: old });
+      const next = new Map(all).set(id, r); const full = dropCycles({ ...t, records: [...next.values()] });
+      if (full.loops.size) continue;                                       // 命令行里这时也从头算
+      all.set(id, r); const want = build({ ...t, records: full.records });
+      if (t.open === 0) {
+        const got = build({ ...t, records: [r] }); quick++;
+        assert.deepEqual([got.overview, [...got.pages], got.open], [want.overview, [...want.pages], want.open], `第 ${run} 轮第 ${step} 步`);
+      } else slow++;
+      t = want;
+    }
+  }
+  assert.ok(quick > 100 && slow > 100, `${quick} ${slow}`);
+});
+
 test('生成：人写进程序块的内容移到块下面，不丢；标记不成对就报错', () => {
   const a = build({ overview, pages: new Map([['VLA', '# VLA\n']]), records: [rec('T1', { 问题组: 'VLA' })] });
   const dirty = a.pages.get('VLA').replace('<!-- crew:end -->', '| T5 补充 | 人写的 |\n人写的话\n<!-- crew:end -->');

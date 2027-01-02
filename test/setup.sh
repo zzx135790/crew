@@ -28,6 +28,7 @@ setup() {
   new_repo "$T/repo"; open_coord "$S" "$T"
   TMUX_PANE=$P "$CREW" init "$T/crew" --agent other "$@" > "$T/init.out"
   export CREW_DIR=$T/crew
+  [[ ${CREW_TEST_LAYOUT:-} != single ]] || "$CREW" store join >/dev/null  # 旧项目的存法：全在一份 crew.json 里
   fill_project
 }
 # research [本轮卡强制不强制 on|off]：启用研究扩展，项目页写好两个主线待答问题。旧项目升级上来就是强制的，默认照它
@@ -36,6 +37,10 @@ research() {
   [[ ${1:-on} == off ]] || "$CREW" round --require on > /dev/null
   sed -i 's/^## 主线待答问题$/&\n- 问1：哪种读出能用（U3）\n  - 现在知道：第一种能跑\n- 问2：换个物体还行不行/' "$CREW_DIR/PROJECT.md"
 }
+
+# 看状态、改状态走 lib/store.mjs：了结的记录可能不在 crew.json 里。sget <表达式> 打印 JSON；sedit <改 s 的语句> [参数…]
+sget() { node "$PKG/test/state.mjs" get "$CREW_DIR" "$1"; }
+sedit() { node "$PKG/test/state.mjs" edit "$CREW_DIR" "$@"; }
 
 # 填模板里的必填小节。模板的小节改名时只改这里
 # fill_project [硬约束]
@@ -51,5 +56,5 @@ fill_result() { sed -i "s/^- 看到的是：\$/&${2:-没答案}/; s/^- 那个数
 # fill_page <方向> [猜测]
 fill_page() { sed -i "s/^## \(怪事\|要弄明白什么\|盯的数\|和别的方向不同在哪\)\$/&\n有内容/; s/^## 现在猜的原因\$/&\n${2:-- 猜1：在背}/" "$CREW_DIR/directions/$1.md"; }
 # as <ID> <crew 参数>：像在它的窗口里那样带上任务号和实例编号。重新启动过的任务不带编号会被拒绝
-as() { local id=$1; shift; CREW_INSTANCE=$(node -p "require('$CREW_DIR/crew.json').tasks['$id'].instance") CREW_TASK=$id "$CREW" "$@"; }
+as() { local id=$1; shift; CREW_INSTANCE=$(sget "tasks['$id'].instance" | tr -d '"') CREW_TASK=$id "$CREW" "$@"; }
 card() { "$CREW" new "$1" 测试 >/dev/null; fill_card "$1"; }

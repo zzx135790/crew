@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as text from '../lib/text.mjs';
 import { bind } from '../skills/crew-research/crew-method/core.mjs';
-import { relatedGuesses, linkedCases, cardDirection, readPage, appendTo, caseLine, readOutcome, addTry, directionTable, named, sameWay } from '../skills/crew-research/crew-method/direction.mjs';
+import { relatedGuesses, linkedCases, cardDirection, readPage, appendTo, caseLine, readOutcome, addTry, directionTable, named, sameWay, triesOf, trimTries } from '../skills/crew-research/crew-method/direction.mjs';
 import { isSelf } from '../lib/ledger.mjs';
 
 const { sections } = text;
@@ -100,6 +100,14 @@ test('卡住：上次开始之后头一回连着两次没答案，之后不再�
   assert.equal(run(tries('无', '一', '无')).stuck, undefined);
   assert.equal(run(tries('无', '无'), { since: '2026-01-01T12' }).stuck, undefined);
   assert.equal(run(tries('无', '无'), { state: 'paused' }).stuck, undefined);
+});
+test('试过的只留最近 10 次，再早的记个数；总次数不变，卡没卡住照判', () => {
+  const d = { title: '甲', state: 'active' };
+  for (let i = 0; i < 25; i++) { assert.equal(addTry(d, { id: `T${i}`, seen: '结果一', moved: '没动', at: String(i) }, 1), false); trimTries(d); }
+  assert.deepEqual([d.tries.length, d.tries[0].id, d.earlier, triesOf(d)], [10, 'T15', 15, 25]);
+  assert.match(directionTable([{ id: 'F1', d, page: null, running: [] }]), /25 次，最近 T24/);
+  addTry(d, { id: 'A', seen: '没答案', at: '98' }, 7); assert.equal(addTry(d, { id: 'B', seen: '没答案', at: '99' }, 8), true); assert.deepEqual(d.stuck.ids, ['A', 'B']);
+  const few = { tries: [{}] }; trimTries(few); assert.deepEqual(few, { tries: [{}] });
 });
 
 test('总表：一个方向一行，停了的只列编号', () => {

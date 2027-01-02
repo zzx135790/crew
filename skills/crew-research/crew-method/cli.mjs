@@ -4,8 +4,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { bind } from './core.mjs';
-import { addTry, appendTo, cardDirection, caseLine, directionTable, keepWay, LIMIT, linkedCases, MISSES, named, readOutcome, readPage, relatedGuesses, SAID, sameWay, stateName, TRIED, VERDICTS, wayName } from './direction.mjs';
+import { addTry, trimTries, appendTo, cardDirection, caseLine, directionTable, keepWay, LIMIT, linkedCases, MISSES, named, readOutcome, readPage, relatedGuesses, SAID, sameWay, stateName, TRIED, triesOf, VERDICTS, wayName } from './direction.mjs';
 import { build as buildTable, cycleOf, dropCycles, experimentFlag, FIELDS, hasTaskRow, linksOf, readRecord } from './table.mjs';
+import { fits, forget, look, mark, plusOne, same } from './table-seen.mjs';
 import { endRound, guardMainline, mainlineBrief, mainlineText, mainQuestions, movedText, QUESTIONS, rewritten } from './mainline.mjs';
 import { ANSWER_USE, checkUse, guardRound, isCheck, ROUND, ROUND_USE, roundLine, roundNow, seeWay, startsWork, unseenWay } from './round.mjs';
 import { ownSections, roleOf, ROLES } from './roles.mjs';
@@ -20,7 +21,7 @@ export default (core) => {
 bind(core);
 const {
   sections, findSection, firstLine, uncomment, isSelf, fill, read, parse, idList, useRoles, skillFile, cardNumbers, questionPreview,
-  crewDir, readState, updateState, withLock, log, digest, fingerprint, nowIso, localTime, die, me, caller,
+  crewDir, readState, whole, closedCount, updateState, withLock, log, digest, fingerprint, nowIso, localTime, die, me, caller,
   projectFor, mainAgent, isLead, task, nextId, requireRotation, askUser, coordSuggest,
   rotationAt, switchRotation, verifiedPane, checkIdle, tmux, paneInfo, pendingLines, mailFor, oldMail,
 } = core;
@@ -54,11 +55,11 @@ const EXP_SECTION = '实验登记';
 const overviewPath = (dir) => path.join(dir, 'EXPERIMENTS.md');
 const pagesDir = (dir) => path.join(dir, 'experiments');
 const hasTable = (dir) => fs.existsSync(overviewPath(dir));
-function readPages(dir) {
+function pageNames(dir) {
   const d = pagesDir(dir);
-  const names = fs.existsSync(d) ? fs.readdirSync(d).filter((f) => f.endsWith('.md') && !f.startsWith('.')).sort() : [];
-  return new Map(names.map((f) => [f.slice(0, -3), read(path.join(d, f))]));
+  return fs.existsSync(d) ? fs.readdirSync(d).filter((f) => f.endsWith('.md') && !f.startsWith('.')).sort() : [];
 }
+const readPages = (dir) => new Map(pageNames(dir).map((f) => [f.slice(0, -3), read(path.join(pagesDir(dir), f))]));
 const cardFlag = (t) => (fs.existsSync(t.card) ? experimentFlag(sections(read(t.card))) : null);
 const experimentForm = (pages) => tpl('report-experiment.md', { GROUPS: [...pages.keys()].join('、') || '（还没有）' });
 // “取代了谁”里的编号存不存在：crew 里有这个任务，或者总表里有它的行
@@ -71,7 +72,7 @@ const recordOf = (dir, id, t, opt) => {
 // 已关闭实验的登记（还没查互相取代）。problems：该进总表、但登记有问题写不进去的（卡上整节都没有的旧卡不算）
 function tableRecords(dir, st, files) {
   const problems = []; const closed = [];
-  for (const [id, t] of Object.entries(st.tasks)) {
+  for (const [id, t] of Object.entries(whole(st).tasks)) {
     if (t.state !== 'closed' || t.group) continue;
     const flag = cardFlag(t);
     if (flag === true) closed.push([id, t]);
@@ -86,17 +87,28 @@ function tableRecords(dir, st, files) {
 }
 const flagIssue = (card, flag) => `任务卡“是不是实验”一节${flag ? '认不出，要以“是”或“不是”开头' : '是空的，要写“是”或“不是”'}（${card}）`;
 const readTable = (dir) => ({ overview: read(overviewPath(dir)), pages: readPages(dir) });
-// 按报告算出总表该是什么样，不落盘。stale：和现在的文件不一样、要写的 [文件, 现在的内容, 该有的内容]
-function planTable(dir) {
+// 只补一行：关它之前表对过，关了以后别的都没动，这份登记也没毛病。不满足就返回 null，从头算
+function justOne(dir, st, files, now, { id, was }) {
+  const t = st.tasks[id];
+  if (was.open !== 0 || t?.state !== 'closed' || !fits(plusOne(was, id, t), now)) return null;
+  const { issues, record } = recordOf(dir, id, t, { groups: [...files.pages.keys()], known: knownIn(st, files) });
+  return issues.length || dropCycles({ ...files, records: [record] }).loops.size ? null : { records: [record], problems: [] };
+}
+// 按报告算出总表该是什么样，不落盘。add：刚关掉的那个实验和关之前对过的记录。stale：和现在的文件不一样、要写的 [文件, 现在的内容, 该有的内容]
+const lookNow = (dir, st) => look(st, [overviewPath(dir), ...pageNames(dir).map((f) => path.join(pagesDir(dir), f))], closedCount);
+function planTable(dir, add) {
+  const before = lookNow(dir, readState(dir)); // 先记样子再读内容：中间有人改了，下次就对不上，会重读
   const files = readTable(dir);
   const st = readState(dir);
-  const { records: filled, problems } = tableRecords(dir, st, files);
+  const { records: filled, problems } = (add && justOne(dir, st, files, before, add)) || tableRecords(dir, st, files);
   const { records, loops } = dropCycles({ ...files, records: filled });
   for (const [id, text] of loops) problems.push({ id, text: `${id}：${text}（${st.tasks[id].report}）` });
   const r = buildTable({ ...files, records });
   const stale = [...[...r.pages].map(([slug, text]) => [path.join(pagesDir(dir), `${slug}.md`), files.pages.get(slug), text]), [overviewPath(dir), files.overview, r.overview]]
     .filter(([, before, text]) => text !== before);
-  return { ...r, records, problems, stale };
+  before.open = r.open;
+  if (problems.length) forget(dir); else if (!stale.length) mark(dir, before);
+  return { ...r, records, problems, stale, before };
 }
 // 文件还是 before 才写（before 为 undefined 是新建），返回写成没有。人可能正在改同一个文件，不能拿旧内容盖掉。
 // 核对和改名是两步，中间仍有极短的空隙，文件系统没有更严的办法
@@ -111,15 +123,20 @@ function replaceIf(f, before, text) {
   if (same) fs.renameSync(tmp, f); else fs.rmSync(tmp);
   return same;
 }
-function syncTable(dir) {
+function syncTable(dir, add) {
   return withLock(path.join(dir, '.table.lock'), () => {
     const changed = new Set(); const created = new Set();
     for (let i = 0; i < 5; i++) {
-      const r = planTable(dir);
+      const r = planTable(dir, add);
       r.created.forEach((s) => created.add(s));
       // 有一个文件刚被别人改过，就整个重读重算
       if (!r.stale.every(([f, before, text]) => replaceIf(f, before, text) && changed.add(path.relative(dir, f)))) continue;
       if (changed.size) log(dir, { type: 'table', changed: [...changed] });
+      // 刚写完的也记成对过：表的样子取现在的，再读一遍确认就是刚才写的那些
+      if (r.stale.length && !r.problems.length) {
+        const { files } = lookNow(dir, readState(dir)); const now = readTable(dir);
+        if (now.overview === r.overview && now.pages.size === r.pages.size && [...r.pages].every(([k, text]) => now.pages.get(k) === text)) mark(dir, { ...r.before, files });
+      }
       return { ...r, changed: [...changed], created: [...created] };
     }
     throw new Error('总表文件一直有人在改，这次没写完，没有盖掉别人的内容');
@@ -213,11 +230,11 @@ function parkJudge(dir, id, key) {
   console.log(`${id} ${key} 已休眠，收到裁决请求时会在原 pane 唤醒`);
 }
 // 关闭实验时更新总表。任务已经关掉了，这里出错只提示，不影响关闭
-function tableOnClose(dir, id, flag) {
+function tableOnClose(dir, id, flag, was) {
   if (flag === false) return;
   if (flag !== true) { console.log(`  任务卡没写清是不是实验，没进实验总表。是实验就在卡上补“## 是不是实验”写“是”，报告补“${EXP_SECTION}”，再运行 crew table`); return; }
   try {
-    const r = syncTable(dir);
+    const r = syncTable(dir, was && { id, was });
     const rec = r.records.find((x) => x.id === id);
     const bad = r.problems.find((p) => p.id === id);
     if (rec) console.log(`  已写进实验总表 experiments/${rec.slug}.md${r.created.includes(rec.slug) ? '（新建的问题组，在总览里给它补两三句现状）' : ''}${rec.supersedes.length ? `；取代 ${rec.supersedes.map((s) => s.old).join('、')}` : ''}。结论改变了总览里的覆盖表或现状时，同一轮改总览`);
@@ -326,22 +343,27 @@ function experimentGaps(dir, st, id, rep) {
   if (flag !== true) return `${flagIssue(t.card, flag)}。任务卡由上级改，用 crew ask 请上级补`;
   const files = readTable(dir);
   if (rep[EXP_SECTION] === undefined) return `任务卡标了是实验，报告里还没有“${EXP_SECTION}”一节（${t.report}）。把下面这段加在“## 结论”前面，逐项填：\n${experimentForm(files.pages)}`;
-  const { records, groups } = tableRecords(dir, st, files);
-  const opt = { groups, known: knownIn(st, files) };
-  const { issues, record } = recordOf(dir, id, t, opt);
-  // 已交付、还没关闭的也算进来，免得两个互相取代的都交付了
-  const waiting = Object.entries(st.tasks).filter(([k, x]) => k !== id && x.state === 'done' && !x.group && cardFlag(x) === true).map(([k, x]) => recordOf(dir, k, x, opt).record);
-  const all = [...records, ...waiting, record];
-  let links;
-  // 程序块坏了就读不出旧标记：不拦交付，写表时会报错，修好后再查
-  try { links = linksOf({ ...files, records: all }); } catch { links = linksOf({ overview: '', pages: new Map(), records: all }); }
-  const loop = cycleOf(id, links);
-  if (loop) issues.push(loop);
+  const check = ({ records, groups }) => {
+    const opt = { groups, known: knownIn(st, files) };
+    const { issues, record } = recordOf(dir, id, t, opt);
+    // 已交付、还没关闭的也算进来，免得两个互相取代的都交付了
+    const waiting = Object.entries(st.tasks).filter(([k, x]) => k !== id && x.state === 'done' && !x.group && cardFlag(x) === true).map(([k, x]) => recordOf(dir, k, x, opt).record);
+    const all = [...records, ...waiting, record];
+    let links;
+    // 程序块坏了就读不出旧标记：不拦交付，写表时会报错，修好后再查
+    try { links = linksOf({ ...files, records: all }); } catch { links = linksOf({ overview: '', pages: new Map(), records: all }); }
+    const loop = cycleOf(id, links);
+    return loop ? [...issues, loop] : issues;
+  };
+  // 总表对过、没变，以前的组和取代关系表里都有，不用逐份重读。查出问题再从头查一遍，说法以报告为准
+  if (same(dir, lookNow(dir, st))?.open === 0 && !check({ records: [], groups: [...files.pages.keys()] }).length) return '';
+  const issues = check(tableRecords(dir, st, files));
   return issues.length ? `报告开头的“${EXP_SECTION}”没填好（${t.report}）：\n${issues.map((x) => `  ${x}`).join('\n')}` : '';
 }
 // 总表和报告对不上的地方，一直提醒到写齐为止
-function tableWarnings(dir) {
+function tableWarnings(dir, st) {
   try {
+    if (same(dir, lookNow(dir, st))) return [];
     const { problems, unwritten, stale } = planTable(dir);
     const files = stale.map(([f]) => path.relative(dir, f)).join('、');
     return [...problems.map((p) => `已关闭的实验没写进总表，${p.text}；补好后运行 crew table`),
@@ -477,6 +499,7 @@ function recordTry(dir, s, tx, id, t) {
   const { seen, moved } = got;
   const line = `- ${localTime().slice(0, 10)} ${id}，${way.guess}：${seen}。${firstLine(rep['结论'])}｜那个数：${moved}｜${path.relative(dir, t.report)}`;
   const stuck = addTry(d, { id, run: t.starts || 1, guess: way.guess, seen, moved, at: nowIso() }, s.seq?.U || 0);
+  if (s.version === 2) trimTries(d); // 全的在方向页“试过什么”和 log.jsonl 里
   (d.unwritten ||= []).push(line);
   let err = '';
   try { writePage(dir, tx, f, d); } catch (e) { err = `，但方向页没写上：${e.message}。下次写这一页时自动补：\n  ${line}`; }
@@ -611,7 +634,7 @@ function cmdDirection(argv) {
 }
 function cmdMainline() {
   const dir = crewDir();
-  const { coord, decisions } = readState(dir);
+  const { coord, decisions } = whole(readState(dir)); // 用户最近说的可能已经单独存了
   console.log(mainlineText(projectFor(dir, null).secs, coord, decisions));
 }
 
@@ -727,12 +750,16 @@ function close(dir, s, tx, id, t) {
   const live = mainAgent(s) && round && !rotationDue;
   if (live) round.closed = (round.closed || 0) + 1;
   const flag = hasTable(dir) ? cardFlag(t) : false;
+  // 关的不是实验，表不用动：原来对过的接着算对过。是实验就先作废，写齐了再记
+  const was = hasTable(dir) ? same(dir, lookNow(dir, s)) : null; const plain = !flag && flag !== '';
+  if (hasTable(dir) && !plain) forget(dir);
   return {
     fields: hasTable(dir) && t.state !== 'done' ? { undelivered: true } : {},
     events: tried?.seen ? [{ type: 'direction-try', id, direction: tried.dir, seen: tried.seen, moved: tried.moved }] : [],
     text: [tried?.msg, rethink, ways.length && `它带的方向 ${ways.join('、')} 转给协调会话；重新启动后还由它带，就 crew direction ${ways[0]} --owner ${id}`].filter(Boolean).join('\n  '),
     after() {
-      if (hasTable(dir)) tableOnClose(dir, id, flag);
+      if (was && plain) mark(dir, plusOne(was, id, t));
+      if (hasTable(dir)) tableOnClose(dir, id, flag, was);
       if (live) console.log(`  ${roundLine(round)}。答完了就 ${ANSWER_USE}，没答完接着做${round.closed >= 3 ? `\n  这一轮已经关了 ${round.closed} 个任务还没答完。回头看主线：剩下的事真能推进${round.main || '主线'}吗？不能就就此收住，如实写答到哪` : ''}`);
     },
   };
@@ -793,7 +820,7 @@ function status(dir, st) {
 }
 function warnings(dir, st) {
   const wrong = wrongJudge(dir, st);
-  return [...(wrong ? [wrongJudgeText(st, wrong)] : []), ...(hasTable(dir) ? tableWarnings(dir) : [])];
+  return [...(wrong ? [wrongJudgeText(st, wrong)] : []), ...(hasTable(dir) ? tableWarnings(dir, st) : [])];
 }
 // 接管后先看主线；没有这一节、也没写过本轮卡的项目不提
 function coordTaken(dir, st) {
@@ -860,7 +887,7 @@ return {
   nextText: { judge: '等守门者裁决' },
   json: (dir, st) => ({
     judge: st.judge || null,
-    directions: Object.entries(st.directions || {}).map(([id, d]) => ({ id, title: d.title, state: d.state, stuck: !!d.stuck, owner: d.owner, tries: (d.tries || []).length, page: directionPath(dir, id) })),
+    directions: Object.entries(st.directions || {}).map(([id, d]) => ({ id, title: d.title, state: d.state, stuck: !!d.stuck, owner: d.owner, tries: triesOf(d), page: directionPath(dir, id) })),
     judgments: openJudgments(st).map(([id, j]) => ({ id, from: j.from, to: j.to, text: j.text })),
   }),
   coordJson: (coord) => ({ round: coord.round ? { question: coord.round.question, done: coord.round.done } : null }),

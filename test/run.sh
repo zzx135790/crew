@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # 并行跑全部命令行自测：每一项用自己的临时目录和 tmux 会话，互不影响。有一项失败就返回非零并打印它的输出。
+# CREW_TEST_LAYOUT=single test/run.sh：同样的各项，换成旧项目的存法（全在一份 crew.json 里）再跑一遍
 set -uo pipefail
 D="$(cd "$(dirname "$0")" && pwd)"
 source "$D/test-home.sh"
@@ -24,7 +25,7 @@ start core-only node "$D/core-only.mjs"
 start grants node "$D/grants.mjs"
 for p in init rest; do start "aftermath-$p" node "$D/aftermath.mjs" "$p"; done
 for c in done ask reply decide close new spawn discuss; do start "crash-$c" node "$D/crash.mjs" "$c"; done
-for i in 1 2 3 4 5 6; do start "table-faults-$i" "$D/table-faults.sh" "$i"; done
+for i in 1 2 3 4 5 6 7; do start "table-faults-$i" "$D/table-faults.sh" "$i"; done
 bad=0
 for i in "${!pids[@]}"; do
   if wait "${pids[$i]}"; then tail -n 1 "$L/${names[$i]}"; else bad=1; echo "失败：${names[$i]}"; cat "$L/${names[$i]}"; fi

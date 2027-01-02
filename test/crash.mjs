@@ -9,6 +9,8 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { bin, dir, env, fill, mux, tmp, withProject, crew, as, state, CARD, REPORT } from './fixture.mjs';
+import { commit, readState } from '../lib/store.mjs';
+import { whole } from '../lib/cold.mjs';
 
 const KILL = fileURLToPath(new URL('kill-at.cjs', import.meta.url));
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -20,7 +22,7 @@ const call = (where, task, args, vars = {}) => new Promise((resolve) => {
   p.stdout.on('data', (d) => { out += d; }); p.stderr.on('data', (d) => { err += d; });
   p.on('close', (code, signal) => resolve({ code, signal, out, err }));
 });
-const load = (d) => JSON.parse(fs.readFileSync(path.join(d, 'crew.json'), 'utf8'));
+const load = (d) => whole(readState(d));
 const log = (d) => fs.readFileSync(path.join(d, 'log.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
 const got = (f) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '');
 const times = (s, x) => s.split(x).length - 1;
@@ -105,11 +107,13 @@ await withProject(async () => {
   const copy = () => {
     const d = path.join(tmp, `c${++k}`); fs.cpSync(dir, d, { recursive: true, verbatimSymlinks: true });
     fs.cpSync(path.join(tmp, 'repo'), `${d}-repo`, { recursive: true }); // worktree 和分支也各用各的
-    const s = JSON.parse(fs.readFileSync(path.join(d, 'crew.json'), 'utf8').replaceAll(dir + '/', d + '/').replaceAll(`"${tmp}/repo"`, `"${d}-repo"`));
+    const closed = path.join(d, 'closed');
+    for (const f of ['crew.json', ...(fs.existsSync(closed) ? fs.readdirSync(closed, { recursive: true }).filter((x) => x.endsWith('.json')).map((x) => path.join('closed', x)) : [])]) {
+      fs.writeFileSync(path.join(d, f), fs.readFileSync(path.join(d, f), 'utf8').replaceAll(dir + '/', d + '/').replaceAll(`"${tmp}/repo"`, `"${d}-repo"`));
+    }
     const pane = (who) => mux('new-window', '-d', '-t', 'probe:', '-P', '-F', '#{pane_id} #{window_id}', `: 'CREW_TASK=${who}'; exec cat >> ${d}/got-${who}`).split(' ');
     const [c] = pane('coord'); const [p, w] = pane('T1');
-    s.coord.pane = c; Object.assign(s.tasks.T1, { pane: p, window: w }); delete s.tasks.T1.binding;
-    fs.writeFileSync(path.join(d, 'crew.json'), JSON.stringify(s, null, 2) + '\n');
+    commit(d, (s) => { s.coord.pane = c; Object.assign(s.tasks.T1, { pane: p, window: w }); delete s.tasks.T1.binding; });
     return { d, panes: { coord: c, T1: p } };
   };
   const [task, args] = C.run;

@@ -26,7 +26,7 @@ for l in open(sys.argv[1], encoding="utf-8"):
 # 从 decide 的输出里取编号（不能直接找 U：临时目录名里也可能有）
 uid() { sed -n 's/^已记入 .*：\(U[0-9][0-9]*\)。之后.*/\1/p'; }
 # 读状态里的一项
-dec() { node -e 'const s=require(process.argv[1]); console.log(JSON.stringify(eval("s."+process.argv[2])??null))' "$CREW_DIR/crew.json" "$1"; }
+dec() { sget "$1"; }
 logq() { grep -c "$1" "$(logx)" || true; }
 
 if part basic; then
@@ -99,6 +99,7 @@ out=$("$CREW" status T404 2>&1) && fail "没有的任务应报错"; grep -q '没
 out=$("$CREW" status --al 2>&1) && fail "认不出的选项应报错"; grep -q '用法: crew status' <<<"$out" || fail "提示: $out"
 out=$("$CREW" send T1-rev 补一句); grep -q '已关闭的任务用 crew status <ID> 看' <<<"$out" || fail "没送到的消息在哪看: $out"
 "$CREW" status > "$T/st"; grep -q '另有 1 个已关闭（有消息没送到的：T1-rev）' "$T/st" || fail "已关闭的任务有没送到的消息时应说明: $(cat "$T/st")"
+! grep -q '要处置：给 T1-rev' "$T/st" || fail "它的消息等接续再送，末行点过名就够了，不该再催处置: $(cat "$T/st")"
 "$CREW" status T1-rev | grep -q '1 条待送（窗口已不存在）' || fail "单看时应写出待送的消息"
 "$CREW" send T1 "修正一处小错，无需再 done" >/dev/null
 echo c > "$WT/f.txt"
@@ -113,7 +114,7 @@ CREW_TASK=T1 "$CREW" send up "小错已修 $rev" >/dev/null
 [[ $(git -C "$WT" rev-parse --abbrev-ref HEAD) == crew/T1 ]] || fail "应沿用 crew/T1"
 git -C "$WT" log --oneline | grep -q r1 || fail "应保留之前的提交"
 grep -q '接续：这是 T1 的第 2 次启动' "$CREW_DIR/tasks/T1.brief.md" || fail "开工包应有接续说明"
-node -e 'const s=require(process.argv[1]); if(s.tasks.T1.history.length!==1) process.exit(1)' "$CREW_DIR/crew.json" || fail "history"
+[[ $(dec tasks.T1.history.length) == 1 ]] || fail "history"
 
 # 6. 技能：目标平台有 → 写进开工包；没有 → 拒绝并清理 worktree
 mkdir -p "$T/repo/.agents/skills/demo-skill"
@@ -177,7 +178,7 @@ done
 for _ in $(seq 40); do waiting empty || break; sleep 0.5; done
 grep -q '消息-empty' "$T/got-empty" || fail "重画后输入框是空的，应送达"
 grep -q '"redraw"' "$T/crew-stale/log.jsonl" && fail "没排够时间不应重画"
-node -e 'const fs=require("fs"),p=process.argv[1],s=JSON.parse(fs.readFileSync(p)); for (const m of Object.values(s.mail)) m.at=new Date(Date.parse(m.at)-200000).toISOString(); fs.writeFileSync(p,JSON.stringify(s))' "$T/crew-stale/crew.json"
+CREW_DIR=$T/crew-stale sedit 'for (const m of Object.values(s.mail)) m.at=new Date(Date.parse(m.at)-200000).toISOString()'
 for _ in $(seq 40); do waiting stale || break; sleep 0.5; done
 grep -q '消息-stale' "$T/got-stale" || fail "花屏排久了应重画后送达"
 for k in $kinds; do
@@ -289,7 +290,7 @@ NODE
 # 下级一直没收到：告诉上级，只说一次
 card T1; "$CREW" spawn T1 codex --readonly >/dev/null
 TP=$(dec tasks.T1.pane | tr -d '"')
-node -e 'const f=process.argv[1],fs=require("fs"),s=JSON.parse(fs.readFileSync(f));delete s.tasks.T1.binding;s.tasks.T1.strictInstance=false;fs.writeFileSync(f,JSON.stringify(s))' "$CREW_DIR/crew.json"
+sedit 'delete s.tasks.T1.binding;s.tasks.T1.strictInstance=false'
 tmux respawn-pane -k -t "$TP" "exec env 'CREW_TASK=T1' node '$T/eat.mjs' '$T/eat-T1' 99" # 旧版没登记窗口的，靠启动命令里的任务号认
 for _ in $(seq 100); do [[ -e $T/eat-T1.up ]] && break; sleep 0.1; done
 CREW_TEST_UNSENT_MS=1000 TMUX_PANE=$P "$CREW" send T1 "$long" | grep -q '还没发出去' || fail "T1 应报没发出去"
@@ -356,7 +357,7 @@ sed 's/推荐甲/改推荐乙/' "$DD/summary.before-r4.md" > "$DD/summary.md"
 out=$("$CREW" discuss D1 --more 六 2>&1) && fail "超过 5 轮应拒绝"
 "$CREW" close D1 | grep -q '讨论 D1 已关闭' || fail "关闭讨论"
 "$CREW" status D1 > "$T/st"; grep -q '^讨论 D1：已关闭' "$T/st" && grep -q '^D1-A .*恢复：cd ' "$T/st" || fail "关闭的讨论也能单看: $(cat "$T/st")"
-node -e 'const s=require(process.argv[1]); if(s.discussions.D1.phase!=="closed"||s.tasks["D1-A"].state!=="closed") process.exit(1)' "$CREW_DIR/crew.json" || fail "讨论和成员都应关闭"
+[[ $(dec discussions.D1.phase)$(dec 'tasks["D1-A"].state') == '"closed""closed"' ]] || fail "讨论和成员都应关闭"
 out=$("$CREW" spawn D1 claude 2>&1) && fail "讨论编号不能再当任务号"
 
 fi
@@ -502,7 +503,7 @@ CREW_TASK=T9 "$CREW" new T9-D2 再议 --discuss >/dev/null
 fill_topic T9-D2
 out=$(CREW_TASK=T9 "$CREW" discuss T9-D2 --members codex,claude 2>&1) && fail "上一个讨论没关不能再开"
 "$CREW" close T9 | grep -q '讨论 T9-D1 已关闭' || fail "关任务应连带关它发起的讨论"
-node -e 'const s=require(process.argv[1]); if(s.tasks["T9-D1-B"].state!=="closed") process.exit(1)' "$CREW_DIR/crew.json" || fail "讨论成员应已关闭"
+[[ $(dec 'tasks["T9-D1-B"].state') == '"closed"' ]] || fail "讨论成员应已关闭"
 
 fi
 if part levels; then
@@ -794,7 +795,7 @@ card T45
 for how in "rebrief T45" "reopen T45 只读"; do
   sed -i "0,/^x\$/s//依据 $BG/" "$CREW_DIR/tasks/T45.md"
   "$CREW" spawn T45 claude --readonly --allow "$BG" >/dev/null
-  node -e 'const fs=require("fs"),f=process.argv[1],s=JSON.parse(fs.readFileSync(f));delete s.tasks.T45.cardAtSpawn;fs.writeFileSync(f,JSON.stringify(s,null,2))' "$CREW_DIR/crew.json"
+  sedit 'delete s.tasks.T45.cardAtSpawn'
   sed -i "s/^依据 $BG\$/只读/" "$CREW_DIR/tasks/T45.md"
   "$CREW" $how >/dev/null; "$CREW" close T45 >/dev/null
   out=$("$CREW" spawn T45 claude --readonly); "$CREW" close T45 >/dev/null
@@ -900,7 +901,7 @@ kept=$(sed -n 's/.*移之前的整页留在 \(.*\.md\)$/\1/p' <<<"$out")
 cp "$T/p1" "$PJ"; cp "$T/h1" "$H"
 # 已关闭的补归档：不碰窗口（旧编号可能已经是别的任务的）；日志写不进去也算移好了
 W51=$(dec "tasks.T5.window" | tr -d '"'); P51=$(dec "tasks.T5.pane" | tr -d '"')
-node -e 'const fs=require("fs"),p=process.argv[1],s=JSON.parse(fs.readFileSync(p)); Object.assign(s.tasks.T51,{window:process.argv[2],pane:process.argv[3]}); fs.writeFileSync(p,JSON.stringify(s))' "$CREW_DIR/crew.json" "$W51" "$P51"
+sedit 'Object.assign(s.tasks.T51,{window:argv[0],pane:argv[1]})' "$W51" "$P51"
 hook 'fs.appendFileSync = (p, ...r) => { if (String(p).endsWith("/log.jsonl")) throw new Error("ENOSPC 模拟"); return add(p, ...r); };'
 arch() { grep -c '"type":"archive","id":"T51"' "$CREW_DIR/log.jsonl" || true; }; n=$(arch)
 hooked close T51 --archive > "$T/o" 2>&1 && grep -q '已原样移到' "$T/o" && grep -q '还有几样没写齐.*ENOSPC 模拟' "$T/o" || fail "已关闭的也能归档；换上之后出错只提醒: $(cat "$T/o")"
@@ -1102,7 +1103,7 @@ no '没有“## 用户怎么说”一节' decide 再来 --scope x --case 'F1 退
 cmp -s "$D/F1.md" "$T/f1" && [[ $(dec seq.U) == "$N" ]] && ! grep -q '^> 再来' "$CREW_DIR/DECISIONS.md" && ! ls "$D" "$CREW_DIR" | grep -E '\.(tmp|old|lock)$' || fail "写不进去时账本也应撤回"
 
 # 11. 有这条规则之前启动过的任务（状态里没有 way）：接续只提醒；有这一节但没写好的照样拒绝
-"$CREW" close K4 >/dev/null; node -e 'const f=process.argv[1], fs=require("fs"), s=JSON.parse(fs.readFileSync(f)); delete s.tasks.K4.way; fs.writeFileSync(f, JSON.stringify(s, null, 2))' "$CREW_DIR/crew.json"
+"$CREW" close K4 >/dev/null; sedit 'delete s.tasks.K4.way'
 sed -i '/^## 方向$/,/^不涉及$/d; /^- 方向：$/d; /^- 猜测：$/d; /^- 结果[一二]：$/d' "$CREW_DIR/tasks/K4.md"
 "$CREW" spawn K4 claude --readonly | grep -q '提醒：任务卡没有“## 方向”一节' || fail "旧卡接续应能启动并提醒"
 "$CREW" close K4 >/dev/null; printf '\n## 方向\n- 方向：\n' >> "$CREW_DIR/tasks/K4.md"; no '没写好' spawn K4 claude --readonly
@@ -1183,7 +1184,7 @@ stop "$A"
 # 两件事撞在一起：先写进状态的算数。held <命令…>：让它停在锁外，这时用 node 改 crew.json，再放行
 held() {
   local js=$1; shift; mkdir "$CREW_DIR/.state.lock"; "$@" > "$T/o" 2>&1 & local p=$!; sleep 1
-  node -e 'const fs=require("fs"),f=process.argv[1],s=JSON.parse(fs.readFileSync(f));eval(process.argv[2]);fs.writeFileSync(f,JSON.stringify(s,null,2)+"\n")' "$CREW_DIR/crew.json" "$js"
+  node "$PKG/test/state.mjs" poke "$CREW_DIR" "$js"
   rmdir "$CREW_DIR/.state.lock"; if wait $p; then return 0; else return 1; fi
 }
 A=$(mk 戊); G=$(mk 己); go "$A" H1 H2 H3
@@ -1405,7 +1406,7 @@ card A; card B; card Next; card L
 ok spawn L claude --lead --readonly
 ok spawn A codex --readonly
 ok spawn B claude --readonly
-node -e 'const f=process.argv[1],s=require(f); Object.assign(s.coord.health,{sent:10,received:14,closed:6,compacted:true}); require("fs").writeFileSync(f, JSON.stringify(s))' "$CREW_DIR/crew.json"
+sedit 'Object.assign(s.coord.health,{sent:10,received:14,closed:6,compacted:true})'
 CREW_TASK=A "$CREW" send up 到线 >/dev/null
 main_run status
 [[ $(dec coord.rotationDue) == null ]] && ! grep -q '建议轮换\|必须轮换' "$T/o" || fail "计数和旧压缩标记均不触发轮换"
@@ -1556,7 +1557,7 @@ grep -q '独立重评的原始证据' "$T/o" || fail "重评交接不应把旧�
 
 # 连着没推进主线就刹车；协调会话自己批资源
 project stall
-next() { node -e 'const f=process.argv[1],s=require(f); s.coord.rotation={key:"R9",phase:"waiting",from:"x",requestedAt:new Date().toISOString()}; require("fs").writeFileSync(f, JSON.stringify(s))' "$CREW_DIR/crew.json"; ok rotate coord --accept R9; } # 直接跳到等接管
+next() { sedit 's.coord.rotation={key:"R9",phase:"waiting",from:"x",requestedAt:new Date().toISOString()}'; ok rotate coord --accept R9; } # 直接跳到等接管
 answer() { ok round --answered "$1" --moved "$2"; next; }
 open_round 检查一; answer 查了一 没有; open_round 检查二; ok rotate coord --due phase; next
 refuse '连着 2 轮没推进主线' round 检查三 --done 查完 "${MAIN[@]}"; grep -q '检查二 → 没答完' "$T/o" || fail "应摆出那几轮: $(cat "$T/o")"
@@ -1579,7 +1580,7 @@ open_round 推进后重新数; grep -q '写法和上次不同' "$T/o" || fail "�
 ok mainline; grep -q '第一种能用' "$T/o" && grep -q 照你说的改 "$T/o" && ! grep -q '「【' "$T/o" || fail "主线应只列用户原话: $(cat "$T/o")"
 "$CREW" init "$CREW_DIR" --pane "$P" --agent claude >/dev/null; [[ $(dec coord.trail.length) == 5 ]] || fail "重绑应保留轨迹"
 "$CREW" rules | grep -q '问2：换个物体还行不行' || fail "协调会话的规则应带主线"
-sed -i '/^- 问[12]：/d' "$CREW_DIR/PROJECT.md"; node -e 'const f=process.argv[1],s=require(f); delete s.coord.round; require("fs").writeFileSync(f, JSON.stringify(s))' "$CREW_DIR/crew.json"
+sed -i '/^- 问[12]：/d' "$CREW_DIR/PROJECT.md"; sedit 'delete s.coord.round'
 refuse '项目页没有“主线待答问题”' round 检查六 --done 查完 "${MAIN[@]}"
 python3 - "$CREW_DIR/PROJECT.md" <<'PY'
 import sys; p=sys.argv[1]; s=open(p).read(); open(p,'w').write(s.replace('## 当前范围\n','## 当前范围\n'+'长'*1600+'\n',1))
@@ -1717,7 +1718,7 @@ if cx after new After 接班后; then fail "独立重评后要重新写本轮卡
 cx after round 重新判断 --done 有结论 "${MAIN[@]}"; cx after new After 接班后 || fail "接管后新线程应可继续"
 # 没到期、自己要求换的：问题没变，本轮卡接着用
 sleep 0.3; cx after rotate coord || fail "$(cat "$T/o")"
-node -e 'const f=process.argv[1],s=require(f); Object.assign(s.coord.rotation,{phase:"waiting",from:"after"}); require("fs").writeFileSync(f, JSON.stringify(s))' "$CREW_DIR/crew.json"
+sedit 'Object.assign(s.coord.rotation,{phase:"waiting",from:"after"})'
 CODEX_THREAD_ID=third TMUX_PANE=$CP "$CREW" rotate coord --accept R8 >"$T/o" 2>&1 || fail "$(cat "$T/o")"
 grep -q '本轮卡接着用.*重新判断' "$T/o" && [[ $(dec coord.round.question) == '"重新判断"' ]] || fail "没到期就换，本轮卡应留着: $(cat "$T/o")"
 accept_tip
@@ -1791,7 +1792,7 @@ tmux rename-window -t "$(dec tasks.N2.window | tr -d '"')" N2-手工改的; row 
 sed -i 's/^“审: 读出.代码”$/跑实验/' "$B/N1.md"; "$CREW" spawn N1 codex --readonly >/dev/null; is N1 N1-跑实验; "$CREW" close N1 >/dev/null
 "$CREW" name N1 先定名 | grep -q 先记下 || fail "没窗口应说明"; "$CREW" spawn N1 claude --readonly >/dev/null; is N1 N1-先定名
 # 6. 改这个功能之前启动的任务：没有登记短名，窗口是旧名字
-node -e 'const f=process.argv[1],fs=require("fs"),s=JSON.parse(fs.readFileSync(f));for(const k of ["short","cardShort","binding"])delete s.tasks.N2[k];fs.writeFileSync(f,JSON.stringify(s))' "$CREW_DIR/crew.json"
+sedit 'for(const k of ["short","cardShort","binding"])delete s.tasks.N2[k]'
 W2=$(dec tasks.N2.window | tr -d '"'); tmux set-option -wu -t "$W2" @crew_window; tmux rename-window -t "$W2" N2-claude; row N2 claude
 "$CREW" name N2 >/dev/null; is N2 N2-审N1; row N2 审N1
 # 手工改掉了前缀也认得出；列不出窗口要报错，不能只改记录
@@ -1800,7 +1801,7 @@ mkdir "$T/mock"; printf '#!/bin/sh\ncase "$*" in *list-windows*) exit 1;; esac\n
 PATH="$T/mock:$PATH" "$CREW" name N2 新名 >/dev/null 2>&1 && fail "列不出窗口应报错"; is N2 N2-核对; row N2 核对
 # 编号被别的会话的窗口占了，名字也像：不改别人的窗口，status 也不说窗口在
 tmux new-session -d -s "$S-b" -n N2-claude -c "$T" cat; own_tmux "$S-b"
-node -e 'const [f,pane,window]=process.argv.slice(1),fs=require("fs"),s=JSON.parse(fs.readFileSync(f));Object.assign(s.tasks.N2,{pane,window});fs.writeFileSync(f,JSON.stringify(s))' "$CREW_DIR/crew.json" $(tmux display -p -t "$S-b:" '#{pane_id} #{window_id}')
+sedit 'Object.assign(s.tasks.N2,{pane:argv[0],window:argv[1]})' $(tmux display -p -t "$S-b:" '#{pane_id} #{window_id}')
 out=$("$CREW" name N2 新名 2>&1) && fail "认不准的窗口不应改名"; grep -q '核对不出' <<< "$out" || fail "应说明没改: $out"; is N2 N2-claude
 row N2 核对; grep -q '^N2 .*窗口对不上' "$T/st" || fail "认不准的窗口 status 应说明"
 tmux kill-session -t "$S-b"
@@ -1816,7 +1817,7 @@ out=$("$CREW" name N1-D2 新短名 2>&1) && fail "没启动的讨论改名应报
 named N1-D2 比两种问法; "$CREW" discuss N1-D2 --approve >/dev/null; as N1 discuss N1-D2 --members codex,claude >/dev/null; is N1-D2-A N1-D2-A-比两种问法
 # 以前关掉的成员没登记短名：从议题卡标题取，不把讨论编号当名字
 "$CREW" close ND >/dev/null; sed -i '/^选哪种头$/d' "$B/ND.md"
-node -e 'const f=process.argv[1],fs=require("fs"),s=JSON.parse(fs.readFileSync(f));for(const k of ["short","cardShort"])delete s.tasks["ND-A"][k];fs.writeFileSync(f,JSON.stringify(s))' "$CREW_DIR/crew.json"; row ND-A 用哪种头
+sedit 'for(const k of ["short","cardShort"])delete s.tasks["ND-A"][k]'; row ND-A 用哪种头
 fi
 
 if part readonly; then

@@ -3,10 +3,9 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { bin, dir, env, events, fill, mux, run, state, text, tmp, withProject, crew, as, CARD, REPORT } from './fixture.mjs';
+import { edit, bin, dir, env, events, fill, mux, run, state, text, tmp, withProject, crew, as, CARD, REPORT } from './fixture.mjs';
 
 const no = (re, fn) => assert.throws(fn, (e) => { assert.match(e.stderr + e.stdout, re); return true; });
-const edit = (fn) => { const s = state(); fn(s); fs.writeFileSync(path.join(dir, 'crew.json'), JSON.stringify(s, null, 2) + '\n'); };
 const json = (...a) => JSON.parse(crew(null, 'status', ...a, '--json'));
 const lines = (...a) => crew(null, 'log', ...a, '--json').split('\n').filter(Boolean).map((l) => JSON.parse(l));
 const make = (id, ...more) => { crew(null, 'new', id, `做 ${id}`, ...more); fill(`tasks/${id}.md`, CARD); };
@@ -56,6 +55,9 @@ await withProject(async () => {
   // 正在启动的讨论也查得到；给程序读的命令不提醒重看规则
   edit((s) => { s.launching = { D7: { pid: 'x', at: new Date().toISOString(), by: 'coord', tasks: {}, event: {}, discussion: { phase: 'discuss', members: [], card: '/x', round: 1, rounds: 2 } } }; });
   assert.deepEqual([json('D7').discussion.phase, json('D7').discussion.step, json().discussions.map((d) => d.id)], ['launching', 'launching', ['D7']]); edit((s) => { delete s.launching; });
+  // 中止过的卡正在重新启动：只算一次
+  edit((s) => { s.plans.T90 = { title: '中止过', aborted: { at: new Date().toISOString(), reason: 'x' } }; }); edit((s) => { s.n = 1; }); const c0 = json().counts;
+  edit((s) => { s.launching = { T90: { pid: 'x', at: new Date().toISOString(), by: 'coord', tasks: {}, event: {} } }; }); assert.deepEqual(json().counts, { ...c0, launching: 1, aborted: c0.aborted - 1 }); edit((s) => { delete s.launching; delete s.plans.T90; });
 
   // 4. 事件：编号连着；消息从排队到送达能按编号对上；分批取不漏不重；导出不覆盖
   const every = lines(); const seqs = every.map((e) => e.seq); assert.deepEqual(seqs, seqs.map((_, i) => i + 1)); assert.equal(seqs.at(-1), state().eventSeq);
@@ -80,7 +82,17 @@ await withProject(async () => {
   // 6. 关了两千个：默认视图不跟着长，只报个数
   const [n, size] = [crew(null, 'status').split('\n').length, JSON.stringify(json()).length];
   edit((s) => { for (let i = 0; i < 2000; i++) s.tasks[`H${i}`] = { ...s.tasks.T1, pane: '%999999' }; });
-  const big = crew(null, 'status'); assert.equal(big.split('\n').length, n); assert.match(big, /另有 2002 个已关闭/); assert.doesNotMatch(big, /H1\b/);
+  const single = process.env.CREW_TEST_LAYOUT === 'single'; const big = crew(null, 'status'); assert.equal(big.split('\n').length, n + single); assert.equal(/crew store/.test(big), single, '一整份的才提醒可以分开存'); assert.match(big, /另有 2002 个已关闭/); assert.doesNotMatch(big, /H1\b/);
   assert.ok(JSON.stringify(json()).length - size < 20); assert.equal(json().counts.completed, 2001); assert.equal(json('--all').tasks.length, 2003);
+
+  // 7. 备份和恢复：位置不对的先拦下，什么都不建；照提示恢复以后，状态、历史、日志和备份时一样
+  const bak = path.join(tmp, 'bak'); const was = [crew(null, 'status', '--all', '--json'), crew(null, 'log', '--json')];
+  no(/用法/, () => crew(null, 'store', 'backup')); no(/不能放在协作目录里面/, () => crew(null, 'store', 'backup', path.join(dir, 'bak'))); no(/没有 .*这个目录/, () => crew(null, 'store', 'backup', path.join(tmp, '没有/bak')));
+  no(/只有协调会话|实例编号/, () => crew('T1', 'store', 'backup', bak)); assert.ok(!fs.existsSync(bak));
+  assert.match(crew(null, 'store', 'backup', bak), /已备份到 .*2002 个任务[^]*没带 worktrees/); no(/已经有了/, () => crew(null, 'store', 'backup', bak));
+  crew(null, 'decide', '备份以后才说的', '--scope', '恢复后应该没有');
+  fs.renameSync(dir, `${dir}-坏的`); fs.cpSync(bak, dir, { recursive: true, verbatimSymlinks: true });
+  const back = [crew(null, 'status', '--all', '--json'), crew(null, 'log', '--json')]; const timeless = (x) => JSON.stringify(JSON.parse(x), (k, v) => (/^(at|generatedAt|now)$/.test(k) ? 0 : v));
+  assert.equal(timeless(back[0]), timeless(was[0])); assert.equal(back[1], was[1]); assert.doesNotMatch(crew(null, 'status'), /要处置：(账本|log)/);
 });
 console.log('machine: 全部通过');

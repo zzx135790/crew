@@ -1,13 +1,13 @@
 // 真实命令 + 独立 tmux（cat 代替 agent）：任务的几种状态、前置、中止、取代、旧会话失效、旧项目补登记。
 import assert from 'node:assert/strict';
+import { spawn as background } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { dir, events, fill, run, bin, state, text, withProject, crew, as, CARD, REPORT } from './fixture.mjs';
+import { edit, dir, env, events, fill, run, bin, state, text, withProject, crew, as, CARD, REPORT } from './fixture.mjs';
 import { phaseOf } from '../lib/tasks.mjs';
 
 const no = (re, fn) => assert.throws(fn, (e) => { assert.match(e.stderr + e.stdout, re); return true; });
 const phase = (id) => phaseOf(state(), id).phase;
-const edit = (fn) => { const s = state(); fn(s); fs.writeFileSync(path.join(dir, 'crew.json'), JSON.stringify(s, null, 2) + '\n'); };
 const make = (id, ...more) => { crew(null, 'new', id, `做 ${id}`, ...more); fill(`tasks/${id}.md`, CARD); };
 const spawn = (id) => crew(null, 'spawn', id, 'claude', '--kind', 'search', '--readonly');
 const deliver = (id) => { if (!/\n测试/.test(text(`results/${id}.md`))) fill(`results/${id}.md`, REPORT); as(id, 'done'); };
@@ -108,7 +108,10 @@ await withProject(async () => {
   // 11. 负责人也在等它的下级：下级等的东西反过来等负责人，是绕了一圈
   make('T7', '--needs', 'L1'); no(/绕成一圈/, () => as('L1', 'relate', 'L1-2', 'add', 'needs', 'T7'));
   // 撤掉负责人：还没启动的下级也转给协调会话，编号不丢
-  crew(null, 'lead', 'L1', '--off'); assert.deepEqual([state().plans['L1-2'].parent, state().tasks['L1-1'].parent], ['coord', 'coord']); spawn('L1-2'); assert.equal(phase('L1-2'), 'running');
+  // 命令读完状态、等着锁的时候，L1 正好又建了一张卡：也要转
+  const off = edit((s) => { const p = background(bin, ['lead', 'L1', '--off'], { env: { ...env, CREW_DIR: dir }, stdio: 'ignore' }); const done = new Promise((r) => p.on('close', r)); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000); s.plans['L1-3'] = { ...s.plans['L1-2'], title: '刚建的' }; return done; });
+  assert.equal(await off, 0); assert.equal(state().plans['L1-3'].parent, 'coord');
+  assert.deepEqual([state().plans['L1-2'].parent, state().tasks['L1-1'].parent], ['coord', 'coord']); spawn('L1-2'); assert.equal(phase('L1-2'), 'running');
 
   // 事件和状态对得上
   const L = events(); assert.deepEqual(L.filter((e) => e.seq).map((e) => e.seq), Array.from({ length: state().eventSeq }, (_, i) => i + 1));

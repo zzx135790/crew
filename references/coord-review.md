@@ -31,4 +31,5 @@
 - **账本和 `crew.json` 对不上**：`crew decide --check` 列出两边各写了什么和补哪一边的命令。看清哪边是用户说的再补，不要照着改账本正文。
 - 任务中断、没法交接的，`crew close T3` 后再 `crew spawn T3 <平台>`。
 - 消息在排队：对方输入框里有字（多半是用户在打字）或有对话框，crew 在后台重试，不用你处理。
-- 要用程序读状态或翻历史：`crew status --json`、`crew log`，见 `interface.md`。不要直接读写 `crew.json`。
+- 要用程序读状态或翻历史：`crew status --json`、`crew log`，见 `interface.md`。不要直接读写 `crew.json` 和 `closed/`。
+- 要备份协作目录：`crew store backup <新目录>`，不要直接 `cp`，正好有人在写时会缺记录。

@@ -150,6 +150,14 @@ export function addTry(d, t, u) {
   return true;
 }
 
+// 在 crew.json 里只留最近几条，再早的只记个数：判断卡没卡住只看最近 MISSES 次
+const KEPT = 10;
+export function trimTries(d) {
+  const more = d.tries.length - KEPT;
+  if (more > 0) { d.tries.splice(0, more); d.earlier = (d.earlier || 0) + more; }
+}
+export const triesOf = (d) => (d.tries || []).length + (d.earlier || 0);
+
 // ---------- 总表 ----------
 
 const STATE = { queued: '排队', active: '在做', paused: '放一放', stopped: '停了' };
@@ -165,7 +173,7 @@ export function directionTable(all) {
     const last = (d.tries || []).at(-1);
     return `| ${[`${id} ${cell(d.title, 20)}`, `${stateName(d)}${running.length ? `，在跑 ${running.join('、')}` : ''}`,
       cell(page?.odd), cell(page?.guesses.find((g) => !g.out)?.text), cell(page?.number),
-      last ? `${d.tries.length} 次，最近 ${last.id}：${last.seen}，那个数${cell(last.moved, 30)}` : '还没试'].join(' | ')} |`;
+      last ? `${triesOf(d)} 次，最近 ${last.id}：${last.seen}，那个数${cell(last.moved, 30)}` : '还没试'].join(' | ')} |`;
   };
   return [`方向（在做 ${all.filter((x) => x.d.state === 'active').length}/${LIMIT}）：`, '',
     '| 方向 | 状态 | 怪事 | 现在猜 | 盯的数 | 试过 |', '|---|---|---|---|---|---|', ...shown.map(row),

@@ -5,11 +5,10 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { bin, dir, env, events, fill, info, mux, run, state, text, tmp, withProject, crew, as, CARD, REPORT } from './fixture.mjs';
+import { edit, bin, dir, env, events, fill, info, mux, run, state, text, tmp, withProject, crew, as, CARD, REPORT } from './fixture.mjs';
 
 const KILL = fileURLToPath(new URL('kill-at.cjs', import.meta.url));
 const no = (re, fn) => assert.throws(fn, (e) => { assert.match(e.stderr + e.stdout, re); return true; });
-const edit = (fn) => { const s = state(); fn(s); fs.writeFileSync(path.join(dir, 'crew.json'), JSON.stringify(s, null, 2) + '\n'); };
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (fn, what) => { for (let i = 0; i < 200; i++) { if (fn()) return; await wait(50); } assert.fail(`等不到：${what}`); };
 const both = (who, args, vars = {}) => { const r = spawnSync(process.execPath, [...(vars.CREW_KILL_AT || vars.CREW_KILL_COUNT ? ['--require', KILL] : []), bin, ...args], { cwd: tmp, encoding: 'utf8', env: { ...env, CREW_DIR: dir, ...(who ? { CREW_TASK: who, CREW_INSTANCE: state().tasks[who].instance } : {}), ...vars } }); return { ...r, all: r.stdout + r.stderr }; };
@@ -58,7 +57,7 @@ if (only !== 'init') await withProject(async () => {
   w = await cut('T2', false); no(/上次启动留下的 git 还在建 .*T2，等它停下/, () => start('T2')); const busy = () => run('ps', ['-A', '-ww', '-o', 'args=']).split('\n').some((l) => l.includes('worktree add') && l.includes(w));
   await until(() => !busy(), '留下的 git 停下'); slow(); start('T2'); await wait(300); whole('T2');
   // 建完了、没来得及登记的接着用，不删：里面可能有东西
-  crew(null, 'close', 'T2'); fs.writeFileSync(path.join(w, 'mine.txt'), '我的'); edit((s) => { s.plans = { T2: { title: 'T2', parent: 'coord', workdir: w } }; delete s.tasks.T2; }); start('T2'); assert.equal(fs.readFileSync(path.join(w, 'mine.txt'), 'utf8'), '我的');
+  crew(null, 'close', 'T2'); fs.writeFileSync(path.join(w, 'mine.txt'), '我的'); edit((s) => { s.plans.T2 = { title: 'T2', parent: 'coord', workdir: w }; delete s.tasks.T2; }); start('T2'); assert.equal(fs.readFileSync(path.join(w, 'mine.txt'), 'utf8'), '我的');
 
   // 2. 窗口编号落到别人的窗口上（tmux 重启过）：不往里打字、不关它；对上以后接着送
   const b = state().tasks.T2; const x = other(); edit((s) => { s.tasks.T2.pane = x; });
@@ -86,6 +85,7 @@ if (only !== 'init') await withProject(async () => {
 
   // 6. 窗口没了时排下的，接续以后送给新会话；旧版存成文件的也有人接着送，已关闭任务的等它接续
   mux('kill-pane', '-t', state().tasks.T1.pane); assert.match(crew(null, 'send', 'T1', '窗口没了时说的'), /目标窗口已不存在/); crew(null, 'close', 'T1');
+  crew(null, 'store', 'join');   // 旧版留下的文件只在一整份的项目里有：换成分开存时会先收进来
   for (const k of ['T1', 'T3']) { fs.mkdirSync(path.join(dir, 'outbox', k), { recursive: true }); fs.writeFileSync(path.join(dir, 'outbox', k, '1700000000000-abcdef.txt'), `旧版给 ${k} 的`); }
   run(bin, ['status'], { CREW_DIR: dir, ...now }); await until(() => /旧版给 T3 的/.test(screen(state().tasks.T3.pane)), '旧版的消息'); assert.ok(fs.existsSync(path.join(dir, 'outbox/T1/1700000000000-abcdef.txt')));
   assert.match(start('T1'), /消息 +2 条待送/); await until(() => /窗口没了时说的.*旧版给 T1 的|旧版给 T1 的.*窗口没了时说的/.test(screen(state().tasks.T1.pane)), '接续后送到');

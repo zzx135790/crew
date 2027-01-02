@@ -5,7 +5,7 @@
 source "$(dirname "$0")/setup.sh"
 setup --repo "$T/repo"
 
-get() { node -e 'const s=require(process.argv[1]); console.log(JSON.stringify(process.argv[2].split(".").reduce((x,k)=>x?.[k],s.tasks)??null))' "$CREW_DIR/crew.json" "$1"; }
+get() { sget "tasks['${1%%.*}']?.${1#*.}"; }
 show() { [[ -z ${SHOW:-} ]] || { echo "\$ crew $*"; cat "$T/o"; echo; }; }
 ok() { "$CREW" "$@" > "$T/o" 2>&1 || fail "$* 应放行: $(cat "$T/o")"; show "$@"; }
 # no <输出里应有的话> <命令…>：要拒绝，而且什么都不留下
@@ -76,7 +76,7 @@ ok close C; ok spawn C claude --readonly; is C.model '"sonnet"'; is C.pick.off f
 ok close A3; ok spawn A3 claude --readonly; is A3.model '"opus"'; is A3.effort '"high"'; is A3.pick null
 # 旧 crew.json 没有这些字段
 ok close B
-node -e 'const f=process.argv[1],s=require(f); for (const t of Object.values(s.tasks)) { delete t.pick; } Object.assign(s.tasks.B,{model:null,effort:null}); require("fs").writeFileSync(f, JSON.stringify(s))' "$CREW_DIR/crew.json"
+sedit 'for (const t of [...Object.values(s.tasks), s.tasks.B]) { delete t.pick; } Object.assign(s.tasks.B,{model:null,effort:null})'
 ok status; ok status C; hasnt '的默认'; ok reopen C 旧任务; ok rebrief C; ok rotate C; ok rotate C --cancel R1
 ok spawn B claude --readonly; is B.model null; is B.pick null
 ok close B; ok spawn B claude --readonly --kind edit; is B.model '"sonnet"'

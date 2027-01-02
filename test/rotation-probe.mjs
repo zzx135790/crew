@@ -6,7 +6,7 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { as, bin, CARD, crew, dir, env, events, fill, info, mux, REPORT, research, run, state, text, tmp, withProject } from './fixture.mjs';
+import { as, bin, CARD, crew, dir, edit, env, events, fill, info, mux, REPORT, research, run, state, text, tmp, withProject } from './fixture.mjs';
 
 const check = process.argv[2];
 if (!['ask', 'gate', 'wake', 'judge', 'repair', 'switch'].includes(check)) { console.error('要写检查哪一项：ask、gate、wake、judge、repair、switch'); process.exit(2); }
@@ -315,10 +315,7 @@ await withProject(async (coord) => {
     pids.push(info(pane, '#{pane_pid}'));
     assert.equal(new Set(pids).size, 3);
     // 模拟 tmux 已经换进程、状态文件还停留在换进程前的提交。
-    const torn = state();
-    torn.tasks.T3.binding = prev.binding;
-    torn.tasks.T3.rotation.phase = 'starting';
-    fs.writeFileSync(path.join(dir, 'crew.json'), JSON.stringify(torn));
+    edit((s) => { s.tasks.T3.binding = prev.binding; s.tasks.T3.rotation.phase = 'starting'; });
     assert.match(sw('R2'), /未重复/);
     assert.equal(state().tasks.T3.rotation.phase, 'waiting');
     assert.equal(state().tasks.T3.binding.pid, pids.at(-1));

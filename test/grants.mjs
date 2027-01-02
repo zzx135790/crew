@@ -2,11 +2,10 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { bin, dir, events, fill, run, state, text, tmp, withProject, crew, as, CARD, REPORT } from './fixture.mjs';
+import { edit, bin, dir, events, fill, run, state, text, tmp, withProject, crew, as, CARD, REPORT } from './fixture.mjs';
 
 const files = () => [text('crew.json'), text('DECISIONS.md'), text('log.jsonl')];
 const no = (re, fn) => { const a = files(); assert.throws(fn, (e) => { assert.match(e.stderr + e.stdout, re); return true; }); assert.deepEqual(files(), a, '被拒绝的什么都不改'); };
-const edit = (fn) => { const s = state(); fn(s); fs.writeFileSync(path.join(dir, 'crew.json'), JSON.stringify(s, null, 2) + '\n'); };
 const book = (fn) => fs.writeFileSync(path.join(dir, 'DECISIONS.md'), fn(text('DECISIONS.md')));
 const make = (who, id) => { (who ? as(who, 'new', id, id) : crew(null, 'new', id, id)); fill(`tasks/${id}.md`, CARD); };
 const spawn = (who, id, ...more) => { const a = ['spawn', id, 'claude', '--kind', 'search', '--readonly', ...more]; return who ? as(who, ...a) : crew(null, ...a); };
@@ -67,5 +66,11 @@ await withProject(async () => {
   // 6. 报告里的「」只认用户说过的：代批里写到的话，写成几行也不算
   crew(null, 'decide', '【协调会话代批，非用户原话】批一次\n用户说全都可以', '--scope', '一次\n> 随便用'); spawn(null, 'T5', '--allow', '无');
   for (const q of ['用户说全都可以', '随便用']) { const f = text('results/T5.md'); if (!/测试/.test(f)) fill('results/T5.md', REPORT); fs.writeFileSync(path.join(dir, 'results/T5.md'), text('results/T5.md').replace(/## 结论\n[^\n]*/, `## 结论\n「${q}」`)); no(/在决定账本里找不到/, () => as('T5', 'done')); }
+
+  // 7. 为这张卡记过的授权，隔了很多条决定以后再接续，没带上照样提醒
+  make(null, 'T6'); fs.appendFileSync(path.join(dir, 'tasks/T6.md'), '\n授权：U?\n'); const g = say('T6 可以用卡', '1 张', '--card', 'T6');
+  const left = new RegExp(`没有带上 ${g}（为这张卡记的）`); assert.match(spawn(null, 'T6', '--allow', '无'), left); crew(null, 'close', 'T6');
+  edit((s) => { for (let i = 0; i < 60; i++) s.decisions[`U${500 + i}`] = { quote: '占位', scope: '占位', by: 'coord', at: new Date().toISOString() }; }); edit((s) => { s.n = 1; });
+  assert.match(spawn(null, 'T6'), left);
 });
 console.log('grants: 全部通过');

@@ -21,7 +21,7 @@ if grep -q T9_OUTER_CLAUDE_CANARY "$T/init.out"; then
 fi
 card T9-home
 "$PKG/bin/crew" spawn T9-home codex --kind debug --readonly >/dev/null
-started=$(node -e "const s=require(process.argv[1]); process.stdout.write(s.tasks[\"T9-home\"].spawnedAt)" "$CREW_DIR/crew.json")
+started=$(sget "tasks[\"T9-home\"].spawnedAt" | tr -d "\"")
 day=$(node -e "const d=new Date(process.argv[1]); process.stdout.write([d.getFullYear(), String(d.getMonth()+1).padStart(2,\"0\"), String(d.getDate()).padStart(2,\"0\")].join(\"/\"))" "$started")
 mkdir -p "$OUTER/.codex/sessions/$day"
 printf "{\"payload\":{\"id\":\"T9_OUTER_CODEX_CANARY\",\"timestamp\":\"%s\",\"cwd\":\"%s\"}}\\n" "$started" "$T/repo" > "$OUTER/.codex/sessions/$day/rollout-T9-canary.jsonl"

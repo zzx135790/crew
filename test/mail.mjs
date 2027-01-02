@@ -6,11 +6,10 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { procToken } from '../lib/store.mjs';
-import { bin, dir, env, events, fill, run, state, mux, withProject, crew, as, CARD } from './fixture.mjs';
+import { edit, bin, dir, env, events, fill, run, state, mux, withProject, crew, as, CARD } from './fixture.mjs';
 
 const KILL = fileURLToPath(new URL('kill-at.cjs', import.meta.url));
 const no = (re, fn) => assert.throws(fn, (e) => { assert.match(e.stderr + e.stdout, re); return true; });
-const edit = (fn) => { const s = state(); const r = fn(s); fs.writeFileSync(path.join(dir, 'crew.json'), JSON.stringify(s, null, 2) + '\n'); return r; };
 const screen = (id) => mux('capture-pane', '-p', '-J', '-S', '-200', '-t', id === 'coord' ? state().coord.pane : state().tasks[id].pane).replace(/\n/g, '');
 const times = (id, what) => screen(id).split(what).length - 1;
 const until = (fn, what) => { for (let i = 0; i < 300; i++) { if (fn()) return; spawnSync('sleep', ['0.05']); } assert.fail(`等不到：${what}`); };

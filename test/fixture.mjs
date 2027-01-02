@@ -4,12 +4,17 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { commit, readState } from '../lib/store.mjs';
+import { whole } from '../lib/cold.mjs';
 
 // CREW_TEST_BIN：换成另一份包里的命令（例如去掉 skills/ 的副本）
 export const bin = process.env.CREW_TEST_BIN || fileURLToPath(new URL('../bin/crew', import.meta.url));
 export const tmp = fs.mkdtempSync('/tmp/crew-node-'); // 固定放 /tmp：tmux 的 socket 路径不能太长
 process.on('exit', () => fs.rmSync(tmp, { recursive: true, force: true }));
-export const dir = path.join(tmp, 'data');
+// 协作目录。规模实测要放到别的盘上时用 CREW_TEST_DATA
+const data = process.env.CREW_TEST_DATA ? fs.mkdtempSync(path.join(process.env.CREW_TEST_DATA, 'crew-data-')) : tmp;
+if (data !== tmp) process.on('exit', () => fs.rmSync(data, { recursive: true, force: true }));
+export const dir = path.join(data, 'data');
 const repo = path.join(tmp, 'repo');
 const home = path.join(tmp, 'home');
 export const env = {
@@ -27,7 +32,9 @@ export const mux = (...args) => run('tmux', args);
 for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(sig, () => { try { mux('kill-server'); } catch {} process.exit(1); });
 export const info = (pane, format) => mux('display-message', '-p', '-t', pane, format);
 export const text = (file) => fs.readFileSync(path.join(dir, file), 'utf8');
-export const state = () => JSON.parse(text('crew.json'));
+// 看状态、改状态都走 lib/store.mjs：了结的记录可能不在 crew.json 里
+export const state = () => whole(readState(dir));
+export const edit = (fn) => commit(dir, fn);
 export const events = () => text('log.jsonl').trim().split('\n').map((l) => JSON.parse(l));
 // 以谁的身份运行：crew(null, …) 是协调会话，crew('T3', …) 不带实例编号，as('T3', …) 带当前实例编号
 export const crew = (task, ...args) => run(bin, args, { CREW_DIR: dir, ...(task ? { CREW_TASK: task } : {}) });
@@ -55,6 +62,7 @@ export async function withProject(fn) {
     assert.ok(info(coord, '#{socket_path}').startsWith(tmp + '/'), '只允许操作本次创建的独立 tmux');
     isolated = true;
     crew(null, 'init', dir, '--repo', repo, '--base', 'main', '--pane', coord, '--agent', 'other');
+    if (process.env.CREW_TEST_LAYOUT === 'single') crew(null, 'store', 'join'); // 旧项目的存法：全在一份 crew.json 里
     fill('PROJECT.md', ['用户硬约束与已否定方案', '已作废，不要作为依据']);
     fs.appendFileSync(path.join(dir, 'PROJECT.md'), '\n## 路线 T3：交接测试\n测试\n');
     await fn(coord);

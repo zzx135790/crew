@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 # 实验总表故障自测：T152-1 审查找到的问题，每类一段复现。用管道卡住程序，在指定的一步插进别的操作或中断它。
-# 覆盖：1 写表时有人在改 / 2 关闭中断 / 3 表没写齐 / 4 缺项混过去 / 5 取代关系矛盾 / 6 重做中的任务留在表里的旧标记和新登记矛盾。
-# 用法：test/table-faults.sh <1-6>。各段互不依赖，test/run.sh 让它们并行。
-[[ ${1:-} == [1-6] ]] || { echo "用法: test/table-faults.sh <1-6>"; exit 2; }
+# 覆盖：1 写表时有人在改 / 2 关闭中断 / 3 表没写齐 / 4 缺项混过去 / 5 取代关系矛盾 / 6 重做中的任务留在表里的旧标记和新登记矛盾 /
+# 7 对过的不重读，变了的看得出来。
+# 用法：test/table-faults.sh <1-7>。各段互不依赖，test/run.sh 让它们并行。
+[[ ${1:-} == [1-7] ]] || { echo "用法: test/table-faults.sh <1-7>"; exit 2; }
 source "$(dirname "$0")/table-setup.sh"
 
 mkdir "$X"; echo '# 总表' > "$O"
 printf '# VLA\n\n| 任务 | 结果 |\n|---|---|\n| T7 | 旧结论 |\n| T8 | 旧结论 |\n' > "$X/VLA.md"
 exp() { card "$1" 是; go "$1" >/dev/null; body "$1"; }                       # 建好、启动、正文填好，登记还空着
 finish() { as $1 done >/dev/null && "$CREW" close "$1"; }
-state() { node -p "require('$CREW_DIR/crew.json').tasks['$1'].state"; }
+state() { sget "tasks['$1'].state" | tr -d '"'; }
 until_ok() { for _ in $(seq 400); do if "$@"; then return 0; fi; sleep .02; done; fail "等不到：$*"; }
 is_closed() { [[ $(state "$1") == closed ]]; }
 row() { grep "^| $1 " "$X/VLA.md"; }
@@ -142,6 +143,34 @@ as T1 done >/dev/null; as T2 done >/dev/null || fail "T1 已重新交付、不�
 same "先关 T2 时表不应变"; warns T2 || fail "先关 T2 时 status 应提醒"
 "$CREW" close T1 >/dev/null
 row T1 | grep -q 'T1 已被 T2 取代】' && ! row T2 | grep -q '【crew' && quiet || fail "T1 关闭后应自动写齐: $(row T1; row T2)"
+}
+
+# 7. 表和报告对过一次，没变就不再逐份重读；该看出来的变化都看得出来
+part7() {
+reads() { reads_of status "$@"; }
+reads_of() { CREW_COUNT_IO=$T/io node --require "$PKG/test/count-io.cjs" "$CREW" "$@" >/dev/null || fail "$*"; node -p "JSON.parse(fs.readFileSync(process.argv[1], 'utf8')).files.filter((f) => /^results\\/T/.test(f)).join(' ')" "$T/io"; rm "$T/io"; }
+exp T1; regall T1 VLA; finish T1 >/dev/null; exp T2; regall T2 VLA T1; finish T2 >/dev/null
+[[ -z $(reads) ]] && quiet || fail "关闭时写齐了，status 不应再读旧报告: $(reads)"
+card T3 不是; go T3 >/dev/null; body T3; finish T3 >/dev/null; "$CREW" send coord 推一下 >/dev/null 2>&1 || true
+[[ -z $(reads) ]] && quiet || fail "关的不是实验，不应重读: $(reads)"
+reg T2 一句话结果 改过的结果
+if [[ $(sget version) == 1 || -e $CREW_DIR/closed/tasks/T2.json ]]; then :; else warns 对不上 || fail "刚关闭的改了报告应看得出来"; fi
+[[ $(reads --all) == *T1.md*T2.md* ]] && "$CREW" status --all | grep -q '总表和报告对不上' || fail "--all 应从头对"
+"$CREW" table >/dev/null; row T2 | grep -q 改过的结果 && [[ -z $(reads) ]] || fail "crew table 应从头对，写齐后不再重读"
+sed -i 's/改过的结果/手改的/' "$X/VLA.md"; warns 对不上 || fail "表被人改了应看得出来"; "$CREW" table >/dev/null; quiet || fail "重建后不应提醒"
+exp T4; regall T4 VLA; as T4 done >/dev/null; reg T4 问题组 ''
+"$CREW" close T4 | grep -q '没写进实验总表' || fail "登记被改坏应提示"
+for i in 1 2; do "$CREW" decide "$i" --scope x >/dev/null; warns T4 || fail "没写进去的要一直提醒，搬走了也一样"; done
+regall T4 VLA; "$CREW" table >/dev/null; quiet && [[ -z $(reads) ]] || fail "补好后不应再提醒"
+# 交付、关闭一个实验只读它自己的报告，写出来的和从头算的一样
+by() { CREW_TASK=$1 CREW_INSTANCE=$(sget "tasks['$1'].instance" | tr -d '"') reads_of done; }
+same_as_full() { "$CREW" table | grep -q 没有变化 || fail "$1：只补一行的和从头算的不一样"; quiet || fail "$1：不应提醒"; }
+exp T10; regall T10 新开：另一组 T2; [[ $(by T10) == results/T10.md ]] || fail "交付不应重读旧报告"
+[[ $(reads_of close T10) == results/T10.md ]] || fail "关闭不应重读旧报告"; row T2 | grep -q 'T2 已被 T10 取代' || fail "旧行应标出"; same_as_full T10
+# 取代的那个还没进表：记着，等它关闭时从头算，回头给它标上
+exp T12; exp T11; regall T11 VLA T12; finish T11 | grep -q 'T12 有这个任务，但还没进总表' || fail "应说清"
+regall T12 VLA; finish T12 >/dev/null; row T12 | grep -q 'T12 已被 T11 取代' || fail "后进表的旧任务应补标"; same_as_full T12
+exp T13; regall T13 VLA; [[ $(by T13) == results/T13.md && $(reads_of close T13) == results/T13.md ]] || fail "都标上以后又只读自己的"; same_as_full T13
 }
 
 "part$1"
