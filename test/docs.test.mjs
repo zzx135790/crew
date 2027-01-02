@@ -25,11 +25,11 @@ test('点名的手册都在，每本手册都有人指到', () => {
   for (const d of ['.', ...skills]) for (const b of books(path.join(d, 'references'))) assert.ok(named.has(path.normalize(b)), `${b} 没有任何一处指到`);
 });
 
-test('手册里写的子命令和参数，命令帮助里都有', () => {
+test('README 和手册里写的子命令和参数，命令帮助里都有', () => {
   const env = { ...process.env, CREW_DIR: '', CREW_TASK: '' };
   const help = `${execFileSync(path.join(pkg, 'bin/crew'), ['help'], { encoding: 'utf8', env })}\n${skills.map((d) => path.join(d, 'crew-method/templates/usage.txt')).filter((f) => fs.existsSync(path.join(pkg, f))).map(read).join('\n')}`;
   const cmds = new Set([...help.matchAll(/^ {2}(?:crew )?([a-z]+)\b/gm)].map((m) => m[1]));
-  for (const f of [...core, ...extra]) for (const [code] of read(f).replace(/```[\s\S]*?```/g, '').matchAll(/`[^`\n]+`/g)) {
+  for (const f of ['README.md', ...core, ...extra]) for (const [code] of read(f).replace(/```[\s\S]*?```/g, '').matchAll(/`[^`\n]+`/g)) {
     const m = code.slice(1, -1).match(/^(?:CREW_\S+ )*crew ([a-z]+)\b(.*)$/); if (!m) continue;
     assert.ok(cmds.has(m[1]) || m[1] === 'help', `${f}：没有 crew ${m[1]} 这条命令（${code}）`);
     for (const [flag] of m[2].replace(/"[^"]*"|“[^”]*”/g, '').matchAll(/--[a-z][a-z-]*/g)) assert.ok(help.includes(flag), `${f}：帮助里没有 ${flag}（${code}）`);
