@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 const pkg = fileURLToPath(new URL('..', import.meta.url));
 const read = (f) => fs.readFileSync(path.join(pkg, f), 'utf8');
-const books = (dir) => (fs.existsSync(path.join(pkg, dir)) ? fs.readdirSync(path.join(pkg, dir)).filter((f) => f.endsWith('.md')).map((f) => path.join(dir, f)) : []);
+const books = (dir) => (fs.existsSync(path.join(pkg, dir)) ? fs.readdirSync(path.join(pkg, dir)).filter((f) => f.endsWith('.md')).map((f) => path.join(dir, f)).filter((f) => !fs.lstatSync(path.join(pkg, f)).isSymbolicLink()) : []); // 链接是给旧开工包指路的，见下一项
 const core = ['SKILL.md', ...books('references')];
 const skills = fs.readdirSync(path.join(pkg, 'skills')).map((n) => path.join('skills', n));
 const extra = skills.flatMap((d) => [path.join(d, 'SKILL.md'), ...books(path.join(d, 'references'))]);
@@ -23,6 +23,13 @@ test('点名的手册都在，每本手册都有人指到', () => {
     }
   }
   for (const d of ['.', ...skills]) for (const b of books(path.join(d, 'references'))) assert.ok(named.has(path.normalize(b)), `${b} 没有任何一处指到`);
+});
+
+test('搬走的手册在原位置留着链接：在办任务的开工包和项目页里写的是原来的绝对路径', () => {
+  for (const [old, now] of [['ideas.md', 'skills/research-idea/SKILL.md'], ['dig.md', 'skills/research-dig/SKILL.md'], ['coord-research.md', 'skills/crew-research/references/coord-research.md']]) {
+    assert.ok(fs.lstatSync(path.join(pkg, 'references', old)).isSymbolicLink(), `${old} 应是链接，不能另存一份内容`);
+    assert.equal(fs.realpathSync(path.join(pkg, 'references', old)), fs.realpathSync(path.join(pkg, now)));
+  }
 });
 
 test('README 和手册里写的子命令和参数，命令帮助里都有', () => {

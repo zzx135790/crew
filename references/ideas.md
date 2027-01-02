@@ -1,0 +1,1 @@
+../skills/research-idea/SKILL.md

@@ -7,7 +7,7 @@ import path from 'node:path';
 import { as, bin as full, CARD, crew, dir, fill, REPORT, run, state, text, tmp, withProject } from './fixture.mjs';
 
 const pkg = path.join(tmp, 'core'); fs.mkdirSync(pkg);
-for (const d of ['bin', 'lib', 'templates', 'references', 'package.json', 'SKILL.md']) fs.cpSync(path.join(path.dirname(full), '..', d), path.join(pkg, d), { recursive: true });
+for (const d of ['bin', 'lib', 'templates', 'references', 'package.json', 'SKILL.md']) fs.cpSync(path.join(path.dirname(full), '..', d), path.join(pkg, d), { recursive: true, verbatimSymlinks: true });
 const cli = path.join(pkg, 'bin/crew');
 const coord = (...a) => run(cli, a, { CREW_DIR: dir });
 const task = (id, ...a) => run(cli, a, { CREW_DIR: dir, CREW_TASK: id, CREW_INSTANCE: state().tasks[id].instance });
