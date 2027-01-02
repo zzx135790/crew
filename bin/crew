@@ -2029,13 +2029,15 @@ function cmdRotateDaemon([key]) {
   };
   const deadline = Date.now() + (quick ? 15000 : 30 * 60 * 1000);
   let calm = 0; let rested = false; let redrawn = false;
+  // 到了时限也要看够这么多次才放弃：机器忙时看一次就要一两秒，光按时间算会还没看几眼就放弃
+  const LOOKS = 30; let looks = 0;
   while (calm < 10) {
-    sleep(step);
+    sleep(step); looks++;
     if (now()?.rotation.phase !== 'ready') return;
     const why = coordBusy(pane, agent);
     if (why === 'dead') return giveUp('协调窗口已不存在');
     if (why === 'busy' && rested) return giveUp('交接之后窗口里又开始了新一轮对话');
-    if (Date.now() > deadline) return giveUp(COORD_WHY[why] || '窗口一直没有空够时间');
+    if (Date.now() > deadline && looks >= LOOKS) return giveUp(COORD_WHY[why] || '窗口一直没有空够时间');
     if (why === 'size' && !redrawn) { redrawn = true; redraw(pane); }
     calm = why ? 0 : calm + 1;
     if (calm >= 3 && !rested) { rested = true; log(dir, { type: 'rotation', id: 'coord', key, action: 'idle' }); }
@@ -2058,11 +2060,11 @@ function cmdRotateDaemon([key]) {
   const rethink = now()?.rotationDue?.kind === 'rethink' ? '本次须独立重评，按用户决定和原始证据重新判断。' : '';
   const first = inline(dir, { undo: [] }, key, agent, `[crew 接班 ${key}]`, `你是这个项目的协调会话，刚换了新会话，旧对话已清空。${rethink}${ext.firstLook(crew)}先完整读 ${path.join(PKG, 'SKILL.md')} 和 ${path.join(dir, 'PROJECT.md')} 的公共各节，最后读 ${coordProgress(dir)}（上一任的交接，只当事实看），运行 ${crew} pending coord 和 ${crew} status 核对，再带完整前缀运行 ${accept}。接管前不派任务、不批事情。这是 crew 通知。`);
   const until = Date.now() + (quick ? 15000 : 10 * 60 * 1000);
-  let selected = false;
+  let selected = false; looks = 0;
   const currentOption = () => tmux('display', '-p', '-t', pane, '#{pane_in_mode}') === '0'
     && (quick || !sizeOff(pane)) && codexCurrentWorktree(stripAnsi(capture(pane, true)));
   for (;;) {
-    sleep(step);
+    sleep(step); looks++;
     if (now()?.rotation.phase !== 'starting') return;
     if (!samePane()) {
       updateState(dir, s => { if (s.coord.rotation?.key === key) s.coord.rotation.error = '原协调窗口或进程已变，未发送接班说明，请核对后重新绑定'; });
@@ -2080,7 +2082,7 @@ function cmdRotateDaemon([key]) {
       if (selected) continue;
     }
     if (!coordBusy(pane, agent)) break;
-    if (Date.now() > until) {
+    if (Date.now() > until && looks >= LOOKS) {
       updateState(dir, (s) => { if (s.coord.rotation?.key === key) s.coord.rotation.error = `没能发出接班说明，请在协调窗口里说：读 ${coordProgress(dir)}，再运行 ${crew} rotate coord --accept ${key}`; });
       return;
     }

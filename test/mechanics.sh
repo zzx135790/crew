@@ -1625,7 +1625,7 @@ co old rotate coord --ready R1 || fail "$(cat "$T/o")"
 CREW_TASK=T1 "$CREW" ask 交接时的问题 | grep -q 交接中 || fail "交接中应排队"
 if co old new T9 x; then fail "交接后旧会话不能再操作"; fi; grep -q 'cancel R1' "$T/o" || fail "$(cat "$T/o")"
 "$CREW" status | grep -q 'coord · R1' || fail "status 应显示"
-until_ is waiting || fail "没清空: $(phase)"; until_ seen '接班 R1' || fail 没发接班说明
+until_ is waiting || fail "没清空: $(phase) $(grep '"type":"rotation"' "$CREW_DIR/log.jsonl" | tail -3)"; until_ seen '接班 R1' || fail 没发接班说明
 tmux capture-pane -p -J -t "$P" > "$T/pane"; grep -q '^/clear' "$T/pane" || fail 没输入清空命令
 ! grep -q 交接时的问题 "$T/pane" || fail "接管前不该送消息"
 if co old rotate coord --accept R1; then fail "旧会话不能接管"; fi; grep -q 还是旧会话 "$T/o" || fail "$(cat "$T/o")"
